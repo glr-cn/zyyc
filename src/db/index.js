@@ -309,6 +309,8 @@ function runMigrations() {
     require('./migrateAddStocktakeWdt').run(c, { verbose: true });
     // 2026-11-28：充值记录（顶级直达菜单）——六张独立新表，不影响任何既有业务数据
     require('./migrateRecharge').run(c, { verbose: true });
+    // 2026-11-28 阶段一：充值/领用记录软删除字段（幂等 ALTER，老库自动补列）
+    require('./migrateRechargeSoftDelete').run(c, { verbose: true });
 
     // customers 异常预警
     try {

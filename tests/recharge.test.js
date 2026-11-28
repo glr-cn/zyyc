@@ -100,8 +100,78 @@ test('路由源码：导出路径在 /:id 前，图片校验、BLOB 读取齐全
     '导出路径必须在 /records/:id 前');
   assert.ok(route.indexOf("router.get('/issues/export'") < route.indexOf("router.put('/issues/:id'"),
     '领用导出路径必须在 /issues/:id 前');
-  assert.match(route, /validImage/, '图片魔数校验存在');
-  assert.match(route, /image_blob/, 'BLOB 存储存在');
+  // 业务计算已抽离到 services/recharge.js，路由只保留接线
+  const svcSrc = fs.readFileSync(path.join(ROOT, 'src/services/recharge.js'), 'utf8');
+  assert.match(svcSrc, /validImage/, '图片魔数校验在 service 层');
+  assert.match(svcSrc, /image_blob/, 'BLOB 写入在 service 层');
+  assert.match(route, /image_blob/, 'BLOB 存储存在（导出/审计字段）');
   assert.match(route, /GET \/image\/:id|router\.get\('\/image\/:id'/, '图片读取接口存在');
   assert.match(route, /readonlyGate/, '只读门禁存在');
+  assert.match(route, /recycleService/, '软删除接入回收站');
+  assert.match(svcSrc, /超过剩余库存/, '超额领用拦截在 service 层');
+});
+
+test('软删除迁移：老库补列幂等，默认 0 不影响历史数据', () => {
+  const d = freshDb();
+  require('../src/db/migrateRecharge').run(d);
+  // 模拟老库：删掉两张表的软删列（migrateRecharge 新 DDL 会带，这里回滚到旧形态）
+  d.exec('ALTER TABLE rc_recharge_records DROP COLUMN is_deleted');
+  d.exec('ALTER TABLE rc_recharge_records DROP COLUMN deleted_at');
+  d.exec('ALTER TABLE rc_label_issues DROP COLUMN is_deleted');
+  d.exec('ALTER TABLE rc_label_issues DROP COLUMN deleted_at');
+  const mig = require('../src/db/migrateRechargeSoftDelete');
+  const r1 = mig.run(d);
+  assert.equal(r1.added.length, 4, '补齐 4 个软删列');
+  const r2 = mig.run(d);
+  assert.equal(r2.added.length, 0, '重复执行无副作用');
+  for (const t of ['rc_recharge_records', 'rc_label_issues']) {
+    const cols = d.prepare('PRAGMA table_info(' + t + ')').all().map((c) => c.name);
+    assert.ok(cols.includes('is_deleted') && cols.includes('deleted_at'), t + ' 含软删列');
+  }
+  d.close();
+});
+
+test('事务串行化：BEGIN IMMEDIATE 包裹领用写入，重复 N 次零残留', () => {
+  const d = freshDb();
+  require('../src/db/migrateRecharge').run(d);
+  const svc = require('../src/services/recharge');
+  // 断言两个写入函数确实经过 withImmediateTx（源码锁定，防未来回归）
+  const src = require('fs').readFileSync(require('path').join(ROOT, 'src/services/recharge.js'), 'utf8');
+  assert.match(src, /BEGIN IMMEDIATE/, '存在 BEGIN IMMEDIATE 写事务');
+  assert.ok(/function createIssue[\s\S]*?withImmediateTx[\s\S]*?INSERT INTO/.test(src), 'createIssue 在写事务内校验+插入');
+  assert.ok(/function updateIssue[\s\S]*?withImmediateTx[\s\S]*?UPDATE/.test(src), 'updateIssue 在写事务内校验+更新');
+  // 行为：连续领用直到耗尽，第 N+1 次必被拦截且无残留
+  d.prepare('INSERT INTO rc_customer_carriers (customer_id,customer_name,carrier,current_price) VALUES (?,?,?,?)')
+    .run(1, '测试客户甲', '申通', 1);
+  const lid = d.prepare('SELECT link_id FROM rc_customer_carriers').get().link_id;
+  const user = { user_id: 1, display_name: 'admin' };
+  svc.createRecord(d, { scope: 'customer', link_id: lid, amount: 1, unit_price: 1, recharge_time: '2026-11-28 09:00' }, null, user);
+  svc.createIssue(d, { link_id: lid, quantity: 1, issue_time: '2026-11-28 10:00' }, user);
+  assert.equal(svc.getRemaining(d, lid), 0);
+  assert.throws(() => svc.createIssue(d, { link_id: lid, quantity: 1, issue_time: '2026-11-28 10:01' }, user), /超过剩余库存/);
+  assert.equal(d.prepare('SELECT COUNT(*) c FROM rc_label_issues').get().c, 1, '被拦截的领用未落库（无半条残留）');
+  d.close();
+});
+
+test('超额领用拦截 + 软删记录不计入库存（service 层）', () => {
+  const d = freshDb();
+  require('../src/db/migrateRecharge').run(d);
+  const svc = require('../src/services/recharge');
+  d.prepare('INSERT INTO rc_customer_carriers (customer_id,customer_name,carrier,current_price) VALUES (?,?,?,?)')
+    .run(1, '测试客户甲', '申通', 1);
+  const lid = d.prepare('SELECT link_id FROM rc_customer_carriers').get().link_id;
+  const user = { user_id: 1, display_name: 'admin' };
+  // 充值 100 个
+  svc.createRecord(d, { scope: 'customer', link_id: lid, amount: 100, unit_price: 1, recharge_time: '2026-11-28 09:00' }, null, user);
+  const body = { link_id: lid, quantity: 101, issue_time: '2026-11-28 10:00' };
+  assert.throws(() => svc.createIssue(d, body, user), /超过剩余库存/, '超额领用被拦截');
+  const ok = svc.createIssue(d, { ...body, quantity: 40 }, user);
+  assert.equal(ok.remaining_after, 60, '正常领用后剩余 60');
+  // 软删充值记录后，库存应变为 -40（充值不再计入）
+  svc.markRecordDeleted(d, 1);
+  assert.equal(svc.getRemaining(d, lid), -40, '软删充值后剩余 = 0 - 40');
+  const stock = svc.stockRows(d, {});
+  assert.equal(stock[0].total_recharge, 0, '库存统计排除软删充值');
+  assert.equal(stock[0].total_issued, 40, '库存统计保留有效领用');
+  d.close();
 });

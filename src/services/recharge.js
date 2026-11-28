@@ -1,0 +1,466 @@
+// ============================================================
+//  充值记录业务服务层（纯业务计算 / 校验 / 数据访问）
+//  ------------------------------------------------------------
+//  路由层只负责：取 req 参数 → 调本服务 → res.json / writeLog。
+//  本文件集中所有折算、校验、库存聚合等可测试逻辑。
+//
+//  铁律（与 routes/recharge.js 保持一致）：
+//   - 快照：amount / unit_price / waybill_count 录入后锁定；
+//     编辑金额时按原快照单价重算折算（会改变库存，前端需二次确认）。
+//   - 单价变更实时生效，只影响变更后新录入的记录，历史不重算。
+//   - 充值/领用记录软删除（is_deleted=1），由路由接入回收站。
+//   - 库存按 link_id 实时聚合，且排除软删行；不存冗余字段。
+//   - 超额领用拦截：qty > remaining 时抛错（路由映射为 400）。
+// ============================================================
+'use strict';
+const { escLike } = require('../utils/likeEscape');
+const { isValidYMD } = require('../utils/date');
+
+const TABLE_COMPANY = 'rc_express_companies';
+const TABLE_EXP_PH = 'rc_express_price_history';
+const TABLE_LINK = 'rc_customer_carriers';
+const TABLE_CUST_PH = 'rc_customer_price_history';
+const TABLE_RECORD = 'rc_recharge_records';
+const TABLE_ISSUE = 'rc_label_issues';
+
+// ---------- 工具（纯函数） ----------
+function clean(v) { return v == null ? '' : String(v).trim(); }
+function operatorName(req) {
+  return clean(req && req.user && req.user.display_name) || clean(req && req.user && req.user.username) || '未知用户';
+}
+function round4(x) {
+  const n = Number(x);
+  return isFinite(n) ? Math.round((Math.abs(n) + Number.EPSILON) * 10000) / 10000 * Math.sign(n || 1) : 0;
+}
+function round2(x) {
+  const n = Number(x);
+  return isFinite(n) ? Math.round((Math.abs(n) + Number.EPSILON) * 100) / 100 * Math.sign(n || 1) : 0;
+}
+function parsePositive(v, field) {
+  const n = Number(v);
+  if (!isFinite(n) || n <= 0) throw new Error(field + '必须大于 0');
+  return n;
+}
+function parseAmount(v) {
+  const n = Number(v);
+  if (!isFinite(n) || n <= 0) throw new Error('充值金额必须大于 0');
+  return round2(n);
+}
+function parseTime(v) {
+  const s = clean(v);
+  if (!/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/.test(s)) throw new Error('时间格式应为 YYYY-MM-DD HH:mm');
+  if (!isValidYMD(s.slice(0, 10))) throw new Error('时间格式应为 YYYY-MM-DD HH:mm');
+  const hh = Number(s.slice(11, 13));
+  const mm = Number(s.slice(14, 16));
+  if (!(hh >= 0 && hh <= 23) || !(mm >= 0 && mm <= 59)) throw new Error('时间格式应为 YYYY-MM-DD HH:mm');
+  return s.replace('T', ' ');
+}
+function floorCount(amount, price) { return Math.floor(amount / price); }
+function validImage(buf) {
+  if (!buf || buf.length < 8) return null;
+  const sig = buf.slice(0, 8).toString('hex');
+  if (sig.startsWith('ffd8ff')) return 'image/jpeg';
+  if (sig.startsWith('89504e470d0a1a0a')) return 'image/png';
+  if (sig.startsWith('474946383761') || sig.startsWith('474946383961')) return 'image/gif';
+  if (sig.startsWith('52494646') && buf.slice(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  if (buf.slice(0, 2).toString('hex') === '424d') return 'image/bmp';
+  return null;
+}
+function parsePagination(query, opts) {
+  const q = query || {};
+  const max = (opts && opts.maxPageSize) || 200;
+  const page = Math.max(1, parseInt(q.page, 10) || 1);
+  const pageSize = Math.min(max, Math.max(1, parseInt(q.pageSize, 10) || 20));
+  return { page, pageSize, offset: (page - 1) * pageSize };
+}
+function extractImage(file) {
+  if (!file) return { blob: null, mime: null, name: '' };
+  const mime = validImage(file.buffer);
+  if (!mime) throw new Error('图片格式不支持，请上传 JPG/PNG/GIF/WEBP/BMP');
+  return { blob: file.buffer, mime, name: clean(file.originalname).slice(0, 255) };
+}
+
+// ---------- 主体解析（单价来源） ----------
+function resolveScopeRefs(db, body, scope) {
+  if (scope === 'express') {
+    const companyId = Number(body.company_id);
+    const company = db.prepare(`SELECT * FROM ${TABLE_COMPANY} WHERE company_id=? AND is_deleted=0`).get(companyId);
+    if (!company) throw new Error('快递公司不存在或已停用');
+    return {
+      company_id: companyId, customer_id: null, link_id: null,
+      carrier: company.company_name, company_name: company.company_name, customer_name: '',
+      price: company.current_price,
+    };
+  }
+  const linkId = Number(body.link_id);
+  const link = db.prepare(`SELECT * FROM ${TABLE_LINK} WHERE link_id=? AND is_deleted=0`).get(linkId);
+  if (!link) throw new Error('客户快递配置不存在或已停用');
+  return {
+    company_id: null, customer_id: link.customer_id, link_id: linkId,
+    carrier: link.carrier, company_name: link.customer_name, customer_name: link.customer_name,
+    price: link.current_price,
+  };
+}
+
+// ---------- 快递公司档案 ----------
+function listCompanies(db, query) {
+  const q = clean(query.q);
+  const includeDeleted = query.includeDeleted === '1';
+  const where = [];
+  const params = [];
+  if (!includeDeleted) where.push('is_deleted=0');
+  if (q) { where.push('company_name LIKE ? ESCAPE char(92)'); params.push('%' + escLike(q) + '%'); }
+  const sql = where.length ? 'WHERE ' + where.join(' AND ') : '';
+  const rows = db.prepare(`SELECT * FROM ${TABLE_COMPANY} ${sql} ORDER BY company_id DESC`).all(...params);
+  const cH = db.prepare(`SELECT COUNT(*) c FROM ${TABLE_EXP_PH} WHERE company_id=?`);
+  return {
+    data: rows.map((r) => ({ ...r, price_history_count: cH.get(r.company_id).c })),
+    total: rows.length,
+  };
+}
+function createCompany(db, body, operator) {
+  const name = clean(body.company_name);
+  if (!name) throw new Error('快递公司名称必填');
+  const price = parsePositive(body.current_price, '当前充值单价');
+  if (db.prepare(`SELECT 1 FROM ${TABLE_COMPANY} WHERE company_name=? AND is_deleted=0`).get(name)) {
+    throw new Error('快递公司名称已存在');
+  }
+  const info = db.prepare(`INSERT INTO ${TABLE_COMPANY} (company_name,current_price,remark) VALUES (?,?,?)`)
+    .run(name, round4(price), clean(body.remark));
+  db.prepare(`INSERT INTO ${TABLE_EXP_PH} (company_id,old_price,new_price,operator) VALUES (?,?,?,?)`)
+    .run(info.lastInsertRowid, 0, round4(price), operator);
+  return Number(info.lastInsertRowid);
+}
+function updateCompany(db, id, body, operator) {
+  const old = db.prepare(`SELECT * FROM ${TABLE_COMPANY} WHERE company_id=? AND is_deleted=0`).get(id);
+  if (!old) { const e = new Error('快递公司不存在'); e.code = 404; throw e; }
+  const name = clean(body.company_name) || old.company_name;
+  if (db.prepare(`SELECT 1 FROM ${TABLE_COMPANY} WHERE company_name=? AND is_deleted=0 AND company_id<>?`).get(name, id)) {
+    throw new Error('快递公司名称已存在');
+  }
+  const p = round4(parsePositive(body.current_price, '当前充值单价'));
+  db.exec('BEGIN');
+  try {
+    db.prepare(`UPDATE ${TABLE_COMPANY} SET company_name=?,remark=?,updated_at=datetime('now','localtime') WHERE company_id=?`)
+      .run(name, clean(body.remark), id);
+    if (p !== old.current_price) {
+      db.prepare(`INSERT INTO ${TABLE_EXP_PH} (company_id,old_price,new_price,operator) VALUES (?,?,?,?)`)
+        .run(id, old.current_price, p, operator);
+      db.prepare(`UPDATE ${TABLE_COMPANY} SET current_price=? WHERE company_id=?`).run(p, id);
+    }
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  return { price_changed: p !== old.current_price, before: old };
+}
+function deleteCompany(db, id) {
+  const old = db.prepare(`SELECT * FROM ${TABLE_COMPANY} WHERE company_id=? AND is_deleted=0`).get(id);
+  if (!old) { const e = new Error('快递公司不存在'); e.code = 404; throw e; }
+  const used = db.prepare(`SELECT COUNT(*) c FROM ${TABLE_RECORD} WHERE scope='express' AND company_id=? AND is_deleted=0`).get(id).c;
+  if (used > 0) throw new Error('该公司已有充值记录，不可删除（可改名或停用）');
+  db.prepare(`UPDATE ${TABLE_COMPANY} SET is_deleted=1,updated_at=datetime('now','localtime') WHERE company_id=?`).run(id);
+  return old;
+}
+function companyHistory(db, id) {
+  const rows = db.prepare(`SELECT * FROM ${TABLE_EXP_PH} WHERE company_id=? ORDER BY effective_at DESC, history_id DESC`).all(id);
+  return { data: rows, total: rows.length };
+}
+
+// ---------- 客户 + 快递关系 ----------
+function listCustomers(db, query) {
+  const q = clean(query.q);
+  const where = ['is_deleted=0'];
+  const params = [];
+  if (q) {
+    where.push('(company_name LIKE ? ESCAPE char(92) OR short_name LIKE ? ESCAPE char(92) OR customer_code LIKE ? ESCAPE char(92))');
+    const like = '%' + escLike(q) + '%'; params.push(like, like, like);
+  }
+  const rows = db.prepare(`SELECT customer_id,company_name,short_name,customer_code,customer_type
+    FROM customers WHERE ${where.join(' AND ')} ORDER BY company_name LIMIT 200`).all(...params);
+  return { data: rows, total: rows.length };
+}
+function listLinks(db, query) {
+  const q = clean(query.q);
+  const customerId = clean(query.customer_id);
+  const where = ['l.is_deleted=0'];
+  const params = [];
+  if (customerId) { where.push('l.customer_id=?'); params.push(customerId); }
+  if (q) {
+    where.push('(l.customer_name LIKE ? ESCAPE char(92) OR l.carrier LIKE ? ESCAPE char(92))');
+    const like = '%' + escLike(q) + '%'; params.push(like, like);
+  }
+  const rows = db.prepare(`SELECT l.* FROM ${TABLE_LINK} l WHERE ${where.join(' AND ')}
+    ORDER BY l.customer_name, l.carrier`).all(...params);
+  const cH = db.prepare(`SELECT COUNT(*) c FROM ${TABLE_CUST_PH} WHERE link_id=?`);
+  return { data: rows.map((r) => ({ ...r, price_history_count: cH.get(r.link_id).c })), total: rows.length };
+}
+function createLink(db, body, operator) {
+  const customerId = Number(body.customer_id);
+  const carrier = clean(body.carrier);
+  if (!customerId || !carrier) throw new Error('请选择客户并填写快递名称');
+  const cust = db.prepare('SELECT company_name FROM customers WHERE customer_id=? AND is_deleted=0').get(customerId);
+  if (!cust) throw new Error('客户不存在或已删除');
+  if (db.prepare(`SELECT 1 FROM ${TABLE_LINK} WHERE customer_id=? AND carrier=?`).get(customerId, carrier)) {
+    throw new Error('该客户+快递已配置，请勿重复添加');
+  }
+  const price = parsePositive(body.current_price, '当前充值单价');
+  const info = db.prepare(`INSERT INTO ${TABLE_LINK} (customer_id,customer_name,carrier,current_price,remark)
+    VALUES (?,?,?,?,?)`).run(customerId, cust.company_name, carrier, round4(price), clean(body.remark));
+  db.prepare(`INSERT INTO ${TABLE_CUST_PH} (link_id,old_price,new_price,operator) VALUES (?,?,?,?)`)
+    .run(info.lastInsertRowid, 0, round4(price), operator);
+  return Number(info.lastInsertRowid);
+}
+function updateLink(db, id, body, operator) {
+  const old = db.prepare(`SELECT * FROM ${TABLE_LINK} WHERE link_id=? AND is_deleted=0`).get(id);
+  if (!old) { const e = new Error('客户快递配置不存在'); e.code = 404; throw e; }
+  const p = round4(parsePositive(body.current_price, '当前充值单价'));
+  db.exec('BEGIN');
+  try {
+    db.prepare(`UPDATE ${TABLE_LINK} SET remark=?,updated_at=datetime('now','localtime') WHERE link_id=?`)
+      .run(clean(body.remark), id);
+    if (p !== old.current_price) {
+      db.prepare(`INSERT INTO ${TABLE_CUST_PH} (link_id,old_price,new_price,operator) VALUES (?,?,?,?)`)
+        .run(id, old.current_price, p, operator);
+      db.prepare(`UPDATE ${TABLE_LINK} SET current_price=? WHERE link_id=?`).run(p, id);
+    }
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  return { price_changed: p !== old.current_price, before: old };
+}
+function deleteLink(db, id) {
+  const old = db.prepare(`SELECT * FROM ${TABLE_LINK} WHERE link_id=? AND is_deleted=0`).get(id);
+  if (!old) { const e = new Error('客户快递配置不存在'); e.code = 404; throw e; }
+  const used = db.prepare(`SELECT COUNT(*) c FROM ${TABLE_RECORD} WHERE scope='customer' AND link_id=? AND is_deleted=0`).get(id).c
+    + db.prepare(`SELECT COUNT(*) c FROM ${TABLE_ISSUE} WHERE link_id=? AND is_deleted=0`).get(id).c;
+  if (used > 0) throw new Error('该配置已有充值/领用记录，不可删除');
+  db.prepare(`UPDATE ${TABLE_LINK} SET is_deleted=1,updated_at=datetime('now','localtime') WHERE link_id=?`).run(id);
+  return old;
+}
+function linkHistory(db, id) {
+  const rows = db.prepare(`SELECT * FROM ${TABLE_CUST_PH} WHERE link_id=? ORDER BY effective_at DESC, history_id DESC`).all(id);
+  return { data: rows, total: rows.length };
+}
+
+// ---------- 充值记录 ----------
+function queryRecords(db, query) {
+  const q = query || {};
+  const scope = q.scope === 'customer' ? 'customer' : 'express';
+  const where = ['scope=?', 'is_deleted=0'];
+  const params = [scope];
+  if (scope === 'express') {
+    const cid = clean(q.company_id);
+    if (cid) { where.push('company_id=?'); params.push(cid); }
+  } else {
+    const cid = clean(q.customer_id);
+    if (cid) { where.push('customer_id=?'); params.push(cid); }
+    const lid = clean(q.link_id);
+    if (lid) { where.push('link_id=?'); params.push(lid); }
+  }
+  const carrier = clean(q.carrier);
+  if (carrier) { where.push('carrier LIKE ? ESCAPE char(92)'); params.push('%' + escLike(carrier) + '%'); }
+  const dtFrom = clean(q.dateFrom);
+  if (dtFrom) { where.push('recharge_time >= ?'); params.push(dtFrom.length === 10 ? dtFrom + ' 00:00' : dtFrom); }
+  const dtTo = clean(q.dateTo);
+  if (dtTo) { where.push('recharge_time <= ?'); params.push(dtTo.length === 10 ? dtTo + ' 23:59' : dtTo); }
+  const keyword = clean(q.q);
+  if (keyword) {
+    where.push('(company_name LIKE ? ESCAPE char(92) OR customer_name LIKE ? ESCAPE char(92) OR remark LIKE ? ESCAPE char(92))');
+    const like = '%' + escLike(keyword) + '%'; params.push(like, like, like);
+  }
+  const whereSql = 'WHERE ' + where.join(' AND ');
+  const { page, pageSize, offset } = parsePagination(q, q._export ? { maxPageSize: 200000 } : undefined);
+  const total = db.prepare(`SELECT COUNT(*) c FROM ${TABLE_RECORD} ${whereSql}`).get(...params).c;
+  const rows = db.prepare(`SELECT record_id,scope,company_id,customer_id,link_id,carrier,company_name,customer_name,
+    amount,unit_price,waybill_count,recharge_time,image_mime,image_name,remark,created_by,created_at,updated_at
+    FROM ${TABLE_RECORD} ${whereSql} ORDER BY recharge_time DESC, record_id DESC LIMIT ? OFFSET ?`)
+    .all(...params, pageSize, offset);
+  return { rows, data: rows, total, page, pageSize };
+}
+function getRecord(db, id) {
+  return db.prepare(`SELECT * FROM ${TABLE_RECORD} WHERE record_id=? AND is_deleted=0`).get(id);
+}
+function readImage(db, id) {
+  const row = db.prepare(`SELECT image_blob,image_mime FROM ${TABLE_RECORD} WHERE record_id=? AND is_deleted=0`).get(Number(id));
+  if (!row || !row.image_blob) { const e = new Error('图片不存在'); e.code = 404; throw e; }
+  return row;
+}
+function createRecord(db, body, file, user) {
+  const scope = body.scope === 'customer' ? 'customer' : 'express';
+  const refs = resolveScopeRefs(db, body, scope);
+  const amount = parseAmount(body.amount);
+  const price = body.unit_price !== '' && body.unit_price != null
+    ? parsePositive(body.unit_price, '单价') : refs.price;
+  if (!(price > 0)) throw new Error('单价必须大于 0');
+  const t = parseTime(body.recharge_time);
+  const img = extractImage(file);
+  const count = floorCount(amount, price);
+  const info = db.prepare(`INSERT INTO ${TABLE_RECORD}
+    (scope,company_id,customer_id,link_id,carrier,company_name,customer_name,amount,unit_price,waybill_count,
+     recharge_time,image_blob,image_mime,image_name,remark,created_by,created_by_id)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(scope, refs.company_id, refs.customer_id, refs.link_id, refs.carrier, refs.company_name, refs.customer_name,
+      amount, round4(price), count, t, img.blob, img.mime, img.name, clean(body.remark), operatorName({ user }), user.user_id);
+  return { record_id: Number(info.lastInsertRowid), waybill_count: count, scope };
+}
+// 编辑金额：按原快照单价重算折算（库存随之变化，由前端二次确认承担告知义务）
+function updateRecord(db, id, body, file) {
+  const old = getRecord(db, id);
+  if (!old) { const e = new Error('充值记录不存在'); e.code = 404; throw e; }
+  const amount = parseAmount(body.amount);
+  const count = floorCount(amount, old.unit_price);
+  let imageBlob = old.image_blob, imageMime = old.image_mime, imageName = old.image_name;
+  if (file) {
+    const img = extractImage(file);
+    imageBlob = img.blob; imageMime = img.mime; imageName = img.name;
+  }
+  db.prepare(`UPDATE ${TABLE_RECORD} SET amount=?,waybill_count=?,remark=?,
+    image_blob=?,image_mime=?,image_name=?,updated_at=datetime('now','localtime') WHERE record_id=?`)
+    .run(amount, count, clean(body.remark), imageBlob, imageMime, imageName, id);
+  return { waybill_count: count, before: { amount: old.amount, waybill_count: old.waybill_count }, after: { amount, waybill_count: count } };
+}
+/** 软删除：只返回旧行，UPDATE 由路由在回收站归档后执行（保证同一事务） */
+function markRecordDeleted(db, id) {
+  const old = getRecord(db, id);
+  if (!old) { const e = new Error('充值记录不存在'); e.code = 404; throw e; }
+  db.prepare(`UPDATE ${TABLE_RECORD} SET is_deleted=1,deleted_at=datetime('now','localtime'),updated_at=datetime('now','localtime') WHERE record_id=?`).run(id);
+  return old;
+}
+
+// ---------- 面单领用 ----------
+function queryIssues(db, query) {
+  const q = query || {};
+  const where = ['is_deleted=0'];
+  const params = [];
+  const lid = clean(q.link_id);
+  if (lid) { where.push('link_id=?'); params.push(lid); }
+  const cid = clean(q.customer_id);
+  if (cid) { where.push('customer_id=?'); params.push(cid); }
+  const carrier = clean(q.carrier);
+  if (carrier) { where.push('carrier LIKE ? ESCAPE char(92)'); params.push('%' + escLike(carrier) + '%'); }
+  const dtFrom = clean(q.dateFrom);
+  if (dtFrom) { where.push('issue_time >= ?'); params.push(dtFrom.length === 10 ? dtFrom + ' 00:00' : dtFrom); }
+  const dtTo = clean(q.dateTo);
+  if (dtTo) { where.push('issue_time <= ?'); params.push(dtTo.length === 10 ? dtTo + ' 23:59' : dtTo); }
+  const { page, pageSize, offset } = parsePagination(q, q._export ? { maxPageSize: 200000 } : undefined);
+  const w = 'WHERE ' + where.join(' AND ');
+  const total = db.prepare(`SELECT COUNT(*) c FROM ${TABLE_ISSUE} ${w}`).get(...params).c;
+  const rows = db.prepare(`SELECT * FROM ${TABLE_ISSUE} ${w} ORDER BY issue_time DESC, issue_id DESC LIMIT ? OFFSET ?`)
+    .all(...params, pageSize, offset);
+  return { rows, data: rows, total, page, pageSize };
+}
+function getIssue(db, id) {
+  return db.prepare(`SELECT * FROM ${TABLE_ISSUE} WHERE issue_id=? AND is_deleted=0`).get(id);
+}
+/** 实时剩余库存（排除软删）；供超额领用拦截与库存统计共用 */
+function getRemaining(db, linkId) {
+  const rec = db.prepare(`SELECT COALESCE(SUM(waybill_count),0) n FROM ${TABLE_RECORD}
+    WHERE scope='customer' AND link_id=? AND is_deleted=0`).get(linkId).n;
+  const iss = db.prepare(`SELECT COALESCE(SUM(quantity),0) n FROM ${TABLE_ISSUE}
+    WHERE link_id=? AND is_deleted=0`).get(linkId).n;
+  return rec - iss;
+}
+// ★ 库存红线：领用的「查库存 + 写记录」必须在 BEGIN IMMEDIATE 写事务内串行化，
+//   杜绝两人同时领用最后一个单号时双重通过校验的超扣。
+//   - 支持嵌套：若调用方已开事务（如回收站软删），复用外层事务，不重复 BEGIN。
+//   - 兼容 native(node:sqlite) / wasm 两种驱动：均为 db.exec 透传。
+//   - 任何异常都 ROLLBACK，绝不留下半条领用。
+function withImmediateTx(db, fn) {
+  if (db.__rcTxDepth > 0) return fn(); // 已在本模块的写事务内，外层负责原子性
+  let began = false;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    began = true;
+  } catch (e) {
+    // 已被外部事务包裹（非本模块开启）：外层已保证原子性，直接执行其内的读改写
+    if (/transaction/i.test(e.message || '')) return fn();
+    throw e;
+  }
+  db.__rcTxDepth = 1;
+  try {
+    const ret = fn();
+    db.exec('COMMIT');
+    return ret;
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch (_) { /* 回滚失败不覆盖原始错误 */ }
+    throw e;
+  } finally {
+    db.__rcTxDepth = 0;
+  }
+}
+function createIssue(db, body, user) {
+  return withImmediateTx(db, () => {
+    const linkId = Number(body.link_id);
+    const link = db.prepare(`SELECT * FROM ${TABLE_LINK} WHERE link_id=? AND is_deleted=0`).get(linkId);
+    if (!link) throw new Error('客户快递配置不存在或已停用');
+    const qty = Number(body.quantity);
+    if (!Number.isInteger(qty) || qty <= 0) throw new Error('领用单号数量必须为正整数');
+    const t = parseTime(body.issue_time);
+    // ★ 超额领用拦截（写事务内实时查询，串行化后不会击穿）
+    const remaining = getRemaining(db, linkId);
+    if (qty > remaining) {
+      throw new Error('领用数量超过剩余库存（当前剩余 ' + remaining + ' 个，领用 ' + qty + ' 个）');
+    }
+    const info = db.prepare(`INSERT INTO ${TABLE_ISSUE}
+      (customer_id,link_id,customer_name,carrier,quantity,issue_time,remark,created_by,created_by_id)
+      VALUES (?,?,?,?,?,?,?,?,?)`)
+      .run(link.customer_id, linkId, link.customer_name, link.carrier, qty, t,
+        clean(body.remark), operatorName({ user }), user.user_id);
+    return { issue_id: Number(info.lastInsertRowid), remaining_after: remaining - qty };
+  });
+}
+function updateIssue(db, id, body) {
+  return withImmediateTx(db, () => {
+    const old = getIssue(db, id);
+    if (!old) { const e = new Error('领用记录不存在'); e.code = 404; throw e; }
+    const qty = Number(body.quantity);
+    if (!Number.isInteger(qty) || qty <= 0) throw new Error('领用单号数量必须为正整数');
+    const t = parseTime(body.issue_time);
+    // 编辑同样不允许扣成负数：可用上限 = 当前剩余 + 本条原领用数量（写事务内串行）
+    const available = getRemaining(db, old.link_id) + Number(old.quantity);
+    if (qty > available) {
+      throw new Error('领用数量超过可用库存（当前可领用 ' + available + ' 个，改为 ' + qty + ' 个）');
+    }
+    db.prepare(`UPDATE ${TABLE_ISSUE} SET quantity=?,issue_time=?,remark=?,updated_at=datetime('now','localtime') WHERE issue_id=?`)
+      .run(qty, t, clean(body.remark), id);
+    return { before: old, after: { quantity: qty, issue_time: t } };
+  });
+}
+function markIssueDeleted(db, id) {
+  const old = getIssue(db, id);
+  if (!old) { const e = new Error('领用记录不存在'); e.code = 404; throw e; }
+  db.prepare(`UPDATE ${TABLE_ISSUE} SET is_deleted=1,deleted_at=datetime('now','localtime'),updated_at=datetime('now','localtime') WHERE issue_id=?`).run(id);
+  return old;
+}
+
+// ---------- 库存统计（按客户+快递实时聚合，排除软删） ----------
+function stockRows(db, query) {
+  const q = query || {};
+  const where = ['l.is_deleted=0'];
+  const params = [];
+  const cid = clean(q.customer_id);
+  if (cid) { where.push('l.customer_id=?'); params.push(cid); }
+  const carrier = clean(q.carrier);
+  if (carrier) { where.push('l.carrier LIKE ? ESCAPE char(92)'); params.push('%' + escLike(carrier) + '%'); }
+  const w = 'WHERE ' + where.join(' AND ');
+  const rows = db.prepare(`SELECT l.link_id,l.customer_id,l.customer_name,l.carrier,l.current_price,
+    COALESCE(rs.total_recharge,0) AS total_recharge,
+    COALESCE(iss.total_issued,0) AS total_issued
+    FROM ${TABLE_LINK} l
+    LEFT JOIN (SELECT link_id, SUM(waybill_count) AS total_recharge FROM ${TABLE_RECORD}
+               WHERE scope='customer' AND is_deleted=0 GROUP BY link_id) rs ON rs.link_id=l.link_id
+    LEFT JOIN (SELECT link_id, SUM(quantity) AS total_issued FROM ${TABLE_ISSUE}
+               WHERE is_deleted=0 GROUP BY link_id) iss ON iss.link_id=l.link_id
+    ${w}
+    ORDER BY l.customer_name, l.carrier`).all(...params);
+  return rows.map((r) => ({ ...r, remaining: r.total_recharge - r.total_issued }));
+}
+
+module.exports = {
+  TABLE_COMPANY, TABLE_EXP_PH, TABLE_LINK, TABLE_CUST_PH, TABLE_RECORD, TABLE_ISSUE,
+  clean, operatorName, round4, round2, parsePositive, parseAmount, parseTime, floorCount,
+  validImage, parsePagination, extractImage, resolveScopeRefs,
+  listCompanies, createCompany, updateCompany, deleteCompany, companyHistory,
+  listCustomers, listLinks, createLink, updateLink, deleteLink, linkHistory,
+  queryRecords, getRecord, readImage, createRecord, updateRecord, markRecordDeleted,
+  queryIssues, getIssue, getRemaining, createIssue, updateIssue, markIssueDeleted,
+  stockRows,
+};

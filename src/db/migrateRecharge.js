@@ -65,6 +65,8 @@ const TABLES = {
     remark        TEXT NOT NULL DEFAULT '',
     created_by    TEXT NOT NULL DEFAULT '',
     created_by_id INTEGER,
+    is_deleted    INTEGER NOT NULL DEFAULT 0,
+    deleted_at    TEXT,
     created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     updated_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
   )`,
@@ -79,6 +81,8 @@ const TABLES = {
     remark        TEXT NOT NULL DEFAULT '',
     created_by    TEXT NOT NULL DEFAULT '',
     created_by_id INTEGER,
+    is_deleted    INTEGER NOT NULL DEFAULT 0,
+    deleted_at    TEXT,
     created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     updated_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
   )`,

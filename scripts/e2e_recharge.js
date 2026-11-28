@@ -41,6 +41,8 @@ async function main() {
   const get = async (url) => { const r = await fetch(base + url, { headers: H }); const j = await r.json(); if (!r.ok) throw new Error(JSON.stringify(j)); return j; };
   const post = async (url, body) => { const r = await fetch(base + url, { method: 'POST', headers: H, body: JSON.stringify(body) }); const j = await r.json(); if (!r.ok) throw new Error(JSON.stringify(j)); return j; };
   const put = async (url, body) => { const r = await fetch(base + url, { method: 'PUT', headers: H, body: JSON.stringify(body) }); const j = await r.json(); if (!r.ok) throw new Error(JSON.stringify(j)); return j; };
+  const del = async (url) => { const r = await fetch(base + url, { method: 'DELETE', headers: H }); const j = await r.json(); if (!r.ok) throw new Error(JSON.stringify(j)); return j; };
+  const postExpectFail = async (url, body) => { const r = await fetch(base + url, { method: 'POST', headers: H, body: JSON.stringify(body) }); const j = await r.json(); assert.ok(!r.ok, '超额领用应被拦截'); return j; };
 
   // 建档客户 + 角色（auth 中间件实时查角色，需 super_admin 行）
   testDb.prepare(`INSERT INTO customers (customer_id,company_name,customer_type) VALUES (1,'E2E客户','快运物流')`).run();
@@ -90,8 +92,19 @@ async function main() {
   const imgRes = await fetch(base + '/api/recharge/image/' + ij.record_id, { headers: H });
   assert.equal(imgRes.status, 200);
   assert.ok(imgRes.headers.get('content-type').startsWith('image/png'));
+  // 9. 超额领用拦截（剩余 70，领用 71 应 400）
+  const over = await postExpectFail('/api/recharge/issues', { link_id: l1.link_id, quantity: 71, issue_time: '2026-11-28 12:00' });
+  assert.match(over.error || over.message || '', /超过剩余库存/, '拦截文案');
+  // 10. 软删除 + 回收站（删除领用记录后库存回升）
+  await del('/api/recharge/issues/' + (await get('/api/recharge/issues?link_id=' + l1.link_id)).data[0].issue_id);
+  const stock2 = await get('/api/recharge/stock');
+  const s2 = stock2.data.find((x) => x.link_id === l1.link_id);
+  assert.equal(s2.total_issued, 0, '软删领用后累计领用归零');
+  assert.equal(s2.remaining, 100, '软删领用后剩余回到 100');
+  const rb = await get('/api/recycle-bin/list');
+  assert.ok((rb.list || []).some((x) => x.module === '充值记录'), '回收站含充值记录软删条目');
 
-  console.log('✅ E2E 全部通过：建档/录入/单价变更快照/新单价折算/客户充值/领用/库存/导出/图片BLOB');
-  server.close();
+  console.log('✅ E2E 全部通过：建档/录入/单价变更快照/新单价折算/客户充值/领用/库存/导出/图片BLOB/超额拦截/软删回收站');
+  server.close(() => process.exit(0));
 }
 main().catch((e) => { console.error(e); process.exit(1); });

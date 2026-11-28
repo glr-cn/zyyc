@@ -572,6 +572,8 @@ CREATE TABLE IF NOT EXISTS rc_recharge_records (
   remark        TEXT NOT NULL DEFAULT '',
   created_by    TEXT NOT NULL DEFAULT '',
   created_by_id INTEGER,
+  is_deleted    INTEGER NOT NULL DEFAULT 0,     -- 软删除：1=已删除（进回收站，可恢复）
+  deleted_at    TEXT,
   created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   updated_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
@@ -592,6 +594,8 @@ CREATE TABLE IF NOT EXISTS rc_label_issues (
   remark        TEXT NOT NULL DEFAULT '',
   created_by    TEXT NOT NULL DEFAULT '',
   created_by_id INTEGER,
+  is_deleted    INTEGER NOT NULL DEFAULT 0,           -- 软删除：1=已删除（进回收站，可恢复）
+  deleted_at    TEXT,
   created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   updated_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
