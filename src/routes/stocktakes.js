@@ -478,36 +478,57 @@ router.post('/:id/report', async (req, res) => {
       }
     }
     // 合并：从「当前累积报告的行」开始（若已有），再把本次提交按行指纹写回
-    let report = db.prepare(`SELECT * FROM ${REPORT_TABLE} WHERE archive_id=? ORDER BY report_id DESC LIMIT 1`).get(req.params.id);
-    // ★ 2026-11-28：录入权限限制——已有录入结果（状态部分/全部录入）时，只有录入人本人或超管可继续编辑。
-    //   未录入（报告不存在）→ 任何人可录入；录入人 = 报告创建人（首次录入者，UPDATE 不改 created_by_id）。
-    if (report && !canEntry(req, report.created_by_id)) {
-      return res.status(403).json({ error: '该盘点已由「' + (report.created_by || '他人') + '」录入，仅录入人本人或超级管理员可继续编辑' });
+    // ★ 2026-11-28 第二批：读-改-写必须在同一事务内完成。
+    //   原实现「先 SELECT 报告 → JS 合并 → UPDATE/INSERT」没有事务包裹，两人同时录入
+    //   同一归档时后写会覆盖前写（A 的实盘数凭空消失）。用 BEGIN IMMEDIATE 先取写锁，
+    //   让并发的第二个请求排队而不是基于过期快照合并；写完立即 COMMIT，异常一律 ROLLBACK。
+    //   注意：本项目 node:sqlite 驱动没有 db.transaction()，必须手写 BEGIN/COMMIT/ROLLBACK。
+    let reportId, reportName, mergedCount, wasUpdate;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const report = db.prepare(`SELECT * FROM ${REPORT_TABLE} WHERE archive_id=? ORDER BY report_id DESC LIMIT 1`).get(req.params.id);
+      // ★ 2026-11-28：录入权限限制——已有录入结果（状态部分/全部录入）时，只有录入人本人或超管可继续编辑。
+      //   未录入（报告不存在）→ 任何人可录入；录入人 = 报告创建人（首次录入者，UPDATE 不改 created_by_id）。
+      if (report && !canEntry(req, report.created_by_id)) {
+        db.exec('ROLLBACK');
+        return res.status(403).json({ error: '该盘点已由「' + (report.created_by || '他人') + '」录入，仅录入人本人或超级管理员可继续编辑' });
+      }
+      const currentRows = report ? parseJsonArr(report.rows_json) : baseRows.map((r) => ({ ...r, actual_qty: '' }));
+      const merged = entrySvc.mergeSubmission(currentRows, submittedRows);
+      const submittedSet = new Set(report ? parseJsonArr(report.submitted_batches) : []);
+      submittedSet.add(batchKey);
+      if (batchKey === 'all') { // 全部提交 = 所有批次完成
+        associatedBatches(req.params.id).forEach((x) => submittedSet.add('batch_' + x.batch_id));
+      }
+      reportName = clean(b.report_name) || arc.archive_name || makeArchiveName(arc.owner_name, new Date());
+      mergedCount = merged.length;
+      wasUpdate = !!report;
+      if (report) {
+        db.prepare(`UPDATE ${REPORT_TABLE} SET rows_json=?, submitted_batches=?, report_name=? WHERE report_id=?`).run(
+          JSON.stringify(merged), JSON.stringify(Array.from(submittedSet)), reportName, report.report_id
+        );
+        reportId = report.report_id;
+      } else {
+        const info = db.prepare(`INSERT INTO ${REPORT_TABLE}
+          (archive_id, report_name, rows_json, submitted_batches, created_by, created_by_id)
+          VALUES (?,?,?,?,?,?)`).run(
+          req.params.id, reportName, JSON.stringify(merged), JSON.stringify(Array.from(submittedSet)), operatorName(req), req.user.user_id
+        );
+        reportId = info.lastInsertRowid;
+      }
+      db.exec('COMMIT');
+    } catch (e) {
+      try { db.exec('ROLLBACK'); } catch (_) { /* 已回滚或未开启 */ }
+      throw e;
     }
-    const currentRows = report ? parseJsonArr(report.rows_json) : baseRows.map((r) => ({ ...r, actual_qty: '' }));
-    const merged = entrySvc.mergeSubmission(currentRows, submittedRows);
-    const submittedSet = new Set(report ? parseJsonArr(report.submitted_batches) : []);
-    submittedSet.add(batchKey);
-    if (batchKey === 'all') { // 全部提交 = 所有批次完成
-      associatedBatches(req.params.id).forEach((x) => submittedSet.add('batch_' + x.batch_id));
+    // 事务已提交：审计日志与响应在事务外执行，避免把"已提交"误判为可回滚。
+    // （writeLog 若抛错不应回滚已完成的业务写入，也不应让客户端看到 500 却实际已落库。）
+    try {
+      writeLog(req, { module: MODULE, action: wasUpdate ? 'update' : 'create', table: REPORT_TABLE, targetId: reportId,
+        content: { archiveId: req.params.id, reportName, batchKey, count: mergedCount } });
+    } catch (logErr) {
+      console.error('[stocktakes/report] 审计日志写入失败（业务已提交）:', logErr && logErr.message);
     }
-    const reportName = clean(b.report_name) || arc.archive_name || makeArchiveName(arc.owner_name, new Date());
-    let reportId;
-    if (report) {
-      db.prepare(`UPDATE ${REPORT_TABLE} SET rows_json=?, submitted_batches=?, report_name=? WHERE report_id=?`).run(
-        JSON.stringify(merged), JSON.stringify(Array.from(submittedSet)), reportName, report.report_id
-      );
-      reportId = report.report_id;
-    } else {
-      const info = db.prepare(`INSERT INTO ${REPORT_TABLE}
-        (archive_id, report_name, rows_json, submitted_batches, created_by, created_by_id)
-        VALUES (?,?,?,?,?,?)`).run(
-        req.params.id, reportName, JSON.stringify(merged), JSON.stringify(Array.from(submittedSet)), operatorName(req), req.user.user_id
-      );
-      reportId = info.lastInsertRowid;
-    }
-    writeLog(req, { module: MODULE, action: report ? 'update' : 'create', table: REPORT_TABLE, targetId: reportId,
-      content: { archiveId: req.params.id, reportName, batchKey, count: merged.length } });
     res.status(201).json({ ok: true, id: reportId, report_name: reportName, status: entryStatus(req.params.id, req) });
   } catch (e) {
     sendServerError(res, e);
