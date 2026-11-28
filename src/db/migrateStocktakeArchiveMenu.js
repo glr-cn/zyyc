@@ -6,6 +6,13 @@
 // 策略：先 INSERT 715（menu_id=715, menu_code=stocktake_archive）；
 //       如果菜单已存在（幂等），跳过插入但保证 parent_id/group_name/sort 正确。
 //
+// ★ 2026-11-28 修复两处同类定时炸弹：
+//   1) 原第 80 行 SQL 用双引号把 'stocktake' 当字符串（m.menu_code="stocktake"），
+//      SQLite 把它当标识符 → "no such column: stocktake" → runMigrations() 中断。
+//      改为参数绑定 WHERE m.menu_code=?。
+//   2) 补授权时用硬编码 NEW_MENU_ID=715，若菜单实际 ID 不同会触发外键失败。
+//      改为动态查真实 menu_id。任何异常只告警、绝不 throw。
+//
 // 运行入口：src/db/index.js
 // ============================================================
 
@@ -74,19 +81,38 @@ function run(c, opts = {}) {
   }
 
   // 2) 给所有已有 stocktake 菜单权限的角色，自动补 stocktake_archive 权限（按 menu_id 绑定）
-  if (tableExists(c, 'role_menus')) {
-    // 找所有拥有 stocktake(710) 权限的 role_id
-    const roles = c.prepare(
-      'SELECT DISTINCT rm.role_id FROM role_menus rm JOIN menus m ON m.menu_id=rm.menu_id WHERE m.menu_code="stocktake"'
-    ).all();
-    const insertRm = c.prepare(
-      'INSERT OR IGNORE INTO role_menus (role_id, menu_id) VALUES (?, ?)'
-    );
-    const tx = c.transaction((rolesList) => {
-      for (const r of rolesList) insertRm.run(r.role_id, NEW_MENU_ID);
-    });
-    tx(roles);
-    if (opts.verbose) console.log(`[db-migrate] 已给 ${roles.length} 个角色补 stocktake_archive 权限`);
+  //    ★ 全部容错：任何异常只告警，绝不阻断 runMigrations()
+  try {
+    if (tableExists(c, 'role_menus')) {
+      // 动态查 stocktake_archive 的真实 menu_id（不再硬编码 715）
+      const archiveMenu = c.prepare('SELECT menu_id FROM menus WHERE menu_code=? LIMIT 1').get('stocktake_archive');
+      if (archiveMenu) {
+        // ★ 用参数绑定而非双引号字面量（双引号在 SQLite 里是标识符，会报 no such column）
+        const roles = c.prepare(
+          'SELECT DISTINCT rm.role_id FROM role_menus rm JOIN menus m ON m.menu_id=rm.menu_id WHERE m.menu_code=?'
+        ).all('stocktake');
+        const insertRm = c.prepare(
+          'INSERT OR IGNORE INTO role_menus (role_id, menu_id) VALUES (?, ?)'
+        );
+        const validMenu = c.prepare('SELECT 1 FROM menus WHERE menu_id=?').get(archiveMenu.menu_id);
+        if (validMenu) {
+          // ★ 用 exec(BEGIN/COMMIT) 而非 c.transaction()——src/db 包装对象没有 transaction 方法
+          c.exec('BEGIN');
+          try {
+            for (const r of roles) insertRm.run(r.role_id, archiveMenu.menu_id);
+            c.exec('COMMIT');
+          } catch (e) {
+            try { c.exec('ROLLBACK'); } catch (e2) { /* ignore */ }
+            throw e;
+          }
+          if (opts.verbose) console.log(`[db-migrate] 已给 ${roles.length} 个角色补 stocktake_archive 权限 (menu_id=${archiveMenu.menu_id})`);
+        }
+      } else if (opts.verbose) {
+        console.log('[db-migrate] stocktake_archive 菜单不存在，跳过补授权');
+      }
+    }
+  } catch (e) {
+    console.warn('[db-migrate] stocktake_archive 补授权跳过（不影响整体迁移链）：', e.message);
   }
 
   markApplied(c);

@@ -1,7 +1,12 @@
 // ============================================================================
 // migrateCrabCards.js · 海洋演义蟹卡模块（2026-11-25）
 // ----------------------------------------------------------------------------
-// 新增顶级直达主菜单：ocean_crab（menu_id=12）
+// 新增顶级直达主菜单：ocean_crab
+// ★ 2026-11-28 修复「定时炸弹」：原实现硬编码 menu_id=12，但线上该菜单
+//   实际是 menu_id=712（由 seed.js 自动分配）。INSERT OR IGNORE 因 menu_code/path
+//   唯一约束被吞掉后，menu_id=12 从未创建 → 后续给 role_menus 插 (role, 12) 时
+//   触发外键失败，整个 runMigrations() 从这里静默中断，后面的迁移全不执行。
+//   现改为动态查询真实 menu_id，且所有菜单/授权步骤都容错，绝不阻断迁移链。
 // 新增表：
 //   crab_card_inventory   蟹卡库存（卡号=溯源码唯一值）
 //   crab_card_orders      从 Excel 导入的订单
@@ -134,38 +139,69 @@ function run(db, { verbose = false } = {}) {
     changed = true;
   }
 
-  // 2. 菜单注册（顶级直达主菜单，menu_id=12）
-  if (tableExists(db, 'menus') && !isApplied(db)) {
-    db.exec('BEGIN');
+  // --------------------------------------------------------------------------
+  // 2. 菜单注册（顶级直达主菜单）
+  //    ★ 全部包在 try/catch 里：菜单已经由 seed.js 建好、或表结构在任何环境
+  //      下不完整，都只告警跳过，**绝不 throw** —— 这是迁移链不中断的关键。
+  // --------------------------------------------------------------------------
+  if (isApplied(db)) {
+    log('菜单已注册过，跳过');
+  } else {
     try {
-      const menuIns = db.prepare(
-        `INSERT OR IGNORE INTO menus (menu_id, menu_code, parent_id, menu_name, path, icon, group_name, sort, is_built)
-         VALUES (?,?,?,?,?,?,?,?,?)`
-      );
-      const m1 = menuIns.run(12, 'ocean_crab', null, '海洋演义蟹卡', 'ocean_crab',
-        '🦀', null, 13, 1);
-      log(`menu: ocean_crab=${m1.changes}`);
-
-      // 3. 给超级管理员自动授权
-      if (tableExists(db, 'role_menus') && tableExists(db, 'roles')) {
-        const superRole = db.prepare(
-          "SELECT role_id FROM roles WHERE role_code='super_admin' OR role_name='超级管理员'"
-        ).get();
-        if (superRole) {
-          const rmIns = db.prepare('INSERT OR IGNORE INTO role_menus (role_id, menu_id) VALUES (?,?)');
-          const r1 = rmIns.run(superRole.role_id, 12);
-          log(`role_menus: ocean_crab=${r1.changes} (role_id=${superRole.role_id})`);
+      if (tableExists(db, 'menus')) {
+        // ★ 动态查真实 menu_id：先按 path（用户明确要求），再按 menu_code 兜底
+        let menuRow = db.prepare("SELECT menu_id FROM menus WHERE path='ocean_crab' LIMIT 1").get();
+        if (!menuRow) {
+          menuRow = db.prepare("SELECT menu_id FROM menus WHERE menu_code='ocean_crab' LIMIT 1").get();
         }
-      }
 
-      db.exec('COMMIT');
+        if (!menuRow) {
+          // 库里还没有该菜单 → 插入（menu_id 自增，绝不再硬编码 12）
+          // path/menu_code 都有 UNIQUE 约束，INSERT OR IGNORE 幂等
+          const menuIns = db.prepare(
+            `INSERT OR IGNORE INTO menus (menu_code, parent_id, menu_name, path, icon, group_name, sort, is_built)
+             VALUES (?,?,?,?,?,?,?,?)`
+          );
+          menuIns.run('ocean_crab', null, '海洋演义蟹卡', 'ocean_crab', '🦀', null, 13, 1);
+          menuRow = db.prepare("SELECT menu_id FROM menus WHERE path='ocean_crab' LIMIT 1").get();
+          if (!menuRow) {
+            menuRow = db.prepare("SELECT menu_id FROM menus WHERE menu_code='ocean_crab' LIMIT 1").get();
+          }
+          log('menu: ocean_crab 已新建');
+        } else {
+          log('menu: ocean_crab 已存在，复用 menu_id=' + menuRow.menu_id);
+        }
+
+        // 3. 给超级管理员自动授权
+        //    ★ 只有确认 menus 里存在该 menu_id 且 role_menus/roles 表齐全时才插入，
+        //      从根源上杜绝 FOREIGN KEY constraint failed。
+        if (menuRow && tableExists(db, 'role_menus') && tableExists(db, 'roles')) {
+          const superRole = db.prepare(
+            "SELECT role_id FROM roles WHERE role_code='super_admin' OR role_name='超级管理员' LIMIT 1"
+          ).get();
+          if (superRole) {
+            // 再查一次保证 menu_id 确实存在（双重保险：即使上面的 INSERT 被吞也不误插）
+            const valid = db.prepare('SELECT 1 FROM menus WHERE menu_id=?').get(menuRow.menu_id);
+            if (valid) {
+              const rmIns = db.prepare('INSERT OR IGNORE INTO role_menus (role_id, menu_id) VALUES (?,?)');
+              const r1 = rmIns.run(superRole.role_id, menuRow.menu_id);
+              log(`role_menus: ocean_crab=${r1.changes} (role_id=${superRole.role_id}, menu_id=${menuRow.menu_id})`);
+            } else {
+              log('role_menus: menu_id 校验未通过，跳过授权（不阻断迁移）');
+            }
+          } else {
+            log('role_menus: 未找到超级管理员角色，跳过授权（不阻断迁移）');
+          }
+        }
+      } else {
+        log('menus 表不存在，跳过菜单注册（不阻断迁移）');
+      }
       markApplied(db);
     } catch (e) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw e;
+      // ★ 关键：菜单/授权失败只告警，绝不 throw 到 runMigrations()
+      console.warn('[crab-cards] 菜单注册/授权跳过（不影响本模块表结构与整体迁移链）：', e.message);
+      log('菜单步骤异常，已跳过：' + e.message);
     }
-  } else if (isApplied(db)) {
-    log('菜单已注册过，跳过');
   }
 
   if (!changed) log('所有表已存在，无变更');

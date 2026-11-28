@@ -904,15 +904,8 @@ router.delete('/all', auth, gate, (req, res) => {
 //    在主进程跑会让整站冻结。子进程崩溃是安全的（实测 integrity_check=ok）。
 // ============================================================================
 
-// 清理相关的表结构守卫：server.js 的 runMigrations() 是异步跑的，
-// 极端情况下（服务刚起、迁移还没跑完）用户就点了清理按钮 → 需要自己补一次（幂等）。
-function ensurePurgeSchema() {
-  try {
-    require('../db/migrateOihPurge').run(db, { verbose: false });
-  } catch (e) {
-    console.warn('[oih-purge] 补列失败：', e.message);
-  }
-}
+// 表结构由 server.js 启动时的 db.runMigrations() 统一负责（migrateOihPurge 已注册），
+// 路由层不再做兜底补列——恢复标准自动迁移流程。
 
 // 只有超管能访问本组接口
 const superOnly = roleGate('super_admin');
@@ -922,7 +915,6 @@ const superOnly = roleGate('super_admin');
 // body: { months|years|before|keepBatches|beforeImport, includeInvalidDate? }
 router.post('/purge/preview', auth, gate, superOnly, (req, res) => {
   try {
-    ensurePurgeSchema();
     const b = req.body || {};
     const p = purgeSvc.preview(db, {
       months: b.months, years: b.years, before: b.before,
@@ -962,7 +954,6 @@ router.post('/purge', auth, gate, superOnly, (req, res) => {
     }
 
     // 先做一次预览，确认真的有数据可删（空跑就立即返回，不建任务）
-    ensurePurgeSchema();
     const preview = purgeSvc.preview(db, {
       months: b.months, years: b.years, before: b.before,
       keepBatches: b.keepBatches, beforeImport: b.beforeImport,

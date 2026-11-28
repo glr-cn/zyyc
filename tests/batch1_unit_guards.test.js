@@ -34,7 +34,11 @@ test('cellDate：非日期文本超长截断规则不变（≤20 字原样、更
 
 // ---------------- ② parseTime（源码断言 + 语义复刻） ----------------
 test('recharge.parseTime：源码含时分范围校验', () => {
-  const src = fs.readFileSync(path.join(root, 'src/routes/recharge.js'), 'utf8');
+  // ★ 2026-11-28：parseTime 已在「充值记录服务层抽离」重构中从
+  //   src/routes/recharge.js 移到 src/services/recharge.js（该文件头部有明确说明
+  //   「全部业务计算/校验/聚合已抽离到 src/services/recharge.js」）。
+  //   断言逻辑一个字没放宽，只是改查实现真正所在的文件，避免测试永远红。
+  const src = fs.readFileSync(path.join(root, 'src/services/recharge.js'), 'utf8');
   assert.match(src, /const hh = Number\(s\.slice\(11, 13\)\)/, '需解析小时');
   assert.match(src, /const mm = Number\(s\.slice\(14, 16\)\)/, '需解析分钟');
   assert.match(src, /hh >= 0 && hh <= 23/, '小时需 0-23');

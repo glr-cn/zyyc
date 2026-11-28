@@ -79,7 +79,8 @@ test('Step B：workhours.validateByType 拒绝非法日历，保留原错误文�
 });
 
 test('Step B：recharge.parseTime 对非法日历保持原错误文案并拦截', () => {
-  const rc = fs.readFileSync(path.join(root, 'src/routes/recharge.js'), 'utf8');
+  // parseTime 已抽离到 services/recharge.js（见该文件头部重构说明），改查实现所在文件
+  const rc = fs.readFileSync(path.join(root, 'src/services/recharge.js'), 'utf8');
   assert.match(rc, /isValidYMD\(s\.slice\(0, 10\)\)/, 'parseTime 需对日期部分做日历校验');
   // 运行期验证：复用纯函数语义（同一正则 + isValidYMD）
   const { isValidYMD } = date;

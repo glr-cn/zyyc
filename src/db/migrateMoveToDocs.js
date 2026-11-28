@@ -4,12 +4,18 @@
 // 迁移到「单据」(menu_id=7) 下作为二级子菜单。
 //
 // 策略：
-//   1. 先给三个旧顶级 menu_code（stocktake/sima_jd/ocean_crab）各自
-//      插入一份新的子菜单记录（menu_id=710/711/712，parent_id=7）。
-//   2. 旧顶级记录（10/11/12）直接改为 parent_id=7 + 新 sort + group_name，
-//      这样 role_menus 里已有的授权关系（按 menu_id 绑定）自动继承，
-//      不需要重新给任何角色补权限。
+//   1. 按 menu_code 动态查找三个菜单（stocktake/sima_jd/ocean_crab）的真实 menu_id，
+//      改为 parent_id=<docs> + 新 sort + group_name。
+//   2. 给超管补 role_menus 时用**查到的真实 menu_id**，绝不用硬编码 ID。
 //   3. 幂等：开头先查 fingerprint，跑过就跳过。
+//
+// ★ 2026-11-28 修复「同类定时炸弹」：
+//   原实现硬编码旧顶级 menu_id=10/11/12 和新父 menu_id=7。线上这三个菜单
+//   实际是 710/711/712（迁移时已重新分配 ID），导致：
+//     · plan 循环里按 10/11/12 查不到 → 只告警跳过；
+//     · 但给 role_menus 插入时**仍用 10/11/12** → FOREIGN KEY constraint failed，
+//       整个 runMigrations() 再次静默中断（与 migrateCrabCards 同类问题）。
+//   现全部改为按 menu_code 动态解析真实 ID，且任何异常都只告警、绝不 throw。
 //
 // 运行入口：src/db/index.js 的 migrateMoveToDocs.run()
 // ============================================================
@@ -69,48 +75,61 @@ function run(db, { verbose = false } = {}) {
     return { changed: false };
   }
 
-  // 单据父菜单必须存在
-  const docs = db.prepare('SELECT * FROM menus WHERE menu_id=7').get();
+  // ★ 单据父菜单：先按 menu_code='docs' 查，再退回 menu_id=7（兼容老库）
+  //   查不到不再 throw —— 只告警跳过整步，绝不阻断迁移链。
+  const docs = db.prepare("SELECT menu_id FROM menus WHERE menu_code='docs' LIMIT 1").get()
+    || db.prepare('SELECT menu_id FROM menus WHERE menu_id=7 LIMIT 1').get();
   if (!docs) {
-    log('❌ menu_id=7 (单据) 不存在，无法迁移');
-    throw new Error('单据父菜单不存在');
+    log('⚠️ 单据父菜单（menu_code=docs / menu_id=7）不存在，跳过本迁移（不阻断整体迁移链）');
+    return { changed: false, skipped: true };
   }
+  const docsId = Number(docs.menu_id);
 
   const plan = [
-    // old_id, code,      new_parent, new_sort, new_group
-    [10, 'stocktake',  7, 60, '仓内'],
-    [11, 'sima_jd',    7, 70, '仓内'],
-    [12, 'ocean_crab', 7, 80, '仓内'],
+    // code,          new_sort, new_group
+    ['stocktake',    60, '仓内'],
+    ['sima_jd',      70, '仓内'],
+    ['ocean_crab',   80, '仓内'],
   ];
 
-  db.exec('BEGIN');
   try {
-    // 对每个旧顶级菜单：改 parent_id + sort + group_name
+    db.exec('BEGIN');
+
+    // 对每个菜单：按 menu_code 动态查真实 menu_id → 改 parent_id + sort + group_name
     const upd = db.prepare(
       'UPDATE menus SET parent_id=?, sort=?, group_name=? WHERE menu_id=?'
     );
-    for (const [oldId, code, parent, sort, group] of plan) {
-      const before = db.prepare('SELECT menu_id, parent_id, menu_name FROM menus WHERE menu_id=?').get(oldId);
+    const resolved = [];
+    for (const [code, sort, group] of plan) {
+      const before = db.prepare('SELECT menu_id, parent_id, menu_name FROM menus WHERE menu_code=? LIMIT 1').get(code);
       if (!before) {
-        log(`⚠️ 旧顶级菜单 ${oldId}(${code}) 不存在，跳过`);
+        log(`⚠️ 菜单 ${code} 不存在，跳过`);
         continue;
       }
-      if (before.parent_id !== null) {
-        log(`⚠️ 菜单 ${oldId}(${code}) 已不是顶级（parent_id=${before.parent_id}），可能跑过迁移，但还是 UPDATE 一次`);
+      // 已经是 docs 的子菜单 → 幂等跳过 UPDATE（避免重复改 sort 影响用户自定义排序）
+      if (before.parent_id === docsId) {
+        log(`⚠️ 菜单 ${code}(menu_id=${before.menu_id}) 已归属 docs，跳过`);
+        resolved.push(Number(before.menu_id));
+        continue;
       }
-      const r = upd.run(parent, sort, group, oldId);
-      log(`✅ ${code}: parent_id NULL → ${parent} (${r.changes} row)`);
+      const r = upd.run(docsId, sort, group, before.menu_id);
+      log(`✅ ${code}(menu_id=${before.menu_id}): parent_id → ${docsId} (${r.changes} row)`);
+      resolved.push(Number(before.menu_id));
     }
 
-    // 给 super_admin 角色（如存在）补 role_menus
+    // 给 super_admin 角色（如存在）补 role_menus —— 只用动态查到的真实 menu_id，
+    // 且逐条校验 menu_id 确实存在于 menus 表，从根源杜绝外键失败。
     if (tableExists(db, 'roles') && tableExists(db, 'role_menus')) {
       const superRole = db.prepare(
-        "SELECT role_id FROM roles WHERE role_code='super_admin' OR role_name='超级管理员'"
+        "SELECT role_id FROM roles WHERE role_code='super_admin' OR role_name='超级管理员' LIMIT 1"
       ).get();
       if (superRole) {
         const rm = db.prepare('INSERT OR IGNORE INTO role_menus (role_id, menu_id) VALUES (?,?)');
-        for (const [oldId] of plan) {
-          rm.run(superRole.role_id, oldId);
+        for (const mid of resolved) {
+          const valid = db.prepare('SELECT 1 FROM menus WHERE menu_id=?').get(mid);
+          if (!valid) { log(`⚠️ menu_id=${mid} 已不存在，跳过授权（不阻断迁移）`); continue; }
+          const r = rm.run(superRole.role_id, mid);
+          if (r.changes) log(`   role_menus: 授权 super_admin → menu_id=${mid}`);
         }
       }
     }
@@ -120,8 +139,11 @@ function run(db, { verbose = false } = {}) {
     log('✅ 迁移完成');
     return { changed: true };
   } catch (e) {
+    // ★ 关键：任何异常都只回滚 + 告警，绝不 throw 到 runMigrations()
     try { db.exec('ROLLBACK'); } catch {}
-    throw e;
+    console.warn('[move-to-docs] 迁移异常，已跳过（不影响整体迁移链）：', e.message);
+    log('异常已跳过：' + e.message);
+    return { changed: false, error: e.message };
   }
 }
 

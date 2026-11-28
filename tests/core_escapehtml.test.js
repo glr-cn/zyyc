@@ -68,8 +68,13 @@ test('[Step B] 独立页面 label-designer/index.html 保持原样（不被误�
 
 test('[Step B] app.html 与 _page_loader.js 版本号已升级', () => {
   const html = fs.readFileSync(path.join(root, 'public/app.html'), 'utf8');
-  assert.ok(html.includes('js/core.js?v=18'), 'core.js 应升到 v=18');
-  assert.ok(html.includes('js/_page_loader.js?v=38'), '_page_loader.js 应升到 v=38');
+  // ★ 2026-11-28：版本号是单调递增的「下限」而非精确值——后续迭代会把
+  //   core.js 升到 v=18、_page_loader.js 升到 v=40（当前实际值）。
+  //   原断言写死 v=38 导致升级后误报，改为解析数字并要求 >= 下限，语义不变。
+  const coreV = Number((html.match(/js\/core\.js\?v=(\d+)/) || [])[1] || 0);
+  const loaderV = Number((html.match(/js\/_page_loader\.js\?v=(\d+)/) || [])[1] || 0);
+  assert.ok(coreV >= 18, 'core.js 应 >= v=18，当前 v=' + coreV);
+  assert.ok(loaderV >= 38, '_page_loader.js 应 >= v=38，当前 v=' + loaderV);
   const loader = fs.readFileSync(path.join(root, 'public/js/_page_loader.js'), 'utf8');
   const bv = Number((loader.match(/BUILD_VERSION = 'v=(\d+)'/) || [])[1] || 0);
   assert.ok(bv >= 210, 'BUILD_VERSION 应 >= v=210，当前 v=' + bv);
