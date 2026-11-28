@@ -658,19 +658,35 @@ function invalidateDashCache() {
 router.get('/dashboard', auth, gate, (req, res) => {
   try {
     // ★ 2026-11-28：统计表就绪时优先走预聚合（约 10ms），否则回退 242 万行实时聚合。
-    //   缓存 key 带上统计表重建时间，避免重建后返回旧结果。
+    //   缓存 key 带上统计表重建时间 + 重建状态，避免重建后返回旧结果、
+    //   也避免「rebuilding 期间的实时结果」被当成 ready 结果缓存复用。
     const statsReady = oihStats.isReady(db);
     const statsStamp = statsReady ? oihStats.getMeta(db, 'last_build_at', '') : '';
+    const rebuildStatus = statsJob.isRunning() ? 'rebuilding' : (statsReady ? 'ready' : 'pending');
+    // stats_meta：数据更新时间状态提示（查不到表时返回 null，前端优雅降级不显示标签）
+    let statsMeta = null;
+    try {
+      const sm = oihStats.getStatus(db);
+      statsMeta = {
+        // last_build_at 由 worker 的 nowStr() 写入，格式已是 YYYY-MM-DD HH:mm:ss
+        last_update_time: sm.lastBuildAt || null,
+        rebuild_status: rebuildStatus,
+      };
+    } catch (e) { statsMeta = null; }
+
     const cacheKey = JSON.stringify({
-      v: statsReady ? 6 : 5,          // v6 = 统计表口径
+      v: 7,                            // v7 = 带 stats_meta 状态提示
       s: statsStamp,
+      r: rebuildStatus,
       start: req.query.start || '', end: req.query.end || '',
       platform: req.query.platform || '', carrier: req.query.carrier || '',
       region: req.query.region || '', owner: req.query.owner || '',
     });
+    const withStatsMeta = (obj) => (statsMeta ? { ...obj, stats_meta: statsMeta } : obj);
+
     const hit = db.prepare('SELECT data FROM oih_dash_cache WHERE cache_key=?').get(cacheKey);
     if (hit) {
-      res.json(JSON.parse(hit.data));
+      res.json(withStatsMeta(JSON.parse(hit.data)));
       return;
     }
 
@@ -686,7 +702,7 @@ router.get('/dashboard', auth, gate, (req, res) => {
         expressMapGetItems: (d) => expressMap.getItems(d),
       };
       try {
-        const result = oihStats.dashboardFromStats(db, qctx);
+        const result = withStatsMeta(oihStats.dashboardFromStats(db, qctx));
         try { db.prepare('INSERT OR REPLACE INTO oih_dash_cache (cache_key,data) VALUES (?,?)').run(cacheKey, JSON.stringify(result)); } catch (e) {}
         res.json(result);
         return;
@@ -819,7 +835,7 @@ router.get('/dashboard', auth, gate, (req, res) => {
       configSummary.expressMapCount = expressMap.getItems(db).length;
     } catch (e) { /* ignore */ }
 
-    const result = {
+    const result = withStatsMeta({
       total,
       remote_total: (byClass['大偏远'] || 0) + (byClass['小偏远'] || 0),
       by_class: byClass,
@@ -828,7 +844,7 @@ router.get('/dashboard', auth, gate, (req, res) => {
       platform_stats: platformStats,
       config_summary: configSummary,
       period_text: periodText,
-    };
+    });
     try { db.prepare('INSERT OR REPLACE INTO oih_dash_cache (cache_key,data) VALUES (?,?)').run(cacheKey, JSON.stringify(result)); } catch (e) {}
     res.json(result);
   } catch (e) {

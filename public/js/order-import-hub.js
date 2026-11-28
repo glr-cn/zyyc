@@ -1068,7 +1068,11 @@
       <div style="${CARD_CSS}">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:16px;">
           <div>
-            <h3 style="margin:0;font-size:16px;color:#303133;">📊 申通地区分类分析</h3>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <h3 style="margin:0;font-size:16px;color:#303133;">📊 申通地区分类分析</h3>
+              <!-- ★ 2026-11-28：数据更新时间状态标签（无 stats_meta 时保持空，优雅降级不显示） -->
+              <span id="oihStatsTag"></span>
+            </div>
             <div style="font-size:12px;color:#909399;margin-top:4px;">仅统计导入数据中申通快递的订单（大偏远 / 小偏远 / 正常）</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -1116,6 +1120,28 @@
       p.set('shentongOnly', '1');
       return p;
     }
+    // ★ 2026-11-28：渲染「数据更新时间」状态标签
+    //   rebuilding → 黄色 ⏳；ready → 绿色 🟢；无 stats_meta → 不显示（优雅降级）
+    function renderStatsTag(data) {
+      const box = $('#oihStatsTag');
+      if (!box) return;
+      const sm = data && data.stats_meta;
+      if (!sm || !sm.rebuild_status) { box.innerHTML = ''; return; }   // 查不到 → 静默隐藏，不报错
+      const st = String(sm.rebuild_status);
+      if (st === 'rebuilding') {
+        box.innerHTML = '<span style="display:inline-block;padding:3px 9px;border-radius:10px;'
+          + 'background:#fdf6ec;color:#b88230;border:1px solid #f5d9a8;font-size:12px;line-height:1.4;">'
+          + '⏳ 报表更新中，当前展示为实时统计...</span>';
+      } else if (st === 'ready' && sm.last_update_time) {
+        box.innerHTML = '<span style="display:inline-block;padding:3px 9px;border-radius:10px;'
+          + 'background:#f0f9eb;color:#529b2e;border:1px solid #b7d99e;font-size:12px;line-height:1.4;">'
+          + '🟢 数据已更新至：' + esc(sm.last_update_time) + '</span>';
+      } else {
+        // pending 或其它未知状态：不显示，避免误导
+        box.innerHTML = '';
+      }
+    }
+
     function load() {
       // ★ 骨架屏 Loading（与集成查询共用同一套 shimmer 动画）
       $('#oihDashCards').innerHTML = `
@@ -1129,8 +1155,10 @@
         </div>`;
       $('#oihDashProvince').innerHTML = '';
       API.get(API_BASE + '/dashboard?' + params().toString()).then((data) => {
+        renderStatsTag(data);          // ★ 数据更新时间标签
         dashCache = data; render(data);
       }).catch((e) => {
+        const tag = $('#oihStatsTag'); if (tag) tag.innerHTML = '';   // 失败时也不留旧标签
         $('#oihDashCards').innerHTML = `<div style="padding:20px;text-align:center;color:#f56c6c;">❌ 加载失败：${esc(e.message)}</div>`;
       });
     }

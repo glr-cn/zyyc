@@ -11,6 +11,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const fs = require('node:fs');
 
 const { openDatabase } = require('../src/db/driver');
 const migrate = require('../src/db/migrateOihStats');
@@ -227,4 +228,66 @@ test('keyset 游标：prev 方向用 ASC 反查再反转', () => {
   assert.ok(asc.every((r) => r.order_date > '2026-11-01' || (r.order_date === '2026-11-01' && r.row_id > 1)));
   const desc = [...asc].reverse();
   assert.ok(desc[0].order_date >= desc[desc.length - 1].order_date, '反转后应为 DESC');
+});
+
+// ===========================================================================
+// 6) stats_meta 状态提示（2026-11-28）
+// ===========================================================================
+test('stats_meta：last_build_at 为 YYYY-MM-DD HH:mm:ss，getStatus 原样返回', () => {
+  const db = mkdb();
+  migrate.run(db);
+  // 空值时 lastBuildAt 为 ''
+  let s = stats.getStatus(db);
+  assert.equal(s.lastBuildAt, '');
+  assert.equal(s.status, 'never');
+
+  const ts = '2026-11-28 19:45:30';
+  db.prepare("INSERT OR REPLACE INTO oih_stats_meta (key,value) VALUES ('status','ready')").run();
+  db.prepare("INSERT OR REPLACE INTO oih_stats_meta (key,value) VALUES ('last_build_at',?)").run(ts);
+  s = stats.getStatus(db);
+  assert.equal(s.ready, true);
+  assert.equal(s.lastBuildAt, ts);
+  assert.match(s.lastBuildAt, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/, '格式须为 YYYY-MM-DD HH:mm:ss');
+});
+
+test('stats_meta：表不存在时 getStatus/getMeta 优雅返回（不抛错）', () => {
+  const db = openDatabase(':memory:');   // 完全没有任何表
+  assert.doesNotThrow(() => {
+    const s = stats.getStatus(db);
+    assert.equal(s.ready, false);
+    assert.equal(s.status, 'never');
+    assert.equal(s.lastBuildAt, '');
+    assert.equal(stats.getMeta(db, 'last_build_at', null), null);
+  }, '查不到 oih_stats_meta 表必须返回默认值而非抛错');
+});
+
+test('路由：/dashboard 三条返回路径均带 stats_meta 字段', () => {
+  const rc = fs.readFileSync(path.join(__dirname, '..', 'src', 'routes', 'order-import-hub.js'), 'utf8');
+  // 三条返回：缓存命中、统计表路径、实时回退路径
+  assert.match(rc, /withStatsMeta\(JSON\.parse\(hit\.data\)\)/, '缓存命中路径应带 stats_meta');
+  assert.match(rc, /withStatsMeta\(oihStats\.dashboardFromStats/, '统计表路径应带 stats_meta');
+  assert.match(rc, /const result = withStatsMeta\(\{/, '实时回退路径应带 stats_meta');
+  // 字段契约
+  assert.match(rc, /last_update_time:/, '应含 last_update_time');
+  assert.match(rc, /rebuild_status:\s*rebuildStatus/, '应含 rebuild_status');
+  // rebuilding 状态来自单飞任务
+  assert.match(rc, /statsJob\.isRunning\(\)\s*\?\s*'rebuilding'/, 'rebuild_status 应识别 rebuilding');
+});
+
+test('路由：stats_meta 缺失时不注入字段（前端靠 absence 优雅降级）', () => {
+  const rc = fs.readFileSync(path.join(__dirname, '..', 'src', 'routes', 'order-import-hub.js'), 'utf8');
+  assert.match(rc, /const withStatsMeta = \(obj\) => \(statsMeta \? \{ \.\.\.obj, stats_meta: statsMeta \} : obj\)/,
+    'statsMeta 为 null 时应原样返回，不注入 stats_meta');
+});
+
+test('前端：状态标签两态文案 + 无 stats_meta 时隐藏', () => {
+  const fe = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'order-import-hub.js'), 'utf8');
+  assert.match(fe, /id="oihStatsTag"/, '标题旁应有状态标签占位');
+  assert.match(fe, /⏳ 报表更新中，当前展示为实时统计/, 'rebuilding 文案');
+  assert.match(fe, /🟢 数据已更新至：/, 'ready 文案');
+  // 优雅降级：无 sm 或 rebuild_status 时清空
+  assert.match(fe, /if \(!sm \|\| !sm\.rebuild_status\) \{ box\.innerHTML = ''; return; \}/,
+    '查不到 stats_meta 应静默隐藏标签');
+  // XSS 防护：时间值经 esc()
+  assert.match(fe, /esc\(sm\.last_update_time\)/, 'last_update_time 应转义后输出');
 });
