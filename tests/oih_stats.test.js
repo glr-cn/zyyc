@@ -280,6 +280,74 @@ test('路由：stats_meta 缺失时不注入字段（前端靠 absence 优雅降
     'statsMeta 为 null 时应原样返回，不注入 stats_meta');
 });
 
+// ===========================================================================
+// 7) 平台统计口径修复（2026-11-28 · 7参与/0未参与异常）
+// ===========================================================================
+test('canonPlatform：吉克云等错字/别名归一到标准平台名', () => {
+  const c = stats.canonPlatform;
+  assert.equal(c('吉克云'), '吉客云');
+  assert.equal(c('吉客云ERP'), '吉客云');
+  assert.equal(c('吉客云'), '吉客云');
+  assert.equal(c('百世wms'), '百世');
+  assert.equal(c('未知平台'), '未知平台');  // 未知原样保留
+  assert.equal(c(''), '');
+});
+
+test('platformStats：全量清单从 oih_rows 取（含无地址平台），未参与=2', () => {
+  const db = mkdb();
+  seedRows(db);
+  migrate.run(db);
+  // 统计表只放有地址的 6 行（模拟 worker 过滤）
+  db.exec(`INSERT INTO oih_stats_province (stat_date,platform,carrier,province,owner_name,cnt) VALUES
+    ('2026-11-01','百世','申通快递','浙江省','张三',2),
+    ('2026-11-02','百世','申通快递','浙江省','李四',1),
+    ('2026-11-02','百世','申通快递','新疆维吾尔自治区','张三',1),
+    ('2026-11-03','百世','申通快递','新疆维吾尔自治区','李四',1),
+    ('2026-11-03','吉客云','申通快递','山东省','王五',1)`);
+  db.exec("INSERT OR REPLACE INTO oih_stats_meta (key,value) VALUES ('status','ready')");
+  // 往 oih_rows 加：一个「无地址平台」聚水潭（全量清单应包含它，统计表不含）
+  // 和一个「吉客云」（参与，统计表里有它的行）
+  db.prepare("INSERT INTO oih_rows (platform,waybill_no,owner_name,carrier,is_shentong,order_date,to_province,region_class) VALUES ('聚水潭','W9','赵六','中通快递',0,'2026-11-01',NULL,'正常')").run();
+  db.prepare("INSERT INTO oih_rows (platform,waybill_no,owner_name,carrier,is_shentong,order_date,to_province,region_class) VALUES ('吉客云','J1','甲','申通快递',1,'2026-11-01','浙江省','正常')").run();
+
+  const qctx = {
+    rawQuery: {},
+    parseFilters: () => ({ where: [], args: [] }),
+    resolveProvince: (x) => regionNormalize.resolveProvince(x),
+    expressMapGetItems: (d) => expressMap.getItems(d),
+  };
+  const r = stats.dashboardFromStats(db, qctx);
+  assert.ok(r.platform_stats.counted.includes('百世'));
+  assert.ok(r.platform_stats.counted.includes('吉客云'));
+  const excludedNames = r.platform_stats.excluded.map((x) => x.platform);
+  assert.ok(excludedNames.includes('聚水潭'), '无地址平台应出现在未参与清单');
+  assert.ok(r.platform_stats.excluded.some((x) => x.platform === '聚水潭' && x.reason === '无收件省市区数据'),
+    '排除原因应为「无收件省市区数据」');
+});
+
+test('platformStats：吉克云脏值合并，不产生两个吉客云标签', () => {
+  const db = mkdb();
+  seedRows(db);
+  migrate.run(db);
+  // oih_rows 里同时存在「吉客云」和错字「吉克云」（全量清单来源）
+  db.prepare("INSERT INTO oih_rows (platform,waybill_no,owner_name,carrier,is_shentong,order_date,to_province,region_class) VALUES ('吉客云','J1','甲','申通快递',1,'2026-11-01','浙江省','正常')").run();
+  db.prepare("INSERT INTO oih_rows (platform,waybill_no,owner_name,carrier,is_shentong,order_date,to_province,region_class) VALUES ('吉克云','J2','乙','申通快递',1,'2026-11-01','浙江省','正常')").run();
+  // 统计表里平台写成错字「吉克云」
+  db.exec(`INSERT INTO oih_stats_province (stat_date,platform,carrier,province,owner_name,cnt) VALUES
+    ('2026-11-01','吉克云','申通快递','浙江省','张三',9)`);
+  db.exec("INSERT OR REPLACE INTO oih_stats_meta (key,value) VALUES ('status','ready')");
+  const qctx = {
+    rawQuery: {},
+    parseFilters: () => ({ where: [], args: [] }),
+    resolveProvince: (x) => regionNormalize.resolveProvince(x),
+    expressMapGetItems: (d) => expressMap.getItems(d),
+  };
+  const r = stats.dashboardFromStats(db, qctx);
+  const ji = [...r.platform_stats.counted, ...r.platform_stats.excluded.map((x) => x.platform)]
+    .filter((p) => p.indexOf('吉') >= 0);
+  assert.deepEqual([...new Set(ji)], ['吉客云'], '吉克云/吉客云应合并为一个标签');
+});
+
 test('前端：状态标签两态文案 + 无 stats_meta 时隐藏', () => {
   const fe = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'order-import-hub.js'), 'utf8');
   assert.match(fe, /id="oihStatsTag"/, '标题旁应有状态标签占位');

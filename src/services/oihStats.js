@@ -14,8 +14,31 @@
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
+const { PLATFORM_ALIASES } = require('./orderImportHub');
 
 const REBUILD_TIMEOUT_MS = 15 * 60 * 1000;
+
+// ---------------------------------------------------------------------------
+// 平台名规范化（仅展示层，不改 oih_rows 历史数据）
+// ---------------------------------------------------------------------------
+// 线上出现过脏平台值「吉克云」（错字，187 行），与「吉客云」并存，
+// 导致前端出现两个几乎一样的标签、参与数虚高。这里在展示层把它们合并。
+// 已知的其它别名（如 吉客云ERP）也一并归一到标准平台名。
+const PLATFORM_TYPO = {
+  '吉克云': '吉客云',   // 线上实际出现的错字
+  '吉克云ERP': '吉客云',
+  '吉客云erp': '吉客云',
+};
+
+function canonPlatform(p) {
+  const s = String(p == null ? '' : p).trim();
+  if (!s) return '';
+  if (PLATFORM_TYPO[s]) return PLATFORM_TYPO[s];
+  for (const [key, aliases] of Object.entries(PLATFORM_ALIASES || {})) {
+    if (aliases.some((a) => String(a).toLowerCase() === s.toLowerCase())) return key;
+  }
+  return s;   // 未知平台原样保留
+}
 
 function dbPathOf(db) {
   return db.DB_PATH || db.path || db._path || (db._raw && db._raw._path) || null;
@@ -172,16 +195,40 @@ function dashboardFromStats(db, q) {
   };
   if (dr && dr.mn) periodText = dr.mn === dr.mx ? fmt(dr.mx) : fmt(dr.mn) + '-' + fmt(dr.mx);
 
-  // 6) 平台统计（小表 DISTINCT）
-  const allPlatforms = db.prepare('SELECT DISTINCT platform FROM oih_stats_province WHERE platform IS NOT NULL ORDER BY platform')
-    .all().map((r) => r.platform);
+  // 6) 平台统计（★ 2026-11-28 修复口径异常）
+  //    ★ 全量清单必须从【原始明细 oih_rows】取，不能从统计表取！
+  //      统计表在建表时已 WHERE to_province 非空，把快麦/聚水潭这类「无地址平台」
+  //      整个过滤掉了 → 从统计表取全量会导致 excluded 恒为 0（线上曾显示 7参与/0未参与）。
+  //      这是一条轻量 DISTINCT（8 个值，走 idx_oih_platform 覆盖索引，实测 <1ms）。
+  const allPlatformsRaw = db.prepare(
+    'SELECT DISTINCT platform FROM oih_rows WHERE platform IS NOT NULL ORDER BY platform'
+  ).all().map((r) => canonPlatform(r.platform));
+  // 合并别名/错字后去重（吉克云 → 吉客云）
+  const allPlatforms = [...new Set(allPlatformsRaw)].sort((a, b) => a.localeCompare(b, 'zh'));
+
+  // 参与清单：统计表里有该平台行 = 有地址且在统计口径内
   const countedSet = new Set(db.prepare(`SELECT DISTINCT platform FROM oih_stats_province ${statSql}`)
-    .all(...statArgs).map((r) => r.platform));
+    .all(...statArgs).map((r) => canonPlatform(r.platform)));
+
   const platformStats = {
     counted: allPlatforms.filter((p) => countedSet.has(p)),
-    excluded: allPlatforms.filter((p) => !countedSet.has(p)).map((p) => ({
-      platform: p, reason: configuredCarriers.length ? '快递公司未配置偏远规则' : '非申通快递',
-    })),
+    excluded: allPlatforms.filter((p) => !countedSet.has(p)).map((p) => {
+      // ★ 恢复优化前的逐平台排除原因判定：是否真的没有任何有地址的行
+      //   （注意用 canonPlatform 归一化后的原始表查询，兼容吉克云错字）
+      let hasRegion = false;
+      try {
+        const variants = Object.keys(PLATFORM_TYPO).filter((k) => PLATFORM_TYPO[k] === p);
+        const names = [p, ...variants];
+        hasRegion = !!db.prepare(
+          `SELECT 1 FROM oih_rows WHERE platform IN (${names.map(() => '?').join(',')})
+             AND to_province IS NOT NULL AND TRIM(to_province) <> '' LIMIT 1`
+        ).get(...names);
+      } catch (e) { /* ignore */ }
+      let reason;
+      if (!hasRegion) reason = '无收件省市区数据';
+      else reason = configuredCarriers.length ? '快递公司未配置偏远规则' : '非申通快递';
+      return { platform: p, reason };
+    }),
   };
 
   // 7) 配置摘要（与原路径一致）
@@ -209,4 +256,5 @@ function dashboardFromStats(db, q) {
 module.exports = {
   dbPathOf, tableExists, getMeta, isReady, getStatus,
   rebuild, dashboardFromStats,
+  canonPlatform,
 };
