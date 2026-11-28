@@ -178,6 +178,21 @@ try {
 const schema = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
 _conn.exec(schema);
 
+// ★ 2026-11-28 第二批性能优化索引（幂等、纯增量）：对老库/精简测试夹具库做列存在性守卫，
+//   缺列时自动跳过，避免 "no such column: to_province" 让加载该模块的测试整体失败。
+function ensureBatch2Indexes(db) {
+  try {
+    const cols = new Set(db.prepare('PRAGMA table_info(orders)').all().map((r) => r.name));
+    if (cols.has('order_no')) db.exec('CREATE INDEX IF NOT EXISTS idx_orders_no ON orders(order_no)');
+    if (cols.has('to_province') && cols.has('to_city') && cols.has('to_district')) {
+      db.exec('CREATE INDEX IF NOT EXISTS idx_orders_region_facet ON orders(to_province, to_city, to_district)');
+    }
+  } catch (e) {
+    console.warn('[db] 第二批索引创建跳过：', e.message);
+  }
+}
+ensureBatch2Indexes(_conn);
+
 // ============================================================================
 //  迁移脚本（15+ 个，WASM 驱动下 10-25 秒）
 //  ★ 异步执行：server.listen() 之后再跑，避免超过 TraeSite 30 秒启动超时

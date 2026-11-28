@@ -363,11 +363,24 @@ function dbDiag() {
   try {
     const counts = {};
     // ★ 2026-11-23 补齐所有业务表行数（deploy.js 发布前指纹比对不再需要下载整库）
-    for (const t of ['customers', 'work_hours', 'orders', 'inventory_transactions',
-                     'logistics_quotes', 'smart_quote_batches', 'smart_quote_records',
-                     'warehouse_sort_config', 'audit_logs', 'transfer_notes', 'stocktake_archives', 'stocktake_reports', 'stocktake_print_batches',
-                     'rc_express_companies', 'rc_customer_carriers', 'rc_recharge_records', 'rc_label_issues']) {
-      try { counts[t] = db.prepare(`SELECT COUNT(*) c FROM ${t}`).get().c; } catch (e) { counts[t] = -1; }
+    const COUNT_TABLES = ['customers', 'work_hours', 'orders', 'inventory_transactions',
+                    'logistics_quotes', 'smart_quote_batches', 'smart_quote_records',
+                    'warehouse_sort_config', 'audit_logs', 'transfer_notes', 'stocktake_archives', 'stocktake_reports', 'stocktake_print_batches',
+                    'rc_express_companies', 'rc_customer_carriers', 'rc_recharge_records', 'rc_label_issues'];
+    // ★ 2026-11-28 性能优化：16 次 COUNT 往返 → 1 次合并查询；异常/缺表回退原逐表逻辑保证结果一致
+    try {
+      const existing = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name));
+      const present = COUNT_TABLES.filter((t) => existing.has(t));
+      if (present.length) {
+        const merged = 'SELECT ' + present.map((t, i) => `(SELECT COUNT(*) FROM ${t}) AS c${i}`).join(',');
+        const row = db.prepare(merged).get();
+        present.forEach((t, i) => { counts[t] = row['c' + i]; });
+      }
+      COUNT_TABLES.filter((t) => !existing.has(t)).forEach((t) => { counts[t] = -1; });
+    } catch (e) {
+      for (const t of COUNT_TABLES) {
+        try { counts[t] = db.prepare(`SELECT COUNT(*) c FROM ${t}`).get().c; } catch (_) { counts[t] = -1; }
+      }
     }
     out.counts = counts;
   } catch (e) { /* ignore */ }

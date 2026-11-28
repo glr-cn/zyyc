@@ -540,10 +540,16 @@ function stockRows(req) {
   const carrier = clean(req.query.carrier);
   if (carrier) { where.push('l.carrier LIKE ? ESCAPE char(92)'); params.push('%' + escLike(carrier) + '%'); }
   const w = 'WHERE ' + where.join(' AND ');
+  // ★ 2026-11-28 性能等价替换：相关子查询 → 预聚合 LEFT JOIN。
+  //   两个一对多表必须各自先 GROUP BY 聚合，直接 JOIN 会使 SUM 翻倍（笛卡尔积）。
+  //   字段名/类型/COALESCE 空值处理/remaining 计算完全不变。
   const rows = db.prepare(`SELECT l.link_id,l.customer_id,l.customer_name,l.carrier,l.current_price,
-    COALESCE((SELECT SUM(r.waybill_count) FROM ${TABLE_RECORD} r WHERE r.link_id=l.link_id AND r.scope='customer'),0) AS total_recharge,
-    COALESCE((SELECT SUM(i.quantity) FROM ${TABLE_ISSUE} i WHERE i.link_id=l.link_id),0) AS total_issued
-    FROM ${TABLE_LINK} l ${w}
+    COALESCE(rs.total_recharge,0) AS total_recharge,
+    COALESCE(iss.total_issued,0) AS total_issued
+    FROM ${TABLE_LINK} l
+    LEFT JOIN (SELECT link_id, SUM(waybill_count) AS total_recharge FROM ${TABLE_RECORD} WHERE scope='customer' GROUP BY link_id) rs ON rs.link_id=l.link_id
+    LEFT JOIN (SELECT link_id, SUM(quantity) AS total_issued FROM ${TABLE_ISSUE} GROUP BY link_id) iss ON iss.link_id=l.link_id
+    ${w}
     ORDER BY l.customer_name, l.carrier`).all(...params);
   return rows.map((r) => ({ ...r, remaining: r.total_recharge - r.total_issued }));
 }

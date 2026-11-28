@@ -281,10 +281,27 @@ function processImport({ db, req, fileBuf, platform, manualColumnMap }) {
   //   防止同一文件重复导入造成数据翻倍（work_hours 有查重，orders 此前缺失）
   //   ★ 2026-11-20 增强：库内已有单但 waybill_type 为空、本次能解析出面单类型时 → 仅补全该字段
   //     （历史导入缺列，重新导入原文件即可回填统计维度，不触碰其他任何列）
-  const existingMap = new Map(
-    db.prepare('SELECT order_no, waybill_type FROM orders WHERE order_no IS NOT NULL').all()
-      .map((r) => [r.order_no, r.waybill_type])
-  );
+  // ★ 2026-11-28 性能等价替换：全表加载 → 仅按本批次单号分批 IN 查询。
+  //   旧实现把 orders 全表（order_no, waybill_type）读进 JS Map，库越大内存与扫描开销越高。
+  //   新实现只查本批次出现的单号（每批 500 个占位符，远低于 SQLite MAX_VARIABLE_NUMBER），
+  //   跨天/重复导入/空单号行为完全一致；索引 idx_orders_no 由 src/db/index.js 幂等创建。
+  //   ① 先 normalize 一次（纯函数无副作用），收集本批次所有非空单号
+  const normalizedRows = rows.map((rawRow) => platform ? normalizeRow(platform, rawRow) : rawRow);
+  const pendingNos = new Set();
+  for (const row of normalizedRows) {
+    const no = String(pick(row, 'order_no') ?? '').trim();
+    if (no) pendingNos.add(no);
+  }
+  // ② 分批 IN 查询（500/批，防止超长 IN 与变量上限）
+  const existingMap = new Map();
+  const allNos = [...pendingNos];
+  for (let i = 0; i < allNos.length; i += 500) {
+    const chunk = allNos.slice(i, i + 500);
+    const found = db.prepare(
+      `SELECT order_no, waybill_type FROM orders WHERE order_no IN (${chunk.map(() => '?').join(',')})`
+    ).all(...chunk);
+    for (const r of found) existingMap.set(r.order_no, r.waybill_type);
+  }
   const batchNos = new Set();
   const backfillItems = [];
 
@@ -296,9 +313,7 @@ function processImport({ db, req, fileBuf, platform, manualColumnMap }) {
 
   rows.forEach((rawRow, i) => {
     const excelRow = i + 2;
-    const row = platform
-      ? normalizeRow(platform, rawRow)
-      : rawRow;
+    const row = normalizedRows[i];
 
     const customerName = String(pick(row, 'customer_name') ?? '').trim();
     const ownerName = String(pick(row, 'owner_name') ?? '').trim();

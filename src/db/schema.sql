@@ -596,3 +596,8 @@ CREATE TABLE IF NOT EXISTS rc_label_issues (
 );
 CREATE INDEX IF NOT EXISTS idx_rc_issue_link ON rc_label_issues(link_id);
 CREATE INDEX IF NOT EXISTS idx_rc_issue_time ON rc_label_issues(issue_time);
+
+-- ★ 2026-11-28 第二批性能优化索引（幂等；schema.sql 启动时同步执行，老库自动生效）
+-- 订单导入查重按 order_no 分批 IN 查询；地区级联下拉 DISTINCT 走 (to_province,to_city,to_district) 有序扫描
+-- 注：索引语句在 src/db/index.js 中以列存在性守卫执行，兼容旧版精简测试夹具库（缺列自动跳过）
+
