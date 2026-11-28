@@ -318,6 +318,17 @@ if (IS_DEV) {
   });
 }
 
+// ★ 2026-11-28：生产/非 dev 模式下，前端 app.html / login.html 仍会发出
+//   GET /api/dev/info（热更新探测），此前该端点只在 if(IS_DEV) 内注册，
+//   生产环境返回 404 → 浏览器控制台出现红字 "404 (Not Found)"。
+//   这里补一个最小空响应：isDev:false 让前端判断后立即跳过 DEV 横幅/SSE，
+//   与 dev 分支返回结构兼容（isDev 字段存在），不暴露任何服务器内部信息。
+if (!IS_DEV) {
+  app.get('/api/dev/info', (req, res) => {
+    res.json({ ok: true, isDev: false });
+  });
+}
+
 // ★ C层：删除 apicache 死配置（原 appendKey 只认 Authorization、漏 X-ERP-Token，
 //   且中间件从未挂载，属纯死代码。业务数据实时性更重要，应用层缓存已彻底禁用）。
 
