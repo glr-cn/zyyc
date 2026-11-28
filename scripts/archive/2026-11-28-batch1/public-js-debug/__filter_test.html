@@ -1,0 +1,231 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>filter test</title>
+<style>
+  body{font-family:system-ui;}
+  .st-filterable{cursor:pointer;user-select:none;background:#f1f5f9;}
+  .st-filter-icon{opacity:0.4;margin-left:4px;}
+  .st-filter-active{background:#dbeafe;}
+  .st-filter-active .st-filter-icon{opacity:1;color:#2563eb;}
+  .st-col-filter{position:fixed;background:white;border:1px solid #e2e8f0;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);z-index:10000;overflow:hidden;font-size:13px;}
+  .st-col-filter-search{width:100%;box-sizing:border-box;border:0;border-bottom:1px solid #e2e8f0;padding:8px 10px;font-size:13px;outline:none;}
+  .st-col-filter-list{max-height:300px;overflow-y:auto;padding:4px 0;}
+  .st-col-filter-item{display:flex;align-items:center;padding:4px 10px;cursor:pointer;}
+  .st-col-filter-item:hover{background:#f1f5f9;}
+  .st-col-filter-item input{margin-right:8px;}
+  .st-col-filter-foot{display:flex;gap:6px;padding:8px;border-top:1px solid #e2e8f0;}
+  .st-col-filter-foot button{flex:1;padding:6px 8px;border:1px solid #e2e8f0;border-radius:4px;background:white;cursor:pointer;font-size:13px;}
+  .st-col-filter-foot button.ok{background:#2563eb;color:white;border-color:#2563eb;}
+  table{border-collapse:collapse;width:100%;}
+  th,td{border:1px solid #e2e8f0;padding:6px 10px;text-align:left;}
+</style>
+</head><body>
+<div id="host"></div>
+<script>
+// MINI recreation
+let detail = {
+  rows: [
+    { goods_code:'ZHLD50', goods_barcode:'BC001', goods_name:'商品A', avail_qty:10, actual_qty:8, location:'A-01' },
+    { goods_code:'ZHLD50', goods_barcode:'BC002', goods_name:'商品B', avail_qty:5, actual_qty:5, location:'A-02' },
+    { goods_code:'ZHLD51', goods_barcode:'BC003', goods_name:'商品C', avail_qty:3, actual_qty:3, location:'B-01' },
+    { goods_code:'ZHLD51', goods_barcode:'BC004', goods_name:'商品D', avail_qty:7, actual_qty:'', location:'B-02' },
+    { goods_code:'ZHLD52', goods_barcode:'BC005', goods_name:'商品 E&F', avail_qty:2, actual_qty:2, location:'C-01' },
+  ]
+};
+let filterState = {};
+const cellText = (v) => (v == null ? '' : String(v).trim());
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+function detailHtml() {
+  const isGoods = false;
+  const head = isGoods
+    ? ['序号','条码','名称','代码','可用数量','实盘数量','差异']
+    : ['序号','条码','名称','代码','库位','可用数量','实盘数量','差异'];
+  const colKeys = isGoods
+    ? [null,'bc','nm','cd','av','ac','df']
+    : [null,'bc','nm','cd','loc','av','ac','df'];
+  const colValGetters = {
+    bc: r => cellText(r.goods_barcode),
+    nm: r => cellText(r.goods_name),
+    cd: r => cellText(r.goods_code),
+    loc: r => cellText(r.location),
+    av: r => cellText(r.avail_qty),
+    ac: r => (r.actual_qty == null || String(r.actual_qty).trim() === '') ? '未录入' : cellText(r.actual_qty),
+    df: r => (r.actual_qty == null || String(r.actual_qty).trim() === '') ? '未录入' : String(Number(r.actual_qty) - Number(r.avail_qty || 0)),
+  };
+  const applyRowFilter = (r) => {
+    for (const k in filterState) {
+      const set = filterState[k]; if (!set || set.size === 0) continue;
+      const g = colValGetters[k]; if (!g) continue;
+      if (!set.has(g(r))) return false;
+    }
+    return true;
+  };
+  const ths = head.map((h, idx) => {
+    const ck = colKeys[idx];
+    if (!ck) return '<th>' + h + '</th>';
+    const active = filterState[ck] && filterState[ck].size > 0 ? ' st-filter-active' : '';
+    return '<th data-col="' + ck + '" class="st-filterable' + active + '">' + h + ' <span class="st-filter-icon">▾</span></th>';
+  }).join('');
+  const trs = detail.rows.map((r, i) => {
+    const miss = r.actual_qty == null || String(r.actual_qty).trim() === '';
+    const diff = miss ? null : (Number(r.actual_qty) - Number(r.avail_qty || 0));
+    return '<tr data-row="' + i + '"' + (!applyRowFilter(r) ? ' style="display:none;"' : '') + '>' +
+      '<td>' + (i+1) + '</td>' +
+      '<td>' + esc(r.goods_barcode) + '</td>' +
+      '<td>' + esc(r.goods_name) + '</td>' +
+      '<td>' + esc(r.goods_code) + '</td>' +
+      (isGoods ? '' : '<td>' + esc(r.location) + '</td>') +
+      '<td>' + esc(r.avail_qty) + '</td>' +
+      '<td>' + (miss ? '未录入' : esc(r.actual_qty)) + '</td>' +
+      '<td>' + (miss ? '未录入' : diff) + '</td>' +
+      '</tr>';
+  }).join('');
+  return '<table class="st-table"><thead><tr>' + ths + '</tr></thead><tbody>' + trs + '</tbody></table>';
+}
+
+function applyFilterDOM() {
+  const host = document.getElementById('host');
+  const tbody = host.querySelector('.st-table tbody');
+  if (!tbody) return;
+  const colValGetters = {
+    bc: r => cellText(r.goods_barcode),
+    nm: r => cellText(r.goods_name),
+    cd: r => cellText(r.goods_code),
+    loc: r => cellText(r.location),
+    av: r => cellText(r.avail_qty),
+    ac: r => (r.actual_qty == null || String(r.actual_qty).trim() === '') ? '未录入' : cellText(r.actual_qty),
+    df: r => (r.actual_qty == null || String(r.actual_qty).trim() === '') ? '未录入' : String(Number(r.actual_qty) - Number(r.avail_qty || 0)),
+  };
+  const trs = tbody.querySelectorAll('tr');
+  trs.forEach((tr) => {
+    const ri = Number(tr.dataset.row);
+    const r = detail.rows[ri];
+    if (!r) return;
+    let show = true;
+    for (const k in filterState) {
+      const set = filterState[k]; if (!set || set.size === 0) continue;
+      const g = colValGetters[k]; if (!g) continue;
+      if (!set.has(g(r))) { show = false; break; }
+    }
+    tr.style.display = show ? '' : 'none';
+  });
+  host.querySelectorAll('th.st-filterable').forEach((th) => {
+    const ck = th.dataset.col;
+    if (filterState[ck] && filterState[ck].size > 0) th.classList.add('st-filter-active');
+    else th.classList.remove('st-filter-active');
+  });
+}
+
+function openFilterMenu(th) {
+  const colKey = th.dataset.col;
+  if (!colKey || !detail) return;
+  const colValGetters = {
+    bc: r => cellText(r.goods_barcode),
+    nm: r => cellText(r.goods_name),
+    cd: r => cellText(r.goods_code),
+    loc: r => cellText(r.location),
+    av: r => cellText(r.avail_qty),
+    ac: r => (r.actual_qty == null || String(r.actual_qty).trim() === '') ? '未录入' : cellText(r.actual_qty),
+    df: r => (r.actual_qty == null || String(r.actual_qty).trim() === '') ? '未录入' : String(Number(r.actual_qty) - Number(r.avail_qty || 0)),
+  };
+  const getter = colValGetters[colKey];
+  const seen = new Set();
+  const allVals = [];
+  (detail.rows || []).forEach((r) => { const v = getter(r); if (!seen.has(v)) { seen.add(v); allVals.push(v); } });
+  allVals.sort((a,b) => String(a).localeCompare(String(b)));
+  const currentSel = filterState[colKey];
+  const isAll = !currentSel || currentSel.size === 0;
+  const checkedMap = {}; allVals.forEach((v) => { checkedMap[v] = isAll ? true : currentSel.has(v); });
+  const overlay = document.createElement('div');
+  overlay.className = 'st-col-filter';
+  const searchHtml = '<input type="text" class="st-col-filter-search" placeholder="🔍 搜索…" />';
+  const allHtml = '<label class="st-col-filter-item st-col-filter-all"><input type="checkbox" data-raw="__all__"' + (isAll ? ' checked' : '') + ' /> (全选)</label>';
+  const itemsHtml = allVals.map((v) =>
+    '<label class="st-col-filter-item"><input type="checkbox" data-raw="' + esc(v) + '"' + (checkedMap[v] ? ' checked' : '') + ' /> ' + esc(v) + '</label>'
+  ).join('');
+  overlay.innerHTML = searchHtml + '<div class="st-col-filter-list">' + allHtml + itemsHtml + '</div>' +
+    '<div class="st-col-filter-foot"><button type="button" class="cancel">取消</button>' +
+    '<button type="button" class="clear">清除筛选</button>' +
+    '<button type="button" class="ok">确定</button></div>';
+  document.body.appendChild(overlay);
+  const rect = th.getBoundingClientRect();
+  overlay.style.left = rect.left + 'px';
+  overlay.style.top = rect.bottom + window.scrollY + 4 + 'px';
+  overlay.style.width = '300px';
+
+  const itemBoxes = overlay.querySelectorAll('input[type=checkbox]:not([data-raw="__all__"])');
+  const allBox = overlay.querySelector('input[data-raw="__all__"]');
+  const rawOf = (b) => b.getAttribute('data-raw');
+  const refreshAll = () => {
+    const visible = Array.from(itemBoxes).filter(b => b.closest('label').style.display !== 'none');
+    if (visible.length === 0) return;
+    allBox.checked = visible.every(b => b.checked);
+  };
+  allBox.onchange = () => { itemBoxes.forEach(b => { if (b.closest('label').style.display !== 'none') b.checked = allBox.checked; }); };
+  itemBoxes.forEach(b => b.onchange = refreshAll);
+  refreshAll();
+  const searchInp = overlay.querySelector('.st-col-filter-search');
+  searchInp.oninput = () => {
+    const q = searchInp.value.trim().toLowerCase();
+    itemBoxes.forEach((b) => {
+      const li = b.closest('label');
+      const match = !q || String(rawOf(b)).toLowerCase().indexOf(q) >= 0;
+      li.style.display = match ? '' : 'none';
+    });
+    refreshAll();
+  };
+  let onDocMouseDown, onDocKey;
+  const cleanup = () => {
+    if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+    document.removeEventListener('mousedown', onDocMouseDown);
+    document.removeEventListener('keydown', onDocKey);
+  };
+  const confirm = () => {
+    const chosen = new Set();
+    itemBoxes.forEach((b) => { if (b.checked) chosen.add(rawOf(b)); });
+    if (chosen.size === allVals.length || chosen.size === 0) delete filterState[colKey];
+    else filterState[colKey] = chosen;
+    cleanup();
+    applyFilterDOM();
+  };
+  const cancel = () => { cleanup(); };
+  onDocMouseDown = (ev) => { if (!overlay.contains(ev.target)) cancel(); };
+  onDocKey = (ev) => { if (ev.key === 'Escape') cancel(); else if (ev.key === 'Enter') confirm(); };
+  document.addEventListener('mousedown', onDocMouseDown);
+  document.addEventListener('keydown', onDocKey);
+  overlay.querySelector('.cancel').onclick = cancel;
+  overlay.querySelector('.clear').onclick = () => { delete filterState[colKey]; cleanup(); applyFilterDOM(); };
+  overlay.querySelector('.ok').onclick = confirm;
+  searchInp.focus();
+}
+
+function bindDetail() {
+  const host = document.getElementById('host');
+  host.querySelectorAll('th.st-filterable').forEach((th) => {
+    th.onclick = (ev) => { ev.stopPropagation(); openFilterMenu(th); };
+  });
+  applyFilterDOM();
+}
+
+// DEBUG: trace
+const origApply = applyFilterDOM;
+applyFilterDOM = function() {
+  console.log('[applyFilterDOM] filterState =', JSON.stringify(Object.fromEntries(
+    Object.entries(filterState).map(([k,s]) => [k, [...s]])
+  )));
+  origApply();
+  const trs = document.querySelectorAll('#host tbody tr');
+  console.log('[applyFilterDOM] visible rows =', Array.from(trs).filter(t => t.style.display !== 'none').length, '/', trs.length);
+};
+
+document.getElementById('host').innerHTML = detailHtml();
+bindDetail();
+
+// test programmatic
+setTimeout(() => {
+  console.log('--- test: filter by code ZHLD50 ---');
+  filterState['cd'] = new Set(['ZHLD50']);
+  applyFilterDOM();
+}, 500);
+</script>
+</body></html>

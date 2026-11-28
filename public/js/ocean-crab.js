@@ -1,0 +1,929 @@
+/* ============================================================
+   海洋演义蟹卡 — 前端页面（布局参考盘点单 stocktake.js）
+   ============================================================ */
+(function () {
+  const PAGE = 'ocean_crab';
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
+      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+    ));
+  }
+  function toast(msg, kind) {
+    if (window.ERP && typeof window.ERP.toast === 'function') window.ERP.toast(msg, kind);
+    else alert(msg);
+  }
+  // ★ 高危删除/清空：统一口令弹窗（委托 core.js 的 ERP.promptPassword），返回口令字符串；
+  //   取消返回 falsy。后端会再次强校验，前端只是体验层。
+  function askOpPwd(title) {
+    if (window.ERP && typeof window.ERP.promptPassword === 'function') return window.ERP.promptPassword(title);
+    return Promise.resolve(prompt('请输入确认口令：') || '');
+  }
+
+  // ---------- 全局状态 ----------
+  let tab = 'pending';        // pending 未归档 / archived 已归档 / inventory 库存
+  let orders = [];
+  let invSummary = [];
+  let inventoryList = [];
+  let archiverList = [];
+  let selectedOrders = new Set();
+  let selectedArchiveIds = new Set();
+
+  // ============================================================================
+  // 挂载入口
+  // ============================================================================
+  window.ERP_PAGES = window.ERP_PAGES || {};
+  window.ERP_PAGES[PAGE] = function mount(host) {
+    host.innerHTML = render();
+    bindEvents(host);
+    loadData();
+  };
+
+  // Tab 切换按钮（用 .st-btn 风格）
+  function tabBtn(key, label) {
+    const active = tab === key;
+    return '<button id="ocTab_' + key + '" class="st-btn' + (active ? ' primary' : ' ghost') + '" type="button">' + label + '</button>';
+  }
+
+  function render() {
+    return (
+      '<div class="st-page">' +
+        // ===== 顶栏工具栏（参考盘点单 .st-toolbar flex 横排）=====
+        '<div class="st-toolbar">' +
+          // 主操作按钮
+          '<label class="st-btn st-file-btn" style="cursor:pointer;background:#67c23a;border-color:#67c23a;color:#fff;">⬆ 导入订单 Excel' +
+            '<input type="file" id="ocFileImport" accept=".xlsx,.xls" style="display:none;">' +
+          '</label>' +
+          '<button id="ocBtnAssign" class="st-btn" type="button">🔢 分配卡号</button>' +
+          '<button id="ocBtnArchive" class="st-btn" type="button">💾 归档</button>' +
+          '<span class="st-sep"></span>' +
+          '<button id="ocBtnClear" class="st-btn ghost" type="button">🗑 清空</button>' +
+          '<button id="ocBtnHistory" class="st-btn ghost" type="button">📂 归档记录</button>' +
+          '<button id="ocBtnInventory" class="st-btn" type="button">📦 蟹卡库存明细</button>' +
+          // 右侧 Tab 切换
+          '<span style="flex:1;"></span>' +
+          '<span class="st-label">视图：</span>' +
+          tabBtn('pending', '待归档订单') +
+          tabBtn('archived', '已归档订单') +
+        '</div>' +
+        // ===== 汇总行 =====
+        '<div id="ocSummary" class="st-summary">加载中...</div>' +
+        // ===== 表格区 =====
+        '<div id="ocPreview" class="st-preview"></div>' +
+      '</div>'
+    );
+  }
+
+  function bindEvents(host) {
+    // Tab 切换
+    host.querySelector('#ocTab_pending').onclick = () => { tab = 'pending'; selectedOrders.clear(); refresh(); };
+    host.querySelector('#ocTab_archived').onclick = () => { tab = 'archived'; selectedOrders.clear(); refresh(); };
+
+    // 文件选择
+    host.querySelector('#ocFileImport').onchange = (e) => handleImportOrder(e.target.files[0], e.target);
+
+    // 按钮
+    host.querySelector('#ocBtnAssign').onclick = handleAssign;
+    host.querySelector('#ocBtnClear').onclick = handleClear;
+    host.querySelector('#ocBtnArchive').onclick = handleArchive;
+    host.querySelector('#ocBtnHistory').onclick = openArchiveModal;
+    host.querySelector('#ocBtnInventory').onclick = openInventoryModal;
+  }
+
+  // ============================================================================
+  // 导入 / 分配 / 清空 / 归档
+  // ============================================================================
+  async function handleImportOrder(file, input) {
+    if (!file) return;
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await window.API.upload('/ocean-crab/orders/import', fd);
+      toast('✅ 导入 ' + res.imported + ' 条订单' + (res.skippedSleeve > 0 ? `，跳过卡套 ${res.skippedSleeve} 条` : ''), 'success');
+      refresh();
+    } catch (e) {
+      toast('❌ 导入失败：' + (e.message || e), 'error');
+    }
+    input.value = '';
+  }
+
+  async function handleImportInventory(file, input) {
+    if (!file) return;
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await window.API.upload('/ocean-crab/inventory/import', fd);
+      toast('✅ 导入 ' + res.added + ' 条卡号' + (res.dup > 0 ? `，重复 ${res.dup} 条已跳过` : ''), 'success');
+      // 重新加载并刷新库存弹窗（保持弹窗打开）
+      await loadInventoryData();
+      renderInventoryModal();
+    } catch (e) {
+      toast('❌ 导入失败：' + (e.message || e), 'error');
+    }
+    if (input) input.value = '';
+  }
+
+  async function handleAssign() {
+    if (selectedOrders.size === 0) { toast('请先勾选订单', 'warning'); return; }
+    try {
+      const res = await window.API.post('/ocean-crab/assign', { order_ids: [...selectedOrders] });
+      let msg = '✅ 已分配 ' + res.totalAssigned + ' 张卡号';
+      if (res.insufficient > 0) msg += '\n⚠️ ' + res.insufficient + ' 个订单库存不足';
+      if (res.details) msg += '\n\n' + res.details.map(d => `${d.so_no}: 需要${d.need}，分配${d.got}，缺${d.short}`).join('\n');
+      toast(msg, res.insufficient > 0 ? 'warning' : 'success');
+      refresh();
+    } catch (e) {
+      toast('❌ 分配失败：' + (e.message || e), 'error');
+    }
+  }
+
+  async function handleClear() {
+    // ★ 随机4位数字验证（防误触）：验证通过才清空未归档订单
+    const ok = window.ERP && typeof window.ERP.promptNumericCode === 'function'
+      ? await window.ERP.promptNumericCode('清空未归档订单 · 随机数字验证', '清空后不可恢复。请输入下方随机验证码确认。')
+      : confirm('确认清空未归档订单？此操作不可恢复。');
+    if (!ok) return;
+    try {
+      const res = await window.API.del('/ocean-crab/orders', { scope: 'pending' });
+      toast('✅ 已删除 ' + res.deleted + ' 条未归档订单', 'success');
+      selectedOrders.clear();
+      refresh();
+    } catch (e) {
+      toast('❌ 清空失败：' + (e.message || e), 'error');
+    }
+  }
+
+  async function handleArchive() {
+    if (selectedOrders.size === 0) { toast('请先勾选订单', 'warning'); return; }
+    if (!confirm(`确认归档 ${selectedOrders.size} 条订单？归档后不可编辑。`)) return;
+    try {
+      const res = await window.API.post('/ocean-crab/archive', { order_ids: [...selectedOrders] });
+      let msg = '✅ 归档成功：' + res.archive_name + '（' + res.orderCount + '单 / ' + res.cardCount + '张卡）';
+      if (res.skippedCount > 0) msg += '\n⚠️ ' + res.skippedCount + ' 条未分配卡号的订单未归档，仍留在待分配界面';
+      toast(msg, res.skippedCount > 0 ? 'warning' : 'success');
+      selectedOrders.clear();
+      refresh();
+    } catch (e) {
+      toast('❌ 归档失败：' + (e.message || e), 'error');
+    }
+  }
+
+  // ============================================================================
+  // 加载数据
+  // ============================================================================
+  async function loadData() {
+    const preview = document.querySelector('#ocPreview');
+    const summary = document.querySelector('#ocSummary');
+    if (!preview) return;
+    preview.innerHTML = '<p class="st-empty">加载中...</p>';
+    if (summary) summary.textContent = '加载中...';
+    try {
+      let res;
+      if (tab === 'pending') {
+        res = await window.API.get('/ocean-crab/orders', { archived: 0 });
+        orders = res.rows;
+      } else if (tab === 'archived') {
+        res = await window.API.get('/ocean-crab/orders', { archived: 1 });
+        orders = res.rows;
+      }
+      renderTable();
+    } catch (e) {
+      preview.innerHTML = '<div style="color:#f00; padding:20px;">加载失败：' + esc(e.message || e) + '</div>';
+      if (summary) summary.textContent = '加载失败';
+    }
+  }
+
+  function refresh() {
+    // 重渲染工具栏 Tab 高亮 + 重载数据
+    const pendingBtn = document.querySelector('#ocTab_pending');
+    const archivedBtn = document.querySelector('#ocTab_archived');
+    if (pendingBtn) pendingBtn.className = 'st-btn' + (tab === 'pending' ? ' primary' : ' ghost');
+    if (archivedBtn) archivedBtn.className = 'st-btn' + (tab === 'archived' ? ' primary' : ' ghost');
+    loadData();
+  }
+
+  // ============================================================================
+  // 渲染表格（复用 .st-table class）
+  // ============================================================================
+  function renderTable() {
+    return renderOrders();
+  }
+
+  // ============ 蟹卡库存明细弹窗（分页20条/页 + 服务端搜索）============
+  let invFilterCode = '';   // 搜索关键字（卡号/货物代码/货物名称）
+  let invSelectedCode = ''; // 汇总表选中的货物代码（空=全部）
+  let invPage = 1;          // 当前页码
+  const INV_PAGE_SIZE = 20; // 每页条数
+  let invTotal = 0;         // 总条数（后端返回）
+
+  // 拉取一页卡号：status=状态筛选, keyword=搜索, page=页码, product_code=代码筛选
+  async function loadInventoryData(opts) {
+    opts = opts || {};
+    const params = new URLSearchParams();
+    params.set('page', opts.page || invPage || 1);
+    params.set('pageSize', INV_PAGE_SIZE);
+    if (opts.status && opts.status !== 'all') params.set('status', opts.status);
+    if (opts.keyword) params.set('keyword', opts.keyword);
+    if (opts.product_code) params.set('product_code', opts.product_code);
+    const res = await window.API.get('/ocean-crab/inventory?' + params.toString());
+    inventoryList = res.rows;        // 当前页数据（20条）
+    invTotal = res.total || 0;       // 全量总数
+    invPage = res.page || 1;
+    const s = await window.API.get('/ocean-crab/inventory/summary');
+    invSummary = s.rows;
+  }
+
+  async function openInventoryModal() {
+    try {
+      // 打开弹窗时默认「仅可用」状态 + 第 1 页 + 未选代码
+      invFilterCode = '';
+      invSelectedCode = '';
+      invStatusFilter = 'available';
+      invPage = 1;
+      selectedInvIds.clear();
+      await loadInventoryData({ status: invStatusFilter, keyword: '', product_code: '', page: 1 });
+    } catch (e) {
+      toast('加载库存失败：' + (e.message || e), 'error');
+      return;
+    }
+    renderInventoryModal();
+  }
+
+  function renderInventoryModal() {
+    // 汇总表：按货物代码维度，每个代码一行，代码前有单选框可筛选下方明细
+    const summaryTable = '<table class="st-table crab-table" style="margin-bottom:12px;font-size:12px;">' +
+      '<thead><tr style="background:#f5f7fa;">' +
+        '<th style="text-align:center;padding:6px 6px;border-bottom:2px solid #ebeef5;white-space:nowrap;width:32px;"></th>' +
+        '<th style="text-align:left;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">货物代码</th>' +
+        '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">总数</th>' +
+        '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">可用</th>' +
+        '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">已分配</th>' +
+        '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">已归档</th>' +
+        '<th style="text-align:left;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">货物名称</th>' +
+      '</tr></thead><tbody>' +
+      (invSummary.length === 0
+        ? '<tr><td colspan="7" style="text-align:center;padding:10px;color:#909399;">暂无库存</td></tr>'
+        : invSummary.map(s => {
+            const availColor = s.available > 0 ? '#67c23a' : '#f56c6c';
+            const checked = invSelectedCode === s.product_code ? ' checked' : '';
+            return '<tr style="border-bottom:1px solid #ebeef5; cursor:pointer;" data-code="' + esc(s.product_code) + '">' +
+              '<td style="padding:6px 6px;text-align:center;white-space:nowrap;"><input type="radio" name="ocInvCodeSelect" value="' + esc(s.product_code) + '"' + checked + ' style="accent-color:#409eff;"></td>' +
+              '<td style="padding:6px 10px;white-space:nowrap;font-weight:500;">' + esc(s.product_code || '未分类') + '</td>' +
+              '<td style="padding:6px 10px;text-align:center;white-space:nowrap;">' + s.total + '</td>' +
+              '<td style="padding:6px 10px;text-align:center;white-space:nowrap;color:' + availColor + ';">' + s.available + '</td>' +
+              '<td style="padding:6px 10px;text-align:center;white-space:nowrap;">' + s.assigned + '</td>' +
+              '<td style="padding:6px 10px;text-align:center;white-space:nowrap;">' + s.archived + '</td>' +
+              '<td style="padding:6px 10px;white-space:nowrap;color:#606266;">' + esc(s.product_name || '-') + '</td>' +
+            '</tr>';
+          }).join('')) +
+      '</tbody></table>';
+
+    const body =
+      '<div style="margin-bottom:12px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">' +
+        '<label class="st-btn primary st-file-btn" style="cursor:pointer;">⬆ 导入卡号' +
+          '<input type="file" id="ocInvFile" accept=".xlsx,.xls" style="display:none;">' +
+        '</label>' +
+        '<button id="ocInvTpl" class="st-btn ghost" type="button">📥 下载模板</button>' +
+        '<span style="flex:1;"></span>' +
+        '<button id="ocInvRefresh" class="st-btn ghost" type="button">🔄 刷新</button>' +
+        '<button id="ocInvClose" class="st-btn ghost" type="button">✕ 关闭</button>' +
+      '</div>' +
+      '<div style="margin-bottom:10px; padding:8px 12px; background:#fafbfc; border:1px solid #ebeef5; border-radius:4px; display:flex; gap:16px; align-items:center;">' +
+        '<span style="color:#606266;font-weight:500;">状态筛选：</span>' +
+        '<label style="display:flex;align-items:center;gap:4px;cursor:pointer;font-size:13px;color:#606266;"><input type="radio" name="ocInvStatus" value="available"' + (invStatusFilter==='available'?' checked':'') + ' style="accent-color:#409eff;"> 仅可用</label>' +
+        '<label style="display:flex;align-items:center;gap:4px;cursor:pointer;font-size:13px;color:#606266;"><input type="radio" name="ocInvStatus" value="archived"' + (invStatusFilter==='archived'?' checked':'') + ' style="accent-color:#409eff;"> 仅已归档</label>' +
+        '<label style="display:flex;align-items:center;gap:4px;cursor:pointer;font-size:13px;color:#606266;"><input type="radio" name="ocInvStatus" value="all"' + (invStatusFilter==='all'?' checked':'') + ' style="accent-color:#409eff;"> 全部</label>' +
+      '</div>' +
+      summaryTable +
+      '<div style="margin-bottom:10px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">' +
+        '<button id="ocInvExport" class="st-btn ghost" type="button" style="background:#e1f3d8;border-color:#a3d977;color:#529b2e;">⬇ 导出（按查询条件）</button>' +
+        '<button id="ocInvClear" class="st-btn ghost" type="button" style="background:#fef0f0;border-color:#fbc4c4;color:#f56c6c;">🗑 清空库存</button>' +
+        '<span style="flex:1;"></span>' +
+        '<label for="ocInvCode" style="font-size:13px;color:#606266;">搜索：</label>' +
+        '<input type="text" id="ocInvCode" class="st-input" placeholder="卡号/货物代码/名称" value="' + esc(invFilterCode) + '" style="padding:5px 8px; width:220px;">' +
+        '<button id="ocInvSearch" class="st-btn" type="button">🔍 查询</button>' +
+      '</div>' +
+      '<div id="ocInvList" style="max-height:420px; overflow:auto;"></div>' +
+      '<div id="ocInvPager" style="margin-top:10px; padding:8px 12px; background:#f5f7fa; border-radius:4px; display:flex; gap:12px; align-items:center; justify-content:center;"></div>';
+
+    const modal = openModal('📦 蟹卡库存明细', body, true);
+    modal.querySelector('#ocInvFile').onchange = (e) => handleImportInventory(e.target.files[0], e.target);
+    modal.querySelector('#ocInvTpl').onclick = downloadInventoryTemplate;
+    // 汇总表代码筛选：点击行或 radio 均触发
+    modal.querySelectorAll('[name="ocInvCodeSelect"]').forEach(r => {
+      r.onchange = () => {
+        invSelectedCode = r.value;
+        invPage = 1; selectedInvIds.clear(); reloadInvList();
+      };
+    });
+    modal.querySelectorAll('tr[data-code]').forEach(tr => {
+      tr.onclick = () => {
+        const code = tr.getAttribute('data-code');
+        if (code === invSelectedCode) {
+          invSelectedCode = '';  // 再点一次取消筛选
+        } else {
+          invSelectedCode = code;
+        }
+        invPage = 1; selectedInvIds.clear();
+        modal.querySelectorAll('[name="ocInvCodeSelect"]').forEach(r => {
+          r.checked = (r.value === invSelectedCode);
+        });
+        reloadInvList();
+      };
+    });
+    const doSearch = async () => {
+      invFilterCode = (modal.querySelector('#ocInvCode').value || '').trim();
+      invPage = 1;  // 搜索 / 筛选变化时回到第 1 页
+      selectedInvIds.clear();
+      await reloadInvList();
+    };
+    modal.querySelector('#ocInvSearch').onclick = doSearch;
+    modal.querySelector('#ocInvCode').onkeydown = (e) => { if (e.key === 'Enter') doSearch(); };
+    modal.querySelector('#ocInvRefresh').onclick = async () => {
+      invFilterCode = ''; invPage = 1;
+      modal.querySelector('#ocInvCode').value = '';
+      await reloadInvList();
+    };
+    modal.querySelector('#ocInvClose').onclick = closeModal;
+    modal.querySelector('#ocInvExport').onclick = async () => {
+      try {
+        const p = new URLSearchParams();
+        if (invStatusFilter && invStatusFilter !== 'all') p.set('status', invStatusFilter);
+        if (invFilterCode) p.set('keyword', invFilterCode);
+        if (invSelectedCode) p.set('product_code', invSelectedCode);
+        const url = '/ocean-crab/inventory/export' + (p.toString() ? '?' + p.toString() : '');
+        toast('⏳ 正在导出，请稍候...', 'info');
+        await window.API.download(url);
+        toast('✅ 导出完成', 'success');
+      } catch (e) { toast('导出失败：' + (e.message || e), 'error'); }
+    };
+    // 清空库存：随机4位数字验证码 + 操作口令（双重确认，后端强校验 opPassword）
+    modal.querySelector('#ocInvClear').onclick = async () => {
+      const codeOk = window.ERP && typeof window.ERP.promptNumericCode === 'function'
+        ? await window.ERP.promptNumericCode('清空全部库存明细 · 随机数字验证',
+            '⚠️ 此操作将清空所有"可用"状态的卡号，已分配/已归档的因有外键关联不可清空。请输入下方随机验证码确认。')
+        : confirm('⚠️ 确认清空全部可用卡号？此操作不可恢复。');
+      if (!codeOk) return;
+      const pwd = await askOpPwd('清空库存 · 口令确认');
+      if (!pwd) return;
+      try {
+        const res = await window.API.del('/ocean-crab/inventory/clear', { opPassword: pwd });
+        if (res.msg) { toast(res.msg, 'info'); return; }
+        toast('✅ 已清空 ' + res.deleted + ' 条可用卡号', 'success');
+        selectedInvIds.clear();
+        await reloadInvList();
+      } catch (e) {
+        const msg = e.message || '';
+        if (msg.includes('确认口令')) toast('❌ ' + msg, 'error');
+        else toast('❌ 清空失败：' + msg, 'error');
+      }
+    };
+    modal.querySelectorAll('input[name="ocInvStatus"]').forEach(r => {
+      r.onchange = async () => {
+        invStatusFilter = r.value;
+        invPage = 1;   // 状态变化时回到第 1 页
+        selectedInvIds.clear();
+        await reloadInvList();
+      };
+    });
+    reloadInvList();
+  }
+
+  // 重新加载并渲染当前页（搜索 / 筛选 / 翻页共用）
+  async function reloadInvList() {
+    try {
+      await loadInventoryData({ status: invStatusFilter, keyword: invFilterCode, product_code: invSelectedCode, page: invPage });
+      renderInvList();
+      // 更新汇总表 radio 的选中状态（不重建整个 modal body）
+      const radios = document.querySelectorAll('[name="ocInvCodeSelect"]');
+      radios.forEach(r => { r.checked = (r.value === invSelectedCode); });
+    } catch (e) { toast('加载库存失败：' + (e.message || e), 'error'); }
+  }
+
+  // 下载卡号库存导入模板（表头与库存一致）
+  async function downloadInventoryTemplate() {
+    try {
+      if (!window.ERP || typeof window.ERP.ensureXlsx !== 'function') throw new Error('Excel 组件未就绪，请刷新重试');
+      await window.ERP.ensureXlsx();
+      const XLSX = window.XLSX;
+      // 表头 = 库存字段：卡号（溯源码）、货物代码、货物名称
+      const aoa = [
+        ['卡号', '货物代码', '货物名称'],
+        ['示例：1234567890123456', '示例：2600845', '示例：海洋演义-蟹卡 1088型'],
+      ];
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      ws['!cols'] = [{ wch: 24 }, { wch: 16 }, { wch: 40 }];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, '卡号库存');
+      const d = new Date();
+      const p = (n) => String(n).padStart(2, '0');
+      const fname = '蟹卡卡号库存模板_' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '.xlsx';
+      XLSX.writeFile(wb, fname);
+      toast('✅ 已下载模板：' + fname, 'success');
+    } catch (e) { toast('下载模板失败：' + (e.message || e), 'error'); }
+  }
+
+  let selectedInvIds = new Set();
+  let invStatusFilter = 'available'; // available / archived / all
+
+  function renderInvList() {
+    const box = document.querySelector('#ocInvList');
+    if (!box) return;
+
+    // inventoryList 已经是后端按 status + keyword + pageSize 过滤并分页好的结果
+    const list = inventoryList || [];
+
+    if (!list.length) {
+      const emptyTip = invStatusFilter === 'available' ? '暂无可用卡号'
+        : invStatusFilter === 'archived' ? '暂无已归档卡号' : '暂无卡号明细';
+      box.innerHTML = '<p class="st-empty">' + (invFilterCode ? '未找到匹配「' + esc(invFilterCode) + '」的卡号' : emptyTip) + '</p>';
+      renderInvPager();
+      return;
+    }
+    const head = [
+      '<th style="width:30px;"><input type="checkbox" id="ocInvCheckAll"></th>',
+      '<th>序号</th>', '<th>卡号（溯源码）</th>', '<th>货物代码</th>', '<th>货物名称</th>',
+      '<th>状态</th>', '<th>入库时间</th>', '<th style="text-align:center;">操作</th>'
+    ].join('');
+    // 序号 = (当前页-1) * PAGE_SIZE + i + 1，这样翻页后序号连续递增
+    const rows = list.map((r, i) => {
+      const canEdit = r.status === 'available';
+      const isArchivedOrAssigned = r.status === 'archived' || r.status === 'assigned';
+      return '<tr>' +
+        '<td style="text-align:center;"><input type="checkbox" class="oc-inv-check" data-id="' + r.id + '"' +
+          (selectedInvIds.has(r.id) ? ' checked' : '') + (canEdit ? '' : ' disabled') + '></td>' +
+        '<td style="color:#888;">' + ((invPage - 1) * INV_PAGE_SIZE + i + 1) + '</td>' +
+        '<td style="font-family:monospace;">' + esc(r.card_no) + '</td>' +
+        '<td>' + esc(r.product_code) + '</td>' +
+        '<td>' + esc(r.product_name) + '</td>' +
+        '<td style="text-align:center;">' + statusBadge(r.status) + '</td>' +
+        '<td style="font-size:12px;color:#888;">' + esc(r.created_at) + '</td>' +
+        '<td style="text-align:center;white-space:nowrap;">' +
+          (canEdit
+            ? '<button class="st-btn small ghost oc-inv-edit" data-id="' + r.id + '">✏️ 编辑</button> ' +
+              '<button class="st-btn small ghost oc-inv-del" data-id="' + r.id + '" style="color:#f56c6c;">🗑 删除</button>'
+            : isArchivedOrAssigned
+              ? '<button class="st-btn small ghost oc-inv-view" data-id="' + r.id + '">👁 查看</button>'
+              : '<span style="color:#c0c4cc;font-size:12px;">不可操作</span>') +
+        '</td>' +
+      '</tr>';
+    }).join('');
+
+    box.innerHTML = '<div style="margin-bottom:8px;display:flex;gap:8px;align-items:center;">' +
+        '<button id="ocInvBatchDel" class="st-btn" style="background:#f56c6c;border-color:#f56c6c;color:#fff;" type="button">🗑 批量删除</button>' +
+        '<span style="color:#888;font-size:12px;">仅可操作「可用」状态的卡号；分配/归档后不可删改</span>' +
+      '</div>' +
+      '<table class="st-table crab-table" style="table-layout:auto; font-size:12px;"><thead><tr>' + head + '</tr></thead><tbody>' + rows + '</tbody></table>';
+
+    // 全选 / 反选（只对可编辑行）
+    const all = box.querySelector('#ocInvCheckAll');
+    if (all) {
+      all.onchange = () => {
+        box.querySelectorAll('.oc-inv-check:not(:disabled)').forEach(c => {
+          c.checked = all.checked;
+          if (all.checked) selectedInvIds.add(Number(c.dataset.id));
+          else selectedInvIds.delete(Number(c.dataset.id));
+        });
+      };
+    }
+    box.querySelectorAll('.oc-inv-check').forEach(c => {
+      c.onchange = () => {
+        const id = Number(c.dataset.id);
+        if (c.checked) selectedInvIds.add(id); else selectedInvIds.delete(id);
+      };
+    });
+    // 单行编辑 / 删除
+    box.querySelectorAll('.oc-inv-edit').forEach(b => {
+      b.onclick = () => editInvCard(Number(b.dataset.id));
+    });
+    box.querySelectorAll('.oc-inv-del').forEach(b => {
+      b.onclick = () => deleteInvCards([Number(b.dataset.id)]);
+    });
+    box.querySelectorAll('.oc-inv-view').forEach(b => {
+      b.onclick = () => viewInvCardDetail(Number(b.dataset.id));
+    });
+    // 批量删除
+    const batchBtn = box.querySelector('#ocInvBatchDel');
+    if (batchBtn) batchBtn.onclick = () => {
+      if (selectedInvIds.size === 0) { toast('请先勾选要删除的卡号', 'warning'); return; }
+      deleteInvCards([...selectedInvIds]);
+    };
+
+    // 渲染分页控件
+    renderInvPager();
+  }
+
+  // 底部分页条
+  function renderInvPager() {
+    const pager = document.querySelector('#ocInvPager');
+    if (!pager) return;
+    const totalPages = Math.max(1, Math.ceil(invTotal / INV_PAGE_SIZE));
+    const current = invPage;
+    const prevDisabled = current <= 1 ? ' disabled' : '';
+    const nextDisabled = current >= totalPages ? ' disabled' : '';
+    pager.innerHTML =
+      '<button id="ocInvPrev" class="st-btn ghost" type="button"' + prevDisabled + '>◀ 上一页</button>' +
+      '<span style="font-size:13px; color:#606266;">第 <b style="color:#409eff;">' + current + '</b> / ' + totalPages + ' 页（共 ' + invTotal + ' 条）</span>' +
+      '<button id="ocInvNext" class="st-btn ghost" type="button"' + nextDisabled + '>下一页 ▶</button>';
+    pager.querySelector('#ocInvPrev').onclick = async () => {
+      if (invPage > 1) { invPage--; await reloadInvList(); }
+    };
+    pager.querySelector('#ocInvNext').onclick = async () => {
+      if (invPage < totalPages) { invPage++; await reloadInvList(); }
+    };
+  }
+
+  async function editInvCard(id) {
+    const r = inventoryList.find(x => x.id === id);
+    if (!r) return;
+    const newNo = prompt('修改卡号（溯源码）：', r.card_no);
+    if (newNo == null) return;
+    const newCode = prompt('修改货物代码：', r.product_code);
+    if (newCode == null) return;
+    const newName = prompt('修改货物名称：', r.product_name);
+    if (newName == null) return;
+    try {
+      await window.API.put('/ocean-crab/inventory/' + id, {
+        card_no: newNo.trim(), product_code: newCode.trim(), product_name: newName.trim(),
+      });
+      toast('✅ 已保存', 'success');
+      await loadInventoryData();
+      renderInventoryModal();
+    } catch (e) { toast('编辑失败：' + (e.message || e), 'error'); }
+  }
+
+  async function deleteInvCards(ids) {
+    if (!confirm(`确认删除选中的 ${ids.length} 条卡号？此操作不可恢复。`)) return;
+    // ★ 高危删除：须输入确认口令，后端会再次强校验
+    const pwd = await askOpPwd('删除卡号 · 口令确认');
+    if (!pwd) return;
+    try {
+      const res = await window.API.post('/ocean-crab/inventory/batch-delete', { ids, opPassword: pwd });
+      toast(`✅ 已删除 ${res.deleted} 条` + (res.skipped > 0 ? `，跳过 ${res.skipped} 条（已分配/归档）` : ''), 'success');
+      selectedInvIds.clear();
+      await loadInventoryData();
+      renderInventoryModal();
+    } catch (e) { toast('删除失败：' + (e.message || e), 'error'); }
+  }
+
+  // 查看已归档/已分配卡号的快递单号信息
+  async function viewInvCardDetail(id) {
+    try {
+      const res = await window.API.get('/ocean-crab/inventory/' + id);
+      const r = res.row;
+      let html =
+        '<div style="padding:4px 0 12px 0; border-bottom:1px solid #ebeef5; margin-bottom:12px;">' +
+          '<b style="font-size:15px;">卡号详情</b> · <span style="color:#888;font-family:monospace;">' + esc(r.card_no) + '</span>' +
+        '</div>';
+      // 基础信息
+      html +=
+        '<div style="display:grid; grid-template-columns:110px 1fr; gap:8px 16px; margin-bottom:14px;">' +
+          '<div style="color:#909399;">卡号（溯源码）</div><div style="font-family:monospace;">' + esc(r.card_no) + '</div>' +
+          '<div style="color:#909399;">货物代码</div><div>' + esc(r.product_code) + '</div>' +
+          '<div style="color:#909399;">货物名称</div><div>' + esc(r.product_name) + '</div>' +
+          '<div style="color:#909399;">状态</div><div>' + statusBadge(r.status) + '</div>' +
+          '<div style="color:#909399;">入库时间</div><div style="color:#888;">' + esc(r.created_at) + '</div>' +
+        '</div>';
+      // 关联订单（快递单号）
+      if (r.order_id) {
+        const carrierTag = r.carrier === 'SF' ? '(顺丰)' : '';
+        html +=
+          '<div style="background:#ecf5ff; border:1px solid #d9ecff; border-radius:4px; padding:12px; margin-bottom:12px;">' +
+            '<b style="color:#409eff;">📦 关联订单 · 快递单号信息</b>' +
+            '<div style="display:grid; grid-template-columns:110px 1fr; gap:8px 16px; margin-top:10px;">' +
+              '<div style="color:#909399;">订单ID</div><div>' + r.order_id + '</div>' +
+              (r.grid_order ? '<div style="color:#909399;">格子顺序</div><div>' + esc(r.grid_order) + '</div>' : '') +
+              '<div style="color:#909399;">SO单号</div><div style="font-family:monospace;">' + esc(r.so_no) + '</div>' +
+              '<div style="color:#909399;">承运商</div><div>' + esc(r.carrier) + ' ' + carrierTag + '</div>' +
+              '<div style="color:#909399;">运单号（快递单号）</div><div style="font-family:monospace; font-weight:600; color:#409eff;">' + esc(r.tracking_no) + '</div>' +
+              '<div style="color:#909399;">订单货物代码</div><div>' + esc(r.order_product_code) + '</div>' +
+              '<div style="color:#909399;">订单货物名称</div><div>' + esc(r.order_product_name) + '</div>' +
+            '</div>' +
+          '</div>';
+      } else {
+        html += '<p style="color:#909399;font-size:13px;">此卡号尚未分配订单，无快递单号信息</p>';
+      }
+      openModal('📋 卡号详情', html, true);
+    } catch (e) { toast('查看失败：' + (e.message || e), 'error'); }
+  }
+
+  function renderOrders() {
+    const preview = document.querySelector('#ocPreview');
+    const summary = document.querySelector('#ocSummary');
+    const isPending = tab === 'pending';
+
+    if (orders.length === 0) {
+      preview.innerHTML = '<p class="st-empty">暂无数据' +
+        (isPending ? '，请先点击「⬆ 导入订单 Excel」' : '') + '</p>';
+      summary.textContent = '';
+      return;
+    }
+
+    // 汇总
+    const total = orders.length;
+    const assignedOk = orders.filter(o => o.expected_qty === o.assigned_qty).length;
+    const expectedSum = orders.reduce((s, o) => s + Number(o.expected_qty || 0), 0);
+    const assignedSum = orders.reduce((s, o) => s + Number(o.assigned_qty || 0), 0);
+    const tabLabel = isPending ? '待归档' : '已归档';
+    summary.innerHTML = `📋 ${tabLabel}订单：共 ${total} 单 | 已分配完 <b>${assignedOk}</b> 单 | 预计 <b>${expectedSum}</b> 张 / 已分配 <b>${assignedSum}</b> 张`;
+
+    // 表头（★ 修复：每个列名必须用 <th> 包裹，否则浏览器把裸文本挤成一行，表头不显示）
+    const head = [];
+    if (isPending) head.push('<th style="width:30px;"><input type="checkbox" id="ocCheckAll"></th>');
+    ['格子顺序', 'SO单号', '承运商', '运单号', '货物代码', '货物名称', '预期数量', '已分配', '状态', '操作']
+      .forEach(label => head.push('<th>' + label + '</th>'));
+
+    const rows = orders.map(o => {
+      const done = Number(o.expected_qty) === Number(o.assigned_qty);
+      const cells = [];
+      if (isPending) {
+        cells.push('<td style="text-align:center;"><input type="checkbox" class="oc-row-check" data-id="' + o.id + '"' +
+          (selectedOrders.has(o.id) ? ' checked' : '') + '></td>');
+      }
+      cells.push(
+        '<td style="font-family:monospace; color:#409eff; font-weight:600;">' + esc(o.grid_order || '-') + '</td>',
+        '<td style="font-family:monospace;">' + esc(o.so_no) + '</td>',
+        '<td>' + esc(o.carrier) + '</td>',
+        '<td style="font-family:monospace;">' + esc(o.tracking_no) + '</td>',
+        '<td>' + esc(o.product_code) + '</td>',
+        '<td>' + esc(o.product_name) + '</td>',
+        '<td style="text-align:center;">' + o.expected_qty + '</td>',
+        '<td style="text-align:center;color:' + (done ? '#67c23a' : '#f56c6c') + ';">' + o.assigned_qty + '</td>',
+        '<td style="text-align:center;">' +
+          (o.archived ? '<span style="color:#909399;">已归档</span>'
+            : done ? '<span style="color:#67c23a;">✅ 已分配</span>'
+            : '<span style="color:#f56c6c;">⚠️ 待分配</span>') +
+        '</td>',
+        '<td style="text-align:center;"><button class="st-btn small ghost oc-view-btn" data-id="' + o.id + '">🔍 卡号</button></td>'
+      );
+      return '<tr data-id="' + o.id + '">' + cells.join('') + '</tr>';
+    }).join('');
+
+    preview.innerHTML = '<table class="st-table"><thead><tr>' +
+      head.join('') +
+      '</tr></thead><tbody>' + rows + '</tbody></table>';
+
+    // 全选 / 行勾选
+    if (isPending) {
+      const all = preview.querySelector('#ocCheckAll');
+      if (all) {
+        all.onchange = () => {
+          preview.querySelectorAll('.oc-row-check').forEach(c => {
+            c.checked = all.checked;
+            if (all.checked) selectedOrders.add(Number(c.dataset.id));
+            else selectedOrders.delete(Number(c.dataset.id));
+          });
+        };
+      }
+      preview.querySelectorAll('.oc-row-check').forEach(c => {
+        c.onchange = () => {
+          const id = Number(c.dataset.id);
+          if (c.checked) selectedOrders.add(id); else selectedOrders.delete(id);
+        };
+      });
+    }
+
+    // 查看卡号
+    preview.querySelectorAll('.oc-view-btn').forEach(b => {
+      b.onclick = () => viewOrderCards(Number(b.dataset.id));
+    });
+  }
+
+  function statusBadge(s) {
+    const map = {
+      available: '<span style="color:#67c23a;">可用</span>',
+      assigned:  '<span style="color:#e6a23c;">已分配</span>',
+      archived:  '<span style="color:#909399;">已归档</span>',
+    };
+    return map[s] || esc(s);
+  }
+
+  // ============================================================================
+  // 查看订单卡号
+  // ============================================================================
+  async function viewOrderCards(orderId) {
+    try {
+      const res = await window.API.get('/ocean-crab/orders/' + orderId);
+      const { order, cards } = res;
+      openModal(order.so_no + ' · 卡号详情',
+        '<div style="margin-bottom:12px;">' +
+          '<b>SO单号</b>：' + esc(order.so_no) + ' &nbsp;|&nbsp; ' +
+          '<b>承运商</b>：' + esc(order.carrier) + ' &nbsp;|&nbsp; ' +
+          '<b>运单号</b>：' + esc(order.tracking_no) + ' &nbsp;|&nbsp; ' +
+          '<b>数量</b>：' + order.expected_qty + '（已分配 ' + order.assigned_qty + '）' +
+        '</div>' +
+        '<div style="font-family:monospace; line-height:1.8;">' +
+          (cards.length > 0
+            ? cards.map((c, i) => (i + 1) + '. ' + esc(c.card_no)).join('<br>')
+            : '<span style="color:#999;">尚未分配卡号</span>') +
+        '</div>'
+      );
+    } catch (e) {
+      toast('加载失败：' + e.message, 'error');
+    }
+  }
+
+  // ============================================================================
+  // 归档记录弹窗
+  // ============================================================================
+  function todayStr() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+
+  async function openArchiveModal() {
+    // 默认当天
+    const defaultDate = todayStr();
+    let currentDate = defaultDate;
+
+    // ★ reload 是唯一负责渲染表格 + 绑定行内按钮事件的函数
+    //   "全部"按钮也走 reload('')，不再手动拼 HTML（之前手动拼导致行内 WMS/详情/删 全部失效）
+    async function reload(date) {
+      try {
+        const url = date ? '/ocean-crab/archives?date=' + encodeURIComponent(date) : '/ocean-crab/archives';
+        console.log('[归档记录] reload 请求:', url);
+        const res = await window.API.get(url);
+        console.log('[归档记录] reload 响应:', res);
+        archiverList = res.rows || [];
+      } catch (e) {
+        console.error('[归档记录] reload 失败:', e);
+        archiverList = [];
+      }
+      selectedArchiveIds.clear();
+      const bodyBox = document.querySelector('#ocArcTableBox');
+      if (!bodyBox) return;
+      bodyBox.innerHTML = archiverList.length === 0
+        ? '<p class="st-empty">暂无归档记录</p>'
+        : '<table class="st-table" style="table-layout:auto; font-size:12px; white-space:nowrap;"><thead><tr>' +
+            '<th style="width:30px;"><input type="checkbox" id="ocArcCheckAll"></th>' +
+            '<th>归档名称</th><th style="text-align:center;">订单数</th><th style="text-align:center;">卡数</th>' +
+            '<th>归档人</th><th>时间</th><th style="text-align:center;">操作</th>' +
+          '</tr></thead><tbody>' +
+          archiverList.map(a =>
+            '<tr>' +
+              '<td style="text-align:center;"><input type="checkbox" class="oc-arc-check" data-id="' + a.id + '"></td>' +
+              '<td>' + esc(a.archive_name) + '</td>' +
+              '<td style="text-align:center;">' + a.order_count + '</td>' +
+              '<td style="text-align:center;">' + a.card_count + '</td>' +
+              '<td>' + esc(a.operator) + '</td>' +
+              '<td style="font-size:12px;color:#888;">' + esc(a.created_at) + '</td>' +
+              '<td style="text-align:center;">' +
+                '<button class="st-btn small ghost" data-act="wms" data-id="' + a.id + '">WMS</button> ' +
+                '<button class="st-btn small ghost" data-act="detail" data-id="' + a.id + '">详情</button> ' +
+                '<button class="st-btn small ghost" data-act="del" data-id="' + a.id + '" style="color:#f56c6c;">删</button>' +
+              '</td>' +
+            '</tr>'
+          ).join('') +
+          '</tbody></table>';
+      // 重新绑定事件（每次 reload 都重新渲染表格，旧 DOM 节点已销毁，事件也随之消失）
+      bodyBox.querySelectorAll('.oc-arc-check').forEach(c => {
+        c.onchange = () => {
+          const id = Number(c.dataset.id);
+          if (c.checked) selectedArchiveIds.add(id); else selectedArchiveIds.delete(id);
+        };
+      });
+      const checkAll = bodyBox.querySelector('#ocArcCheckAll');
+      if (checkAll) checkAll.onchange = () => {
+        bodyBox.querySelectorAll('.oc-arc-check').forEach(c => {
+          c.checked = checkAll.checked;
+          if (checkAll.checked) selectedArchiveIds.add(Number(c.dataset.id));
+          else selectedArchiveIds.delete(Number(c.dataset.id));
+        });
+      };
+      // ★ 行内按钮（WMS/详情/删）事件绑定
+      bodyBox.querySelectorAll('button[data-act]').forEach(b => {
+        b.onclick = () => {
+          const act = b.dataset.act;
+          const id = Number(b.dataset.id);
+          if (act === 'wms') downloadWms(id);
+          else if (act === 'detail') viewArchiveDetail(id);
+          else if (act === 'del') { deleteArchive(id); reload(currentDate); }
+        };
+      });
+    }
+
+    // ★ 先创建 modal（带空的 ocArcTableBox），再 reload 填充内容
+    //   否则 reload 里 document.querySelector('#ocArcTableBox') 会找不到 DOM
+    const modal = openModal('📋 归档记录',
+      '<div style="margin-bottom:12px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">' +
+        '<label style="margin:0;">时间：</label>' +
+        '<input type="date" id="ocArcDate" class="st-input" style="padding:5px 8px;">' +
+        '<button id="ocArcAll" class="st-btn ghost" type="button">全部</button>' +
+        '<span style="flex:1;"></span>' +
+        '<button id="ocCloseModal" class="st-btn ghost">✕ 关闭</button>' +
+      '</div>' +
+      '<div id="ocArcTableBox" style="max-height:76vh; overflow:auto;"></div>',
+      true
+    );
+
+    const dateInput = modal.querySelector('#ocArcDate');
+    dateInput.value = currentDate;
+
+    // 首次加载当天
+    await reload(currentDate);
+
+    // 改日期 → 自动查询
+    dateInput.onchange = async () => { currentDate = dateInput.value || defaultDate; await reload(currentDate); };
+    // 点"全部" → 不带日期条件
+    modal.querySelector('#ocArcAll').onclick = async () => {
+      currentDate = ''; dateInput.value = '';
+      await reload('');
+    };
+    modal.querySelector('#ocCloseModal').onclick = closeModal;
+  }
+
+  async function downloadWms(id) {
+    // ★ 修复：window.open 无法携带 X-ERP-Token 请求头（?token= 参数鉴权不认）→ 一律 401。
+    //   改用 API.download，自动带 Authorization / X-ERP-Token，与回传模板导出一致。
+    try {
+      const arc = archiverList.find(a => Number(a.id) === Number(id));
+      const name = (arc && arc.archive_name) ? arc.archive_name + '.xlsx' : undefined;
+      await window.API.download('/ocean-crab/archives/' + id + '/export-wms', name);
+    } catch (e) { toast('导出 WMS 模板失败：' + e.message, 'error'); }
+  }
+
+  async function downloadReturn(ids) {
+    try {
+      await window.API.download('/ocean-crab/archives/export-return?ids=' + ids.join(','));
+    } catch (e) { toast('导出失败：' + e.message, 'error'); }
+  }
+
+  async function deleteArchive(id) {
+    // ★ 随机 4 位数字验证（防误触）：验证通过才删除归档（归档 + 订单 + 卡关联级联删除）
+    const ok = window.ERP && typeof window.ERP.promptNumericCode === 'function'
+      ? await window.ERP.promptNumericCode('删除归档 · 随机数字验证', '删除后订单和卡号库存将恢复，不可撤销。请输入下方随机验证码确认。')
+      : confirm('删除归档后订单和卡号库存将恢复，不可撤销。确定继续吗？');
+    if (!ok) return;
+    try {
+      await window.API.del('/ocean-crab/archives/' + id);
+      toast('已删除', 'success');
+      closeModal();
+      openArchiveModal();
+    } catch (e) { toast('删除失败：' + e.message, 'error'); }
+  }
+
+  async function viewArchiveDetail(id) {
+    try {
+      const res = await window.API.get('/ocean-crab/archives/' + id);
+      const { archive, orders } = res;
+      const html =
+        '<div style="margin-bottom:12px; padding:8px; background:#f5f7fa; border-radius:4px;">' +
+          '<b>' + esc(archive.archive_name) + '</b> | ' + archive.order_count + '单 / ' + archive.card_count + '张卡 | ' +
+          '归档人：' + esc(archive.operator) + ' | ' + esc(archive.created_at) +
+        '</div>' +
+        '<div style="max-height:70vh; overflow:auto;">' +
+          '<table class="st-table" style="table-layout:auto; font-size:12px; white-space:nowrap;"><thead><tr>' +
+            '<th>SO单号</th><th>承运商</th><th>运单号</th><th style="text-align:center;">数量</th><th>分配卡号</th>' +
+          '</tr></thead><tbody>' +
+          orders.map(o =>
+            '<tr>' +
+              '<td style="font-family:monospace;">' + esc(o.so_no) + '</td>' +
+              '<td>' + esc(o.carrier) + '</td>' +
+              '<td style="font-family:monospace;">' + esc(o.tracking_no) + '</td>' +
+              '<td style="text-align:center;">' + o.expected_qty + '</td>' +
+              '<td style="font-family:monospace; font-size:12px;">' + esc(o.cards || '') + '</td>' +
+            '</tr>'
+          ).join('') +
+          '</tbody></table>' +
+        '</div>';
+      openModal('归档详情', html, true);
+      // 注入关闭按钮
+      const closeBtn = document.createElement('button');
+      closeBtn.className = 'st-btn ghost';
+      closeBtn.textContent = '✕ 关闭';
+      closeBtn.style.cssText = 'position:absolute; top:10px; right:10px;';
+      closeBtn.onclick = closeModal;
+      const modalBox = document.querySelector('.erp-modal > div');
+      if (modalBox) modalBox.appendChild(closeBtn);
+    } catch (e) { toast('加载失败：' + e.message, 'error'); }
+  }
+
+  // ============================================================================
+  // 通用弹窗
+  // ============================================================================
+  function openModal(title, bodyHtml, wide) {
+    closeModal();
+    const m = document.createElement('div');
+    m.className = 'erp-modal';
+    // ★ 与全局 .modal-overlay 对齐：左侧 padding 给 sidebar(200px) 让位，
+    //   弹窗中心在"内容区"而非整屏，不占左侧菜单栏。box-sizing 让 padding 计入宽度。
+    m.style.cssText = 'position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.4); display:flex; align-items:center; justify-content:center; z-index:99999; padding-left: calc(var(--sb-w, 200px) + 4px); box-sizing: border-box;';
+    // wide=true：宽表弹窗，自适应内容大小（max-width 不越内容区）；普通弹窗固定 780px
+    const contentW = 'calc(100vw - var(--sb-w, 200px) - 32px)';
+    const boxStyle = wide
+      ? 'background:#fff; border-radius:8px; padding:16px; max-width:' + contentW + '; width:fit-content; min-width:min(800px,' + contentW + '); max-height:94vh; overflow:auto; position:relative; font-size:12px;'
+      : 'background:#fff; border-radius:8px; padding:20px; max-width:min(780px,' + contentW + '); width:780px; max-height:85vh; overflow:auto; position:relative;';
+    m.innerHTML = '<div style="' + boxStyle + '">' +
+      '<h3 style="margin:0 0 16px; color:#303133;">' + esc(title) + '</h3>' +
+      bodyHtml +
+    '</div>';
+    document.body.appendChild(m);
+    m.addEventListener('click', (e) => { if (e.target === m) closeModal(); });
+    return m.querySelector('div');
+  }
+  function closeModal() {
+    document.querySelectorAll('.erp-modal').forEach(el => el.remove());
+  }
+
+})();

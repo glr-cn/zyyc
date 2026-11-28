@@ -1,0 +1,750 @@
+﻿
+> light-erp@0.1.0 test
+> node --test tests/
+
+✔ app.html：标题与品牌文案正确（不得出现 GBK 乱码） (1.1606ms)
+✔ login.html / index.html：标题与文案正确 (0.454ms)
+✔ public/ 下所有 html/css/js 均不含乱码组合 (21.743ms)
+✔ app.html 引用的脚本/样式版本号与各文件声明一致 (1.4486ms)
+✔ attachTrend 批量版 == 逐行版（day 模式，id 命中 + name 回退 + 多仓混合） (4.0781ms)
+✔ attachTrend 批量版 == 逐行版（week 模式，跨多天累加） (0.805ms)
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（1 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（3 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[TEST] sharedDb.close() BLOCKED
+[TEST] sharedDb.close() BLOCKED
+[TEST] sharedDb.close() BLOCKED
+[TEST] sharedDb.close() BLOCKED
+[TEST] sharedDb.close() BLOCKED
+[TEST] sharedDb.close() BLOCKED
+[db-selfheal] 库为空且未找到含业务数据的有效备份，按全新库初始化（不阻断启动）。
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[TEST] sharedDb.close() BLOCKED
+[TEST] sharedDb.close() BLOCKED
+[TEST] sharedDb.close() BLOCKED
+[TEST] sharedDb.close() BLOCKED
+[TEST] sharedDb.close() BLOCKED
+[TEST] sharedDb.close() BLOCKED
+[db-selfheal] 库为空且未找到含业务数据的有效备份，按全新库初始化（不阻断启动）。
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（2 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（1 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[TEST] sharedDb.close() BLOCKED
+[TEST] sharedDb.close() BLOCKED
+[TEST] sharedDb.close() BLOCKED
+[TEST] sharedDb.close() BLOCKED
+[TEST] sharedDb.close() BLOCKED
+[TEST] sharedDb.close() BLOCKED
+[db-selfheal] 库为空且未找到含业务数据的有效备份，按全新库初始化（不阻断启动）。
+✔ ★ 高危口令：批量删除无口令/错口令 403，正确口令才放行 (390.2814ms)
+✔ 修复验证：超管批量删 2 条 → 真删 work_hours + audit_logs 写 2 条 delete (80.4948ms)
+✔ 非超管 → 403 (22.3794ms)
+✔ ids 空/非法 → 400 (12.8921ms)
+✔ 跨仓保护：龙湖仓请求不能删佳新仓 (16.7578ms)
+✔ 幂等 + 去重：ids=[1,1,999] → deleted=1, notFound=1 (17.0215ms)
+✔ 全不存在 → 404 且无审计 (14.5137ms)
+✔ 发货：同仓同日同 customer_id 命中 archived → 返回结构化冲突详情 (3.3582ms)
+✔ 发货：customer_name 兜底匹配 —— 传入 customer_id 有值但 archived 的 customer_id 为 null 且 customer_name 匹配 (0.5876ms)
+✔ 发货：pending 状态不应触发冲突 (0.5232ms)
+✔ 发货：同货主但不同日期 → 放行 (0.5114ms)
+✔ 发货：同货主同日期但不同仓库 → 放行 (0.438ms)
+✔ 库内：同仓同日同项目命中 archived (0.4397ms)
+✔ 后勤：同仓同日同项目命中 archived (0.5476ms)
+✔ 收货：任何情况都放行（返回 null） (0.4593ms)
+✔ 发货：缺少关键字段（warehouse/date/customer_id）应放行 (0.6328ms)
+✔ excludeWorkId：编辑同一条 archived 记录时不触发冲突 (1.3382ms)
+✔ excludeWorkId：排除的不是命中那条时仍冲突 (0.5472ms)
+✔ core.js：基础工具 esc/fmt/today 仍正常（无回归） (3.2845ms)
+✔ writeImageToClipboard：成功返回 ok (1.4003ms)
+✔ writeImageToClipboard：NotAllowedError 识别为 not-allowed（Mac 手势失效） (0.7089ms)
+✔ writeImageToClipboard：API 不存在返回 unsupported（触发降级下载） (0.4848ms)
+✔ writeImageInGesture：同步发出 clipboard.write（第二次点击用） (0.731ms)
+✔ downloadBlob：创建 a[download] 并触发 click (0.8878ms)
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（7 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（2 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（2 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+✔ day-coverage：四类全齐 full=1，缺一类 full=0，无数据日不出现在 days (150.7642ms)
+✔ day-coverage：pending 不计入，只看归档数据 (10.559ms)
+✔ day-coverage：参数校验（缺参/格式/跨度/倒置） (9.8736ms)
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（4 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+✔ 看板退货组：只统计 work_type=退货，本期/上期/环比正确 (203.483ms)
+✔ 看板退货组：退货仓 Tab 仅显示退货组（v124） (1.335ms)
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（6 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（2 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+✔ 看板发货组：仓库为空的共享单号客户不出现在任何仓库看板 (168.9769ms)
+✔ 看板发货组：多仓客户按其维护的仓分别出现，单仓客户只在本仓出现 (10.9082ms)
+✔ admin.js 三个超管批量清空端点均强校验口令 (0.939ms)
+✔ order-import-hub.js 删批次/清空全部端点均强校验口令 (1.0516ms)
+✔ workhours.js 批量删/永久删端点均强校验口令 (0.697ms)
+✔ ocean-crab.js 删卡号/删单卡端点强校验口令（清空订单、归档删除除外） (0.6058ms)
+✔ 前端：口令弹窗 + 提交 opPassword 已接入所有高危删除交互 (2.7921ms)
+✔ 前端：指定功能统一用随机4位数字验证（4 个删除 + 3 个清空） (2.2525ms)
+✔ 口令服务单一来源仍为 BEST，且口令不写入审计/日志 (0.4588ms)
+✔ sendServerError 默认不回显 e.message (1.9796ms)
+✔ sendServerError 保留 extra 字段且仍脱敏 (0.2832ms)
+✔ sendServerError expose=true 时才回显（业务校验错误） (0.2305ms)
+✔ 路由文件不再有裸 e.message 的 500 响应 (6.5027ms)
+✔ core.js stamp() 生成 12 位 YYMMDDHHMMSS，stampedName 插在扩展名前且幂等 (6.3098ms)
+✔ API.download 统一调用 ERP.stampedName 给所有导出加时间戳 (0.7793ms)
+✔ 不经 API.download 的导出点均加时间戳 (3.642ms)
+✔ app.html 核心脚本 core.js/api.js 版本已升 (0.5959ms)
+✔ getItems: 空库首次读取自动写入 6 条默认映射 (2.653ms)
+✔ createResolver: 编码忽略大小写转名称，名称原样，未知保留，空返回空串 (0.7445ms)
+✔ addItem: 新增后立即生效（无需缓存刷新） (0.7214ms)
+✔ addItem: 编码重复 / 名称重复 / 空值 / 非法字符 → 抛业务错误 (1.2387ms)
+✔ updateItem: 可同时改编码与名称；不存在 → 抛错 (0.7592ms)
+✔ removeItem: 删除后解析回退原样；删除不存在 → 抛错 (0.6381ms)
+✔ resetDefaults: 清空自定义配置并恢复 6 条默认 (0.6399ms)
+✔ getItems: 库内存量配置优先于默认值（不覆盖用户配置） (0.4285ms)
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（47141 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+✔ region: 大偏远优先于小偏远，省市逐级降级匹配 (2.3033ms)
+✔ region: 区县级规则命中，未命中区县时降级到市 (1.1628ms)
+✔ region: 正常列表为空 → 未命中大/小偏远的一律为正常 (0.9642ms)
+✔ region: 正常列表已配置 → 未在列表内的区域为「其他」 (1.0637ms)
+✔ region: 不同快递公司规则互不影响，未配置返回 null (1.0392ms)
+✔ region: 同一区域不能同时属于两个分类；同分类重复自动去重 (1.1493ms)
+✔ region: 保存为全量替换，清空后 hasConfig=false (1.3248ms)
+✔ import: 导入时按快递公司规则判定 region_class (24.5863ms)
+✔ import: 正常区域已配置时，未覆盖地区写入「其他」 (5.2506ms)
+✔ region: 保存规则后重算该公司历史订单分类 (1.1549ms)
+✔ region: region-tree 汇总订单地址与规则区域 (8.1737ms)
+✔ region-recalc: 仅重算所选日期段内的订单，且可重复执行 (2.3938ms)
+✔ forceArchive=1 + 超管 + 全 archived → allBlocked=false，forceOverwrite=true 命中全部行 (3.4504ms)
+✔ forceArchive=0 + 全 archived → allBlocked=true（历史行为不变） (0.802ms)
+✔ forceArchive=1 + 混合行 → PRECHECK 标记正确，模拟主循环：forceOverwrite + create + skip (2.0096ms)
+✔ forceArchive=0 + 混合行 → archivedBlocked 逻辑（历史行为） (0.8261ms)
+✔ forceArchive + 仓库 LIKE 匹配 → 仓名不完整也能命中 (0.5481ms)
+✔ 分支1：单条 DUPLICATE_ARCHIVED（发货 shipper）—— 精确拼接用户友好消息 (1.1267ms)
+✔ 分支1：单条 DUPLICATE_ARCHIVED（库内 project）—— project 走项目口径 (0.1339ms)
+✔ 分支1：date 为空时仍能拼接 (10.9852ms)
+✔ 分支1：detail 缺少 shipper/project 时（label 为空）应降级走 ex.message (0.1544ms)
+✔ 分支2：批量 BATCH_DUPLICATE_ARCHIVED —— 列出前 3 条冲突 (0.1854ms)
+✔ 分支2：批量超过 3 条时显示"... 共 N 条冲突" (0.1103ms)
+✔ 分支2：批量 project 类型也能正确标注为"项目" (0.0807ms)
+✔ 分支3：ex.detail.message 兜底（带 detail 但 code 未知） (0.0786ms)
+✔ 分支4：纯 ex.message（其他 4xx/5xx） (0.0751ms)
+✔ 分支4：HTTP 400 校验失败也能正确传递 (0.2497ms)
+✔ 分支4：HTTP 500 也能传递完整消息 (0.1262ms)
+✔ 兜底：ex 为 null/undefined 时返回 fallbackMsg (0.0769ms)
+✔ 兜底：ex.message 不存在时返回 fallbackMsg (0.0642ms)
+✔ preview：遇到 archived 冲突 → 返回 archived_conflict=true + decision=blocked (3.1962ms)
+✔ preview：同维度 pending+archived 并存时优先返回 archived_conflict (1.301ms)
+✔ preview：只有 pending 冲突（货主C）→ archived_conflict=false + decision=skip (0.4882ms)
+✔ preview：完全无冲突（不同日期 + 不同仓 + 不同客户）→ archived_conflict=false + decision=create (0.3973ms)
+✔ preview：同 customer_id 不同 customer_name 仍能命中（customer_id 是主键判定） (0.3203ms)
+✔ import：全部行 archived 冲突 → 应判定为 allBlocked (0.3722ms)
+✔ import：混合行（部分 archived 冲突 + 部分正常）→ 应判定为非 allBlocked (0.3793ms)
+✔ import 预校验逻辑：archived 冲突强制跳过，pending 冲突尊重 decision，正常行 create (0.6157ms)
+✔ 生产 + 弱 ERP_JWT_SECRET → 进程拒绝启动 (147.2564ms)
+✔ 生产 + 强 ERP_JWT_SECRET → 正常加载 (166.5411ms)
+✔ 生产 + 弱密钥但 ERP_ALLOW_WEAK_JWT=1 → 显式放行 (143.3052ms)
+✔ 非生产（测试）弱密钥不拒启 (329.6559ms)
+✔ escLike 转义 % / _ / \ (0.5405ms)
+✔ SQLite LIKE 转义后按字面匹配（不误命中） (1.2818ms)
+✔ 路由中用户搜索的 LIKE ? 均带 ESCAPE 子句 (9.4713ms)
+✔ isPlaceholderWaybill：空/NA/#N/A/#NA/合计: 判为占位，真实单号放行 (0.8594ms)
+✔ 集成查询：carrier原样不归类 + 无默认申通限制 + 精确匹配 (310.8454ms)
+✔ normalizeCarrier: 系统设置物流映射优先，未命中回退内置规则 (1.28ms)
+✔ expressMap: createResolver 读取系统设置映射，编码→名称 (1.3461ms)
+✔ recalcOihRows: 保存偏远规则后重算 oih_rows 地区分类 (2.4339ms)
+✔ resolveProvince: 临沂市→山东省，直辖市/简称/全称归一 (0.475ms)
+✔ dashboard: carrier_scope 与 platform_stats / config_summary 契约 (275.6051ms)
+✔ 口令服务：默认 BEST；错误口令拒绝 (1.406ms)
+✔ 超管删用户：无口令/错口令 403，正确口令 BEST 成功 (101.0456ms)
+✔ 保存权限：无口令/错口令 403，正确口令成功且不写入 role_menus (31.5965ms)
+✔ 超管新增角色：无口令/错口令 403，正确口令 BEST 成功 (32.9747ms)
+✔ 超管删除角色：无口令/错口令 403，正确口令成功 (39.1033ms)
+✔ 前端：core.js 提供 promptPassword；users 删除与 roles 保存权限均传 opPassword (3.5875ms)
+✔ 地区看板：effectiveSQL 只定义一次 (1.0597ms)
+✔ 地区看板：agg / provinceAgg / details 三处都复用 ${effectiveSQL} (0.2094ms)
+✔ 地区看板：不再重复 shentong_region_class LEFT JOIN 三次 (0.178ms)
+✔ 地区看板：details 的 customer_name 由外层 LEFT JOIN customers 提供 (0.4139ms)
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（47141 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+✔ normalizeRow: 百世WMS 同时有快递单号+订单号 → order_no 必须取快递单号 (1.0204ms)
+✔ normalizeRow: 快递单号类别名（运单号/物流单号/快递编号）均优先于订单号 (0.2603ms)
+✔ normalizeRow: 仅有订单号列 → 回退正常取订单号 (0.1817ms)
+✔ normalizeRow: 统一模板表头（订单号/收件省/收件市/收件区县）兜底可用 (0.216ms)
+✔ normalizeRow: 派件导出仅有「发货时间」列 → order_date 取到该列 (0.1334ms)
+✔ processImport: 发货时间含时分秒 → 入库仅保留日期，不落导入当天 (23.5454ms)
+✔ processImport: 批次内同单号重复 → 第二条跳过，不翻倍 (7.3092ms)
+✔ processImport: 同一文件重复导入 → 全部跳过（防数据翻倍） (7.5855ms)
+✔ processImport: 无单号行不互相误伤（两条无单号均可导入） (4.2654ms)
+✔ 店管家ERP: 真实表头 → 备注映射为客户/货主，获取时间为日期，省市区拆分 (0.2827ms)
+✔ processImport: 多 Sheet 工作簿选店管家 → 只导入店管家 Sheet，不混入其他平台 (5.7687ms)
+✔ 端到端：申通式文件导入 → 订单查询按快递单号立即检索命中（忽略日期） (3.3893ms)
+[orders-query] ✅ 已新增 orders.waybill_type 列
+[orders-query] ✅ 已新增 orders.waybill_type 列
+[orders-query] ✅ 已新增 orders.waybill_type 列
+[orders-query] ✅ 已新增 orders.waybill_type 列
+[orders-query] ✅ 已新增 orders.waybill_type 列
+[orders-query] ✅ 已新增 orders.waybill_type 列
+[orders-query] ✅ 已新增 orders.to_district 列
+[orders-query] ✅ 已新增 orders.waybill_type 列
+[orders-query] ✅ 已新增 orders.waybill_type 列
+[orders-query] ✅ 已新增 orders.waybill_type 列
+[orders-query] ✅ 已新增 orders.waybill_type 列
+[orders-query] ✅ 已新增 orders.waybill_type 列
+✔ parseOrderNos: 单个单号 → LIKE 模糊 (2.1001ms)
+✔ parseOrderNos: 批量单号（逗号/中文逗号/顿号/空格/分号/换行混合）→ IN 列表 (0.3805ms)
+✔ parseOrderNos: 空值/纯空白 → null (0.1484ms)
+✔ parseOrderNos: 批量中的重复与空白项被去重/过滤 (0.7611ms)
+✔ buildWhere: 单号非空时日期条件被完全忽略 (0.5697ms)
+✔ buildWhere: 批量单号同样忽略日期 (0.3143ms)
+✔ buildWhere: 单号为空时日期条件生效（闭区间） (0.3271ms)
+✔ queryPage: 11 月 + 平台=百世WMS → 只命中 SF1003/SF1005 (3.9349ms)
+✔ queryPage: 单号优先于平台/日期组合 → 只命中目标单 (3.1904ms)
+✔ queryPage: 省+市 级联过滤（浙江省/杭州市 → 2 条） (2.0247ms)
+✔ queryPage: 省+市+区县 三级过滤（西湖区 → 1 条） (2.2258ms)
+✔ queryPage: 区县为 NULL 的行不会被区县筛选误伤（宁波市 → 区县筛选空） (1.5479ms)
+✔ facets: 省级去重排序 + 市按省级联 + 区县按省+市级联 (8.4147ms)
+✔ queryPage: 分页正确（pageSize=2 翻页 + 超界页码返回空） (1.1398ms)
+✔ ensureDistrictColumn: 旧库无列 → 自动 ALTER 后可查询 (0.7599ms)
+✔ queryAll: 导出行数/排序/JOIN 客户名/上限保护 (0.9432ms)
+✔ queryAll: 单号检索导出（忽略日期） (0.8025ms)
+✔ buildWhere: scope 注入（owner_user_id=?）拼进 WHERE (0.8004ms)
+✔ queryPage: 单号+省+市+平台全组合（仅日期忽略） (0.9664ms)
+✔ queryPage: 大小写不敏感的单号模糊匹配 (0.8813ms)
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（47141 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+✔ processImport: 电子面单类型编码 STO/ZTO → 名称，未知保留，空值落 NULL (30.8025ms)
+✔ processImport: 自定义映射新增后导入立即生效 (7.4528ms)
+✔ processImport: 单号已存在且面单类型为空 → 仅回填该列，不新增订单、不改其他字段 (5.9914ms)
+✔ processImport: 已有面单类型不被覆盖（重复导入仍按查重跳过） (6.937ms)
+✔ queryPage: 按电子面单类型精确筛选 (2.3608ms)
+✔ queryPage: 「未标注」筛选命中历史 NULL 数据 (1.1562ms)
+✔ queryPage: 「全部」/空值不参与筛选 (1.2665ms)
+✔ statsWaybill: 平台 × 电子面单类型 聚合发货量与单量 (5.7115ms)
+✔ statsWaybill: 日期与平台筛选生效，单号条件被忽略 (1.8158ms)
+✔ statsWaybill: 行级权限 scope 生效 (0.9642ms)
+✔ facetWaybillTypes: 去重、排序，「未标注」排最后 (1.185ms)
+✔ menu_seed.sql：盘点/西玛京东/蟹卡已迁移为单据子菜单 (1.0751ms)
+✔ 前端 PAGE_META / 懒加载 MAP / ERP_PAGES 注册齐全 (1.8996ms)
+✖ 菜单版本 v16 前后端一致（顶级菜单→单据子菜单） (1.2311ms)
+✔ 退货仓（第5仓）菜单与四仓 Tabs 口径 (1.8944ms)
+✔ 指纹一致（marker == 当前指纹）→ 不需要快照 (36.4122ms)
+✔ 迁移内容变更 → 需要快照（reason 标明代码集变更） (28.2716ms)
+✔ marker 缺失 → 需要快照（首次启动语义） (20.3061ms)
+✔ ERP_FORCE_PRE_MIGRATE_SNAPSHOT=1 → 强制快照（即使指纹一致） (28.6301ms)
+✔ 其他值（0 / 未设置）不强制 (36.7501ms)
+✔ 快照成功后写入 marker：写入后应为最新指纹，后续判定跳过 (33.7006ms)
+✔ writeMarker 自动创建 backups 目录 (3.5889ms)
+✔ 指纹对模块顺序不敏感（内部排序后再哈希） (28.6722ms)
+✔ 指纹同时包含文件名与内容（改名 / 改内容均会变化） (6.142ms)
+✔ 收货：同货主同日两条不同数量都导入，幂等重导不翻倍，数据汇总累加 (113.3696ms)
+✔ 收货：文件内完全相同的两条只导一条（整行内容去重仍生效） (16.3599ms)
+✔ before: 启动 mock 线上服务 (19.291ms)
+✔ pullAndArchive：拉取→压缩→校验→归档→latest→manifest (69.3979ms)
+✔ restoreArchive：解压校验后恢复到目标库，数据完整 (13.6247ms)
+✔ restoreArchive：坏归档（截断）被拒，目标库不被覆盖 (3.841ms)
+✔ inspectDb：0 行业务库 total=0（供拒绝空库归档判定） (261.6994ms)
+✔ after: 关闭 mock + 清理 (6.4158ms)
+✔ verdict: 包内备份不存在 → NO_BUNDLE（不注入，保持现状） (43.4255ms)
+✔ verdict: 持久库文件不存在 → MISSING（首次启动应注入） (57.2967ms)
+✔ verdict: 持久库业务表全空 → EMPTY（应注入） (78.7081ms)
+✔ verdict: 持久库逐表 ≥ 备份 → OK（跳过注入） (250.2774ms)
+✔ verdict: 持久库任一业务表少于备份 → STALE（部分丢失，缺表清单准确） (223.9379ms)
+✔ verdict: 多表同时部分丢失 → STALE 且清单完整 (139.9353ms)
+✔ CLI 契约：node src/db/restoreGuard.js 输出单个裁决单词 (411.889ms)
+✔ BIZ_TABLES 与 dbPath.BUSINESS_TABLES 对齐（7 张 + warehouse_sort_config） (1.9621ms)
+✔ service：退货仓 + 退货类型配置 (0.9563ms)
+✔ service：退货校验（仓库⇄类型约束 + 项目仅退货整理/单位包裹）+ calc 同库内 (1.3472ms)
+✔ routes：退货仓权限映射 + 退货导入规格/INSERT_COLS/模板包裹 (0.7322ms)
+✔ 前端 workhours.js：退货仓独立页（仅退货 tab） (0.6445ms)
+✔ 前端 dashboard.js：退货仓 Tab + 仅退货组 (0.3716ms)
+✔ 菜单与版本：507/wh_return_wh、v16、BUILD >= v171 (0.9818ms)
+✔ 看板后端：buildReturnList 按仓统计退货 (0.3146ms)
+✔ db-export 限流用 req.ip，不采信可伪造的 x-forwarded-for (3.736ms)
+✔ 日志 /operators 按 module 过滤，防止跨模块枚举操作人 (0.5773ms)
+✔ /api/health 对公网只返回精简状态，不泄露 dbPath/counts (0.8283ms)
+✔ /api/health 昂贵诊断已做 30s 缓存 (0.6616ms)
+✔ 空库自愈不再扫描 homedir 持久目录的旧快照 (0.8283ms)
+✔ 平台残留清理：无 WorkBuddy 云 SDK 外链、无旧域 CORS 正则 (1.6286ms)
+✔ 持久目录名已去平台化：无 .wbapp-erp-data 残留（源码/测试） (1.5815ms)
+✔ dashboard 客户主表补行级隔离 ownerScope (0.5888ms)
+✔ db.prepare 有界缓存已启用 (1.289ms)
+✔ public/js/shops.js: 进入=新标签页打开网址+自动复制账密（助手方案已废弃） (1.3196ms)
+✔ routes/shops.js: /launch 备用端点保留但前端不再调用；/enter 端点存在 (0.4959ms)
+✔ encrypt/decrypt：正确往返，密文不含明文，格式自描述 (4.3544ms)
+✔ encrypt/decrypt：空值安全，篡改密文返回空串不抛异常 (0.2183ms)
+✔ 同一密钥跨实例解密一致（生产 secret 派生稳定） (0.3794ms)
+✔ mask：永不返回明文，只给固定脱敏串 (0.2816ms)
+✔ migrateShops：幂等建表，重复执行无副作用，不触碰其他表 (4.0224ms)
+✔ migrateShops: 旧表（无进入记录列）幂等补列，新表建表含列 (7.4322ms)
+✔ migrateShops: 绝不 DROP TABLE（铁律静态断言） (0.7125ms)
+✔ routes/shops.js: enter 端点存在且列表 SELECT 带出 last_enter_*（★前端展示已按用户要求移除，仅后台留存） (0.5604ms)
+✔ shops.js 前端：不再展示「上次进入」列与内嵌顶栏提示（用户 m07465：列没用，删除） (2.2613ms)
+✔ ① 插入：新客户显式指定 sort_order=2 → 现有 sort>=2 的客户顺延 +1 (35.368ms)
+✔ ② 修改：把某客户 sort_order 从 2 改为 1 → 只顺延 >=1 且非自身的 (25.036ms)
+✔ ③ 修改：把某客户 sort_order 从 2 改为 5（比现有都大）→ 只有 >=5 的才顺延（无） (23.982ms)
+✔ ④ 不同 customer_type 之间互不影响 (23.9197ms)
+✔ ⑤ is_deleted=1 的软删除客户不参与顺延 (26.6853ms)
+✔ ⑥ normalizeForm：空 sort_order → 默认 9999（不触发顺延） (24.2592ms)
+✔ ⑦ adjustSortOrder 非法输入 → 直接 return，不改动任何数据 (24.2361ms)
+✔ ⑧ 列表查询 ORDER BY sort_order ASC（复刻 GET / 逻辑） (23.1169ms)
+✔ ⑨ 连续插入多个客户到开头 → 每次都把已有记录整体 +1 (24.8198ms)
+✔ ⑩ 修改 sort_order 到与当前值相同 → 不触发顺延（PUT 入口的短路保护） (26.3206ms)
+✔ ⑪ 历史数据已有重复 sort_order → 顺延天然消除重复 (28.1509ms)
+✔ 默认关闭：无环境变量 → off (0.5028ms)
+✔ =1 或 sync → 同步检查（保留旧行为） (0.0929ms)
+✔ =async → 延后检查（不阻塞监听） (0.0718ms)
+✔ locateColumns 精确 + 包含匹配（含货物条码 / 可用包装数量） (2.0815ms)
+✔ locateColumns 常见别名（可用库存 / 商品编码 / 仓位） (0.222ms)
+✔ cleanRows 从第N行找表头，清洗列，丢弃汇总行 (1.6922ms)
+✔ cleanRows 未识别表头时返回警告 (0.3157ms)
+✔ classifyType 三类关键字 (0.1973ms)
+✔ filterAndSort 多选合并 + 库位升序（数字自然序） (6.6905ms)
+✔ 已取消「每页行数」设置，固定 50 行/页 (0.6951ms)
+✔ paginate 固定 50 行/页（每张 A4=50 行，忽略传入行数） (0.311ms)
+✔ buildPrintHtml 每页重复页眉页脚 + 序号 + 边框 + 实盘数/差异留空 (0.5255ms)
+✔ buildPrintHtml 可选日期列整列为空时不打印 (0.3673ms)
+✔ 需求1：货物名称左对齐（!important 防覆盖） (0.2507ms)
+✔ 需求2：页眉库位用途=本次打印涉及的类型，其余归为「其他库位」 (0.1554ms)
+✔ 需求3：库存≠可用时可用单元格红底白字 (0.1821ms)
+✔ 斑马线样式（白/中度灰）+ 打印强制输出背景色 (0.113ms)
+✔ 打印：禁止换行 + 货物代码/条码/名称缩小字号填充单元格 + 行高压到18px (0.142ms)
+✔ 打印页脚：页码下盘点人 / 打印方式下盘点时间 / 批次下复核人 (0.1491ms)
+✔ A4 最小页边距 + 货物代码/名称缩小字体 (0.0888ms)
+✔ v122 新表头序：序号/条码/名称/代码/库位/可用数量/实盘数量/差异 + 可选日期列；取消库存数量 (0.2933ms)
+✔ dateOnly 严格 YYYY-MM-DD（去时分秒，兼容中文日期/Date 对象） (1.4809ms)
+✔ 打印输出日期严格 YYYY-MM-DD（非标准输入被规范化） (0.1819ms)
+✔ cleanRows 日期字段归一化 + presentOptional 整列判定 (0.515ms)
+✔ cleanRows 超字段导入（多余列自适应忽略） (0.3377ms)
+✔ formatDateTime 本地时间格式 (0.1539ms)
+✔ 后端迁移+路由+server 挂载 (1.5464ms)
+✔ 前端版本 + MAP + CSS (1.941ms)
+✔ ★ 页面注册是「函数」（tabs._view 直接 fn(el)，对象会导致空白页） (2.4549ms)
+✔ 备份清单同步 stocktake_archives (1.4167ms)
+✔ 归档=全部库位类型（不看当前筛选）+ 归档确认提示 (0.6431ms)
+✔ 归档列表新列：时间(YYYY-MM-DD HH:MM:SS)/货主/库存数量/可用库存数量 + 四操作 (1.0625ms)
+✔ 归档详情跳转独立标签页（stocktake_detail）+ 返回按钮 (0.8478ms)
+✔ 删除归档随机4位数字验证（前端防误触 + 后端级联删报告） (0.5358ms)
+✔ loadArchives 重建 DOM 后重绑归档行按钮（点查看能跳转） (0.5647ms)
+✔ 列表查询 SELECT 含 rows_json（否则库存/可用合计恒为 0） (0.4744ms)
+✔ contentHash 同一货主+同一数据稳定，内容不同则不同 (0.2111ms)
+✔ 打印 HTML 页脚右侧显示批次号（打印批次） (0.0975ms)
+✔ 打印批次 API + 迁移 + 批次表加入备份清单 (0.5787ms)
+✔ 前端：点击打印生成批次 + 归档携带批次 + 归档独立清空展示（归档详情无打印按钮） (0.6886ms)
+✔ 重复打印弹窗按「当前筛选数据指纹」判定（切类型不误报） (0.7461ms)
+✔ 未打印却归档 → 归档时生成排序批次；打印过的沿用原批次不重生成 (0.6981ms)
+✔ 后端：录入状态/未打印数据端点 + 累积报告 + 导出未录入显示未录入 (0.5676ms)
+✔ 前端：录入批次下拉 + 未提交提醒弹窗 + 导出提醒 (0.7882ms)
+✔ 提交过某批次后「全部」不再作为候选项（避免覆盖已录入批次） (0.7981ms)
+✔ parseLocation：9位库位 G01-08-42 = G区/01通道/08组/4层/2位 (0.247ms)
+✔ parseLocation：非9位库位一律按1层，宽松提取通道 (0.1575ms)
+✔ filterAndSort：通道打印（多选）+ 层高打印（多选）+ 单双分打（单数在前） (0.2655ms)
+✔ 层高归并：6/7/8 层统一归入「6层及以上」档 (0.2408ms)
+✔ availableAisles：去重列出区+通道（含分析不出前缀的「未知」） (0.2905ms)
+✔ 打印方式文本 printModeText：通道/先单后双/层高组合，默认全部 (0.1758ms)
+✔ 打印页脚左下角显示当前打印方式 (0.1254ms)
+✔ 清洗按「库位+代码+条码+名称+生产日期+失效日期」透视合并，数量求和 (1.085ms)
+✔ 导入进度 + 打印前置校验 + 通道反选 + 刷新保留草稿 + 清空按钮 (1.1514ms)
+✔ 汇总行显示可用数量合计（按当前展示数据） (1.1539ms)
+✔ 库位类型切换后：不属于该类型的通道/层高置灰不可选 (1.1711ms)
+✔ 归档详情：查看模式取消打印按钮，仅保留导出；导出 Excel（货品汇总+盘点明细） (0.8843ms)
+✔ 货品汇总 buildGoodsSummary：按代码+条码+名称合并（无日期），统计可用/实盘/差异 (0.1805ms)
+✔ 导出命名 detailExportName：盘点报告+日期+货主+备注 (0.1082ms)
+✔ 打印次数提醒：printCountClass 1绿/2深绿/>=3红 + rowIdentity 稳定 (0.1037ms)
+✔ 保质期清洗：shelf_life+shelf_unit 合并单元格 + 可选列无数据不打印 (0.3146ms)
+✔ 前端静态：打印方式条件栏 + 打印次数标色接入 (1.1112ms)
+✔ 迁移：报告表补 submitted_batches 列 (0.3135ms)
+✔ 录入盘点结果：oninput 差异写入索引7（差异列）而非 tds[9]（失效日期） (0.5574ms)
+✔ 录入盘点结果：聚焦输入单元格整行淡绿高亮 (6.6282ms)
+✔ assignRowsToLastBatch：同一行出现在多个批次 → 只保留在最后的批次 (1.661ms)
+✔ assignRowsToLastBatch：同批内重复身份行用出现序号区分，各自独立归属 (0.2115ms)
+✔ assignRowsToLastBatch：没有重复行 → 各批次原样保留 (0.8379ms)
+✔ 路由：批次 POST 不再按内容去重（每次都 INSERT），且新批次可带 archive_id (0.8191ms)
+✔ 路由：归档列表按 date/owner_name 筛选 + remark 保存端点 (0.6861ms)
+✔ 迁移：归档表含 remark/remark_by/remark_time 列（建表 + ALTER） (1.1737ms)
+✔ 前端：归档筛选栏 + 备注按钮 + 保存调用 (0.8676ms)
+✔ rowKey 用身份字段（不含实盘数）生成稳定指纹 (0.5807ms)
+✔ mergeSubmission 按行指纹写回实盘数（不按数组下标，防串位） (0.1915ms)
+✔ mergeSubmission 重复行按出现顺序抵消（不串位） (0.0931ms)
+✔ unprintedRows 抵消被批次覆盖的行，剩余为未打印数据 (0.1213ms)
+✖ num 千分位：库存/可用合计与差异必须正确（旧实现归 0） (49.2026ms)
+✖ 删除归档：级联删报告并解除批次 archive_id（不留悬空引用） (4.3609ms)
+✖ 删除归档：随机4位数字为前端防误触，后端不校验口令（无需 opPassword） (7.9003ms)
+✖ 归档只认领 archive_id IS NULL 的批次（不抢别的归档批次） (7.1056ms)
+✔ rows 超过 MAX_ROWS 返回 400（避免超大 JSON 落库） (40.4101ms)
+✔ 批次号：当天递增 + 序号破千后仍继续（不因字符串排序倒退） (2.1168ms)
+✔ 批次列表 total_count 用 SQL 计算（不解析大 JSON），且不返回 rows (2.4944ms)
+✔ 新库建表 SQL 必须包含后续 ALTER 补的列（batch_no / submitted_batches） (1.562ms)
+✔ 新建空库执行迁移后：归档/报告/批次三表列齐全（真实建表验证） (1.5868ms)
+✔ 打印批次不去重：同内容打印两次产生两条批次记录 (8.6534ms)
+✖ 单批次录入：同一行只出现在最后打印它的批次（旧批次不再返回该行） (4.2487ms)
+✖ 归档筛选（客户名称 / 日期）+ 备注保存读取 (3.8978ms)
+✔ diffOf 差异=实盘-可用；未录入返回 null (0.7105ms)
+✔ withDiff 未录入保持空并标记 missing（不再回退可用数量） (0.1612ms)
+✔ summarize 忽略库位，按 代码+条码+名称+生产日期+失效日期 合并 (0.1883ms)
+✔ summarize 组内任一行未录入 → 该组标记数据不全 (0.0939ms)
+✔ 相同代码+名称但生产日期不同 → 不合并（新增汇总维度） (0.1101ms)
+✔ buildReportWorkbook 生成三 sheet（货品汇总/数量汇总/盘点明细），汇总含9列、未录入显示未录入/数据不全、数量为数字 (54.7164ms)
+✔ 整数数量用「0」格式（不显示小数点），小数才用 0.## (16.6368ms)
+✔ 匿名、四种内置角色和自定义有/无菜单角色：三个端点均经真实鉴权 (149.852ms)
+✔ 三张业务表预览、整批确认、文件内重复、同日多笔收货及重试 (37.7203ms)
+✔ 已有 pending 库内行和文件内后勤冲突：给出原行号，整批不覆盖、不转归档 (15.7743ms)
+✔ 损坏、缺页、空模板、错扩展名、缺文件，以及预览后换文件/仓库均无写入 (56.4367ms)
+✔ 日期、客户、项目、单位、数量边界及超大文件均给出明确错误 (52.6794ms)
+✔ 预览、失败和成功批次均记录操作人、分表统计与逐行结果，且不存完整业务行 (30.4418ms)
+[three-hours] 失败批次审计写入失败： test audit unavailable
+[three-hours] 失败批次审计写入失败： test audit unavailable
+✔ 失败日志也写不进去时保留 500 故障语义，不伪装为业务拒绝 (13.6916ms)
+✔ 成功审计写入故障：三类已插行及成功日志一起回滚；同一凭证可重试 (14.9799ms)
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（47141 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+✔ 迁移：幂等建表，重复执行无副作用，绝不 DROP (5.7344ms)
+✔ 行级权限 canModify：填写人本人或超管可改，其他人不可 (284.432ms)
+✔ 新行写入 filled_by_id = 当前登录用户；列表 can_modify 按登录人区分 (0.6777ms)
+✔ 菜单种子含调拨单；前端 MAP / PAGE_META / ERP_PAGES 注册齐全 (1.5628ms)
+✔ 归档 API：submit/withdraw 端点存在且静态端点注册在 /:id 前 (0.5429ms)
+✔ 已删除货主不参与关联：customers/options 支持 excludeDeleted，工时/调拨单前端均传入 (1.3685ms)
+✔ 件数列 + 必填校验：pieces 在 FIELDS，五项必填，提交端点校验 (1.7116ms)
+✔ 路由挂载 + 导出端点注册在 /:id 之前（Express 顺序敏感） (1.1231ms)
+✔ 登录成功后写入 last_login_at，用户列表可读到 (80.8043ms)
+✔ 登录失败不写入 last_login_at (28.3872ms)
+✔ 旧库（无 last_login_at）加列成功，原有用户数据零改动 (3.7589ms)
+✔ 新库（schema.sql 已含 last_login_at）迁移幂等跳过 (4.9377ms)
+✔ 加列后写入登录时间可正常读回（datetime 本地时间格式） (4.589ms)
+✔ 修改用户：账号+显示名+角色，密码留空 → 默认 zyyc1234 可登录 (292.9694ms)
+✔ 修改用户：填写密码 → 用新密码登录，旧密码失效 (141.4276ms)
+✔ 禁止把当前登录账号的角色改掉；超管角色仅超管可分 (85.0554ms)
+✔ 新增用户密码留空 → 默认 zyyc1234 (153.5776ms)
+✔ BUILD_VERSION 不低于 v=85（占位菜单后持续迭代） (0.7234ms)
+✔ 权限修复：后端用 menuGate(users) 而非硬编码 roleGate 角色名 (0.465ms)
+✔ 前端：操作列有「修改」、无「重置密码」；密码留空提示 zyyc1234 (0.7832ms)
+✔ 无 --target → 拒绝执行 (107.1288ms)
+✔ 有 --target 但无 --yes → 拒绝执行（不碰目标库） (427.6836ms)
+✔ 缺归档文件时即使 --yes 也拒绝（先校验归档存在） (82.9919ms)
+✔ 1. warehouse_sort_config 表存在 + PRIMARY KEY(warehouse, customer_id) (39.1918ms)
+✔ 2. 同一 customer_id 在不同 warehouse 有独立 sort_order (30.0247ms)
+✔ 3. 列表排序：wsc.sort_order 优先于 customers.sort_order (24.9784ms)
+✔ 4. 缺失 wsc 行时回退 customers.sort_order (23.4875ms)
+✔ 5. 切仓库 TAB 独立排序 —— 同一客户在不同仓位置不同 (20.88ms)
+✔ 6. ON CONFLICT UPSERT + 批量事务一致性 (18.5557ms)
+✔ 7. 删除客户时 warehouse_sort_config 对应行级联删除 (21.702ms)
+✔ 8. 位置式重排：改到已占用位置 → 原占用及之后顺延 (23.4306ms)
+✔ 9. 跨仓隔离：龙湖仓重排不影响佳新仓 (19.5602ms)
+✔ 10. 空缺序号：重排后该仓序号连续 1..n，无空缺 (19.1301ms)
+✔ 11. 序号超出合理范围：自动落到末尾并保持连续 (21.2304ms)
+✔ 12. 客户不属于该仓 → 拒绝，不产生任何排序变更 (29.2803ms)
+✔ 13. 非法排序号：0、负数、非整数一律拒绝 (20.7218ms)
+✔ 14. 工时 options 按 COALESCE(wsc.sort_order, c.sort_order, 9999) 排序 (21.6893ms)
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（4 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（4 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（4 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（4 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（4 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（4 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+✔ 多日范围：范围内逐日生成待补行，某日已有归档/草稿则该日抑制 (323.3424ms)
+✔ 范围上限 62 天：超长范围只展开最近 62 天，今天不标待补 (13.3515ms)
+✔ isSameHoursRow：数值 161 / 161.0 / "161" 视为一致（避免误判覆盖） (0.2714ms)
+✔ 筛选 11-19：已归档/已填货主不出现在未归档缺口行，行日期与判定日一致 (11.6287ms)
+✔ 筛选 11-20：缺口行日期必须是 11-20（旧实现错误显示 11-19） (8.9192ms)
+✔ 筛选历史单日 11-18：缺口行标日期 11-18 且带待补标记 (13.865ms)
+✔ 已归档视图：11-19 可查到货主A 的归档记录（状态标记正确） (14.0251ms)
+✔ 测试收尾：恢复 driver.openDatabase (0.1272ms)
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（1 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（1 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（2 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（2 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（2 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（3 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（1 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（1 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（1 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（1 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（1 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（1 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）
+[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）
+[db] 驱动：native（库：D:\数据中心网站\light-erp\data\erp.db）
+[db-selfheal] 库内有业务数据（5 行），无需恢复。
+[db-snapshot] 跳过 pre-migrate：迁移代码集未变更（fp=2d300218c1b7…）
+✔ 新增：无同维度记录 → created=1，落 archived (222.1759ms)
+✔ 重复导入：全部一致 → 200 + noop（幂等，不报错、不新增） (20.6968ms)
+✔ 未归档草稿：同维度已有 pending → 原地提交（promote），不新增行 (18.4858ms)
+✔ 覆盖：归档值有差异 → overwritten=1，行数不变 (11.2985ms)
+✔ 脏数据修复：同维度 archived + pending 并存 → 覆盖后仅剩 1 条 archived (12.5476ms)
+✔ 发货单量整数化：导入小数按四舍五入入库（1260.6 → 1261） (9.8714ms)
+✔ 发货单量整数化：0（无任何其他内容）/ 负数 / 超上限 → 拦截，不写库 (10.64ms)
+✔ 导入允许单量为 0：0 + 主工时 → 写入，单量存 0 (16.618ms)
+✔ 导入允许单量为 0：0 + 其他工时 → 写入 (11.4376ms)
+✔ 导入允许单量为 0：0 + 备注 → 写入 (10.8375ms)
+✔ 导入允许仅备注：单量留空 + 备注 → 写入，单量存 null (15.8068ms)
+✔ 多行混合：新增 + 提交草稿 + 跳过 + 覆盖 在同一事务内完成 (12.7158ms)
+✔ UNITS 含「行」且库内合法 (1.4979ms)
+✔ 项目并轨：上架补货合法，单独上架/补货历史放行，其他旧值拒绝 (0.3415ms)
+✔ 新下拉不再含单独「上架」「补货」，含「上架补货」；LEGACY 单列旧值 (0.7041ms)
+✔ 其他工时类型单位校验不受影响 (0.3936ms)
+✔ normalizeShipOrders：合法整数（含字符串）→ 原值，无错误 (2.2406ms)
+✔ normalizeShipOrders：小数必须拒绝（不允许四舍五入绕过） (0.1927ms)
+✔ normalizeShipOrders：0 允许（新规则）；负数 / 超上限 / 非数字 → 拒绝 (0.1449ms)
+✔ normalizeShipOrders：空值允许（无单量仅备注） (0.1034ms)
+✔ roundShipOrders：四舍五入（禁止截断） (0.1012ms)
+✔ calcRow：发货单量在派生计算前已取整，时效/单均成本基于整数 (0.1345ms)
+✔ validateByType(发货)：小数 / 负数 / 超上限 → 返回明确错误 (0.9841ms)
+✔ validateByType(发货)：合法整数放行；空值 + 主工时/备注 也放行 (0.3512ms)
+✔ validateByType(发货)：单量为 0 时，有工时/其他工时/备注即可提交 (0.3434ms)
+✔ 四类工时模板结构独立：工作表名/表头/预填列各不相同 (71.1961ms)
+✔ 四类工时模板互不相同（对比序列化表头） (14.7932ms)
+✔ 收货模板填入真实数据后独立导入并归档（客户维度去重） (27.9411ms)
+✔ 库内/后勤模板填入真实数据后独立导入并归档（项目维度去重） (17.3147ms)
+✔ 缺省 work_type 仍回落发货模板（兼容旧调用） (2.4619ms)
+ℹ tests 410
+ℹ suites 0
+ℹ pass 403
+ℹ fail 7
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2776.3494
+
+✖ failing tests:
+
+test at tests\placeholder_menus.test.js:44:1
+✖ 菜单版本 v16 前后端一致（顶级菜单→单据子菜单） (1.2311ms)
+  AssertionError [ERR_ASSERTION]: menu.js 应为 v16
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\placeholder_menus.test.js:46:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\stocktake_hardening.test.js:81:1
+✖ num 千分位：库存/可用合计与差异必须正确（旧实现归 0） (49.2026ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  500 !== 201
+  
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\stocktake_hardening.test.js:87:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 500,
+    expected: 201,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\stocktake_hardening.test.js:96:1
+✖ 删除归档：级联删报告并解除批次 archive_id（不留悬空引用） (4.3609ms)
+  Error: NOT NULL constraint failed: stocktake_reports.archive_id
+      at Object.run (D:\数据中心网站\light-erp\src\db\driver.js:49:45)
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\stocktake_hardening.test.js:107:6)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    code: 'ERR_SQLITE_ERROR',
+    errcode: 1299,
+    errstr: 'constraint failed'
+  }
+
+test at tests\stocktake_hardening.test.js:121:1
+✖ 删除归档：随机4位数字为前端防误触，后端不校验口令（无需 opPassword） (7.9003ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  404 !== 200
+  
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\stocktake_hardening.test.js:132:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 404,
+    expected: 200,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\stocktake_hardening.test.js:137:1
+✖ 归档只认领 archive_id IS NULL 的批次（不抢别的归档批次） (7.1056ms)
+  AssertionError [ERR_ASSERTION]: 原归档关联保持不变（未被抢走）
+  + actual - expected
+  
+  + null
+  - undefined
+  
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\stocktake_hardening.test.js:152:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: null,
+    expected: undefined,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\stocktake_hardening.test.js:256:1
+✖ 单批次录入：同一行只出现在最后打印它的批次（旧批次不再返回该行） (4.2487ms)
+  AssertionError [ERR_ASSERTION]: 批次1 只剩 A（B 归最后批次2）
+  + actual - expected
+  
+    [
+      'A',
+  +   'B'
+    ]
+  
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\stocktake_hardening.test.js:272:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: [ 'A', 'B' ],
+    expected: [ 'A' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\stocktake_hardening.test.js:277:1
+✖ 归档筛选（客户名称 / 日期）+ 备注保存读取 (3.8978ms)
+  TypeError [Error]: Cannot read properties of undefined (reading 'length')
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\stocktake_hardening.test.js:284:25)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)

@@ -1,0 +1,107 @@
+'use strict';
+// 充值记录测试：迁移幂等（绝不 DROP）+ 快照规则 + 单价历史 + 库存统计 + 菜单/前端注册
+const test = require('node:test');
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const { openDatabase } = require('../src/db/driver');
+
+const ROOT = path.resolve(__dirname, '..');
+const MIGRATE_SRC = fs.readFileSync(path.join(ROOT, 'src/db/migrateRecharge.js'), 'utf8');
+
+function freshDb() {
+  const d = openDatabase(':memory:');
+  d.exec(`CREATE TABLE customers (customer_id INTEGER PRIMARY KEY, company_name TEXT NOT NULL,
+    short_name TEXT, customer_code TEXT, customer_type TEXT, is_deleted INTEGER DEFAULT 0);`);
+  d.exec(`INSERT INTO customers (customer_id, company_name, short_name, customer_type) VALUES
+    (1,'测试客户甲','甲','快运物流'), (2,'测试客户乙','乙','快运物流');`);
+  return d;
+}
+
+test('迁移：六表幂等建表，重复执行无副作用，绝不 DROP', () => {
+  const d = freshDb();
+  const migrate = require('../src/db/migrateRecharge');
+  assert.equal(migrate.run(d).changed, true);
+  assert.equal(migrate.run(d).changed, false);
+  for (const t of ['rc_express_companies', 'rc_express_price_history', 'rc_customer_carriers',
+    'rc_customer_price_history', 'rc_recharge_records', 'rc_label_issues']) {
+    const cols = d.prepare('PRAGMA table_info(' + t + ')').all().map((c) => c.name);
+    assert.ok(cols.length > 0, '表缺列 ' + t);
+  }
+  const codeOnly = MIGRATE_SRC.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.ok(!/DROP\s+TABLE/i.test(codeOnly), '迁移代码不得含 DROP TABLE');
+  d.close();
+});
+
+test('快照规则：floor(amount/price)，单价变更不回溯历史记录', () => {
+  const d = freshDb();
+  require('../src/db/migrateRecharge').run(d);
+  // 建档：快递公司单价 1.00
+  d.prepare('INSERT INTO rc_express_companies (company_name,current_price) VALUES (?,?)').run('中通', 1);
+  const companyId = d.prepare('SELECT company_id FROM rc_express_companies').get().company_id;
+  const amount = 5.9, price = 1;
+  d.prepare(`INSERT INTO rc_recharge_records (scope,company_id,carrier,company_name,amount,unit_price,waybill_count,recharge_time)
+    VALUES ('express',?,?,?,?,?,?,?)`).run(companyId, '中通', '中通', amount, price, Math.floor(amount / price), '2026-11-28 09:00');
+  const before = d.prepare('SELECT waybill_count FROM rc_recharge_records').get().waybill_count;
+  assert.equal(before, 5, 'floor(5.9/1)=5');
+  // 单价变更为 2.00（写历史）— 历史记录不应变化
+  d.prepare('UPDATE rc_express_companies SET current_price=2 WHERE company_id=?').run(companyId);
+  d.prepare('INSERT INTO rc_express_price_history (company_id,old_price,new_price,operator) VALUES (?,?,?,?)')
+    .run(companyId, 1, 2, 'admin');
+  const after = d.prepare('SELECT waybill_count,unit_price FROM rc_recharge_records').get();
+  assert.equal(after.waybill_count, 5, '单价变更后历史折算不变');
+  assert.equal(after.unit_price, 1, '单价快照不变');
+  // 新记录按新单价折算
+  const newCount = Math.floor(5.9 / 2);
+  d.prepare(`INSERT INTO rc_recharge_records (scope,company_id,carrier,company_name,amount,unit_price,waybill_count,recharge_time)
+    VALUES ('express',?,?,?,?,?,?,?)`).run(companyId, '中通', '中通', 5.9, 2, newCount, '2026-11-28 10:00');
+  const newest = d.prepare('SELECT waybill_count FROM rc_recharge_records ORDER BY record_id DESC LIMIT 1').get();
+  assert.equal(newest.waybill_count, 2, '新记录按新单价折算');
+  const hist = d.prepare('SELECT COUNT(*) c FROM rc_express_price_history').get().c;
+  assert.equal(hist, 1, '变更历史已记录');
+  d.close();
+});
+
+test('库存统计：累计充值 - 累计领用（实时聚合，不存冗余）', () => {
+  const d = freshDb();
+  require('../src/db/migrateRecharge').run(d);
+  d.prepare('INSERT INTO rc_customer_carriers (customer_id,customer_name,carrier,current_price) VALUES (?,?,?,?)')
+    .run(1, '测试客户甲', '申通', 1);
+  const lid = d.prepare('SELECT link_id FROM rc_customer_carriers').get().link_id;
+  d.prepare(`INSERT INTO rc_recharge_records (scope,customer_id,link_id,carrier,customer_name,amount,unit_price,waybill_count,recharge_time)
+    VALUES ('customer',?,?,?,?,?,?,?,?)`).run(1, lid, '申通', '测试客户甲', 100, 1, 100, '2026-11-28 09:00');
+  d.prepare(`INSERT INTO rc_label_issues (customer_id,link_id,customer_name,carrier,quantity,issue_time)
+    VALUES (?,?,?,?,?,?)`).run(1, lid, '测试客户甲', '申通', 30, '2026-11-28 10:00');
+  const row = d.prepare(`SELECT
+    COALESCE((SELECT SUM(waybill_count) FROM rc_recharge_records WHERE link_id=?),0) recharged,
+    COALESCE((SELECT SUM(quantity) FROM rc_label_issues WHERE link_id=?),0) issued`).get(lid, lid);
+  assert.equal(row.recharged - row.issued, 70, '剩余库存 = 100 - 30 = 70');
+  d.close();
+});
+
+test('静态断言：菜单种子、路由挂载、前端注册齐全', () => {
+  const seed = fs.readFileSync(path.join(ROOT, 'src/db/menu_seed.sql'), 'utf8');
+  assert.match(seed, /'recharge_records'/, '菜单种子含 recharge_records path');
+  const server = fs.readFileSync(path.join(ROOT, 'src/server.js'), 'utf8');
+  assert.match(server, /app\.use\('\/api\/recharge'/, 'server 挂载 /api/recharge');
+  const dbIndex = fs.readFileSync(path.join(ROOT, 'src/db/index.js'), 'utf8');
+  assert.match(dbIndex, /migrateRecharge/, 'runMigrations 注册 migrateRecharge');
+  const tabs = fs.readFileSync(path.join(ROOT, 'public/js/tabs.js'), 'utf8');
+  assert.match(tabs, /recharge_records:/, 'PAGE_META 已注册');
+  const loader = fs.readFileSync(path.join(ROOT, 'public/js/_page_loader.js'), 'utf8');
+  assert.match(loader, /recharge_records:\s*'js\/recharge-records\.js'/, '懒加载 MAP 已注册');
+  const page = fs.readFileSync(path.join(ROOT, 'public/js/recharge-records.js'), 'utf8');
+  assert.match(page, /ERP_PAGES\[PAGE\]\s*=\s*mount/, '页面脚本已注册 mount');
+});
+
+test('路由源码：导出路径在 /:id 前，图片校验、BLOB 读取齐全', () => {
+  const route = fs.readFileSync(path.join(ROOT, 'src/routes/recharge.js'), 'utf8');
+  assert.ok(route.indexOf("router.get('/records/export'") < route.indexOf("router.put('/records/:id'"),
+    '导出路径必须在 /records/:id 前');
+  assert.ok(route.indexOf("router.get('/issues/export'") < route.indexOf("router.put('/issues/:id'"),
+    '领用导出路径必须在 /issues/:id 前');
+  assert.match(route, /validImage/, '图片魔数校验存在');
+  assert.match(route, /image_blob/, 'BLOB 存储存在');
+  assert.match(route, /GET \/image\/:id|router\.get\('\/image\/:id'/, '图片读取接口存在');
+  assert.match(route, /readonlyGate/, '只读门禁存在');
+});

@@ -1,0 +1,121 @@
+﻿✖ num 千分位：库存/可用合计与差异必须正确（旧实现归 0） (37.5683ms)
+✖ 删除归档：级联删报告并解除批次 archive_id（不留悬空引用） (7.4094ms)
+✖ 删除归档：随机4位数字为前端防误触，后端不校验口令（无需 opPassword） (6.3978ms)
+✖ 归档只认领 archive_id IS NULL 的批次（不抢别的归档批次） (7.1989ms)
+✔ rows 超过 MAX_ROWS 返回 400（避免超大 JSON 落库） (36.3159ms)
+✔ 批次号：当天递增 + 序号破千后仍继续（不因字符串排序倒退） (1.9081ms)
+✔ 批次列表 total_count 用 SQL 计算（不解析大 JSON），且不返回 rows (1.818ms)
+✔ 新库建表 SQL 必须包含后续 ALTER 补的列（batch_no / submitted_batches） (0.8136ms)
+✔ 新建空库执行迁移后：归档/报告/批次三表列齐全（真实建表验证） (0.7769ms)
+✔ 打印批次不去重：同内容打印两次产生两条批次记录 (8.0482ms)
+✖ 单批次录入：同一行只出现在最后打印它的批次（旧批次不再返回该行） (3.3871ms)
+✖ 归档筛选（客户名称 / 日期）+ 备注保存读取 (3.3376ms)
+ℹ tests 12
+ℹ suites 0
+ℹ pass 6
+ℹ fail 6
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 605.2992
+
+✖ failing tests:
+
+test at tests\stocktake_hardening.test.js:81:1
+✖ num 千分位：库存/可用合计与差异必须正确（旧实现归 0） (37.5683ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  500 !== 201
+  
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\stocktake_hardening.test.js:87:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 500,
+    expected: 201,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\stocktake_hardening.test.js:96:1
+✖ 删除归档：级联删报告并解除批次 archive_id（不留悬空引用） (7.4094ms)
+  Error: NOT NULL constraint failed: stocktake_reports.archive_id
+      at Object.run (D:\数据中心网站\light-erp\src\db\driver.js:49:45)
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\stocktake_hardening.test.js:107:6)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    code: 'ERR_SQLITE_ERROR',
+    errcode: 1299,
+    errstr: 'constraint failed'
+  }
+
+test at tests\stocktake_hardening.test.js:121:1
+✖ 删除归档：随机4位数字为前端防误触，后端不校验口令（无需 opPassword） (6.3978ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  404 !== 200
+  
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\stocktake_hardening.test.js:132:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 404,
+    expected: 200,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\stocktake_hardening.test.js:137:1
+✖ 归档只认领 archive_id IS NULL 的批次（不抢别的归档批次） (7.1989ms)
+  AssertionError [ERR_ASSERTION]: 原归档关联保持不变（未被抢走）
+  + actual - expected
+  
+  + null
+  - undefined
+  
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\stocktake_hardening.test.js:152:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: null,
+    expected: undefined,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\stocktake_hardening.test.js:256:1
+✖ 单批次录入：同一行只出现在最后打印它的批次（旧批次不再返回该行） (3.3871ms)
+  AssertionError [ERR_ASSERTION]: 批次1 只剩 A（B 归最后批次2）
+  + actual - expected
+  
+    [
+      'A',
+  +   'B'
+    ]
+  
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\stocktake_hardening.test.js:272:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: [ 'A', 'B' ],
+    expected: [ 'A' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\stocktake_hardening.test.js:277:1
+✖ 归档筛选（客户名称 / 日期）+ 备注保存读取 (3.3376ms)
+  TypeError [Error]: Cannot read properties of undefined (reading 'length')
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\stocktake_hardening.test.js:284:25)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)

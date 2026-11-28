@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>标签设计器</title>
+<link rel="stylesheet" href="qrlayout-ui.css">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; background: #f4f6f9; color: #1f2733; }
+  #app { display: flex; flex-direction: column; height: 100vh; }
+  .ld-bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: #fff; border-bottom: 1px solid #e3e8ef; flex: none; flex-wrap: wrap; }
+  .ld-bar h1 { font-size: 15px; margin: 0 12px 0 0; color: #2c3e50; }
+  .ld-bar select, .ld-bar input { height: 32px; border: 1px solid #d4dae3; border-radius: 6px; padding: 0 10px; font-size: 13px; background: #fff; color: #1f2733; }
+  .ld-bar select { min-width: 180px; }
+  .ld-btn { height: 32px; border: 1px solid #d4dae3; background: #fff; border-radius: 6px; padding: 0 12px; font-size: 13px; cursor: pointer; color: #2c3e50; }
+  .ld-btn:hover { border-color: #409eff; color: #409eff; }
+  .ld-btn.primary { background: #409eff; border-color: #409eff; color: #fff; }
+  .ld-btn.primary:hover { background: #337ecc; }
+  .ld-btn.danger { color: #f56c6c; }
+  .ld-spacer { flex: 1; }
+  .ld-msg { font-size: 12px; color: #909399; }
+  .ld-msg.err { color: #f56c6c; }
+  #designer { flex: 1; min-height: 0; width: 100%; background: #fff; }
+  #designer.qrlayout-designer { height: 100%; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="ld-bar">
+    <h1>🏷️ 标签设计</h1>
+    <select id="tplSelect" title="已存档的标签模板"><option value="">— 新标签 / 选择存档 —</option></select>
+    <button class="ld-btn" id="btnLoad">载入</button>
+    <input id="tplName" placeholder="模板名称" style="width:150px">
+    <button class="ld-btn primary" id="btnSave">存档</button>
+    <button class="ld-btn danger" id="btnDelete">删除</button>
+    <span class="ld-spacer"></span>
+    <span class="ld-msg" id="msg">提示：右侧面板可调尺寸/文字/条码，保存后下次可载入继续编辑</span>
+  </div>
+  <div id="designer"></div>
+</div>
+
+<script src="core.bundle.js"></script>
+<script src="pdf.bundle.js"></script>
+<script src="ui.umd.js?v=205"></script>
+<script>
+(function () {
+  // 父类是同一来源的 ERP，直接复用其 token（iframe 与父页同源，localStorage 共享）
+  var API_BASE = '/api/label-templates';
+  var token = localStorage.getItem('erp_token') || '';
+  var sharecode = localStorage.getItem('erp_sharecode') || '';
+
+  function headers() {
+    var h = { 'Content-Type': 'application/json' };
+    if (token) { h['Authorization'] = 'Bearer ' + token; h['X-ERP-Token'] = token; }
+    return h;
+  }
+  function url(u) {
+    if (!sharecode) return API_BASE + u;
+    return API_BASE + u + (u.indexOf('?') >= 0 ? '&' : '?') + 'sharecode=' + encodeURIComponent(sharecode);
+  }
+  async function req(u, opt) {
+    opt = opt || {};
+    var res = await fetch(url(u), { method: opt.method || 'GET', headers: headers(), body: opt.body });
+    var j = await res.json().catch(function(){ return {}; });
+    if (!res.ok || j.error) throw new Error(j.error || ('请求失败 ' + res.status));
+    return j;
+  }
+  var msgEl = document.getElementById('msg');
+  function msg(t, err) { msgEl.textContent = t; msgEl.className = 'ld-msg' + (err ? ' err' : ''); }
+
+  var designer = null;
+  var currentId = null;
+
+  function mount(initialLayout) {
+    if (designer) { designer.destroy(); designer = null; }
+    designer = new window.QRLayoutUI.QRLayoutDesigner({
+      element: document.getElementById('designer'),
+      entitySchemas: {
+        product: {
+          label: '商品/货物',
+          fields: [
+            { name: 'name', label: '品名' },
+            { name: 'sku', label: 'SKU/编码' },
+            { name: 'barcode', label: '条码值' },
+            { name: 'price', label: '价格' },
+            { name: 'date', label: '日期' }
+          ],
+          sampleData: { name: '示例商品', sku: 'SKU-001', barcode: '6901234567892', price: '¥9.90', date: '2026-11-26' }
+        }
+      },
+      initialLayout: initialLayout || undefined,
+      onSave: function (layout) {
+        if (currentId) {
+          var name = document.getElementById('tplName').value.trim() || '未命名标签';
+          req('/' + currentId, { method: 'PUT', body: JSON.stringify({ name: name, layout: layout }) })
+            .then(function(){ msg('已更新存档：' + name); refreshList(); })
+            .catch(function(e){ msg('保存失败：' + e.message, true); });
+        } else {
+          var name = document.getElementById('tplName').value.trim() || '未命名标签';
+          req('', { method: 'POST', body: JSON.stringify({ name: name, layout: layout }) })
+            .then(function(j){ currentId = j.id; document.getElementById('tplSelect').value = j.id; msg('已存档：' + name); refreshList(); })
+            .catch(function(e){ msg('保存失败：' + e.message, true); });
+        }
+      }
+    });
+  }
+
+  async function refreshList() {
+    try {
+      var j = await req('');
+      var sel = document.getElementById('tplSelect');
+      var cur = sel.value;
+      sel.innerHTML = '<option value="">— 新标签 / 选择存档 —</option>' +
+        (j.list || []).map(function(t){
+          return '<option value="' + escapeHtml(t.id) + '">' + escapeHtml(t.name) + '（' + t.updated_at + '）</option>';
+        }).join('');
+      sel.value = cur;
+    } catch (e) { msg('模板列表加载失败：' + e.message, true); }
+  }
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, function(c){ return { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]; });
+  }
+
+  document.getElementById('btnLoad').onclick = async function () {
+    var id = document.getElementById('tplSelect').value;
+    if (!id) { msg('请先选择一个存档模板', true); return; }
+    try {
+      var j = await req('/' + id);
+      currentId = id;
+      document.getElementById('tplName').value = j.template.name;
+      mount(j.template.layout_json ? JSON.parse(j.template.layout_json) : j.template.layout);
+      msg('已载入：' + j.template.name);
+    } catch (e) { msg('载入失败：' + e.message, true); }
+  };
+  document.getElementById('btnDelete').onclick = async function () {
+    if (!currentId) { msg('当前没有已存档的模板', true); return; }
+    if (!confirm('确定删除当前存档模板？此操作不可恢复。')) return;
+    try {
+      await req('/' + currentId, { method: 'DELETE' });
+      currentId = null;
+      document.getElementById('tplSelect').value = '';
+      document.getElementById('tplName').value = '';
+      mount(null); refreshList();
+      msg('已删除');
+    } catch (e) { msg('删除失败：' + e.message, true); }
+  };
+  document.getElementById('btnSave').onclick = function () {
+    // 触发设计器内部“Save Layout”按钮，走 onSave 回调写入后端
+    var btn = document.querySelector('#designer button[data-action="save"]');
+    if (btn) { btn.click(); return; }
+    msg('设计器未就绪，请稍后重试', true);
+  };
+  document.getElementById('tplSelect').onchange = async function () {
+    var id = this.value;
+    if (!id) { currentId = null; mount(null); return; }
+    try {
+      var j = await req('/' + id);
+      currentId = id;
+      document.getElementById('tplName').value = j.template.name;
+      mount(j.template.layout_json ? JSON.parse(j.template.layout_json) : j.template.layout);
+      msg('已载入：' + j.template.name);
+    } catch (e) { msg('载入失败：' + e.message, true); }
+  };
+
+  mount(null);
+  refreshList();
+})();
+</script>
+</body>
+</html>

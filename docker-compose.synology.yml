@@ -1,0 +1,39 @@
+# ============================================================================
+#  群晖 NAS 专用 Docker Compose 配置
+# ----------------------------------------------------------------------------
+#  用法：
+#    1. 生成 JWT 密钥：SSH 到 NAS 执行 openssl rand -hex 48，把结果填到下方 ERP_JWT_SECRET
+#    2. 确认路径：下面 volumes 里的 /volume1/... 按你 NAS 实际卷号改（有的机器是 /volume2）
+#    3. 启动：cd 到本项目目录 → sudo docker compose -f docker-compose.synology.yml up -d --build
+#
+#  数据持久化说明：
+#    /volume1/docker/light-erp-data 映射到容器 /data，数据库 erp.db 固定存在 NAS 硬盘。
+#    以后升级只重建容器，数据卷不动 —— 发布再也不用导出/恢复数据库。
+# ============================================================================
+services:
+  erp:
+    build: .
+    container_name: zyyc-erp
+    # 端口映射：左边 = NAS 端口，右边 = 容器端口
+    # NAS 3000 被占用就改左边，如 "8080:3000"
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      NODE_ENV: "production"
+      ERP_DB_PATH: /data/erp.db
+      TZ: Asia/Shanghai
+      # ★ 必须替换为固定随机长串（openssl rand -hex 48 生成）
+      #   固定不变 → 重建容器后登录态不失效
+      # ★ 修复 S-H1：禁止公开默认密钥——必须外部注入强随机值（openssl rand -hex 48）
+  ERP_JWT_SECRET: "${ERP_JWT_SECRET:?必须设置 ERP_JWT_SECRET 强随机密钥（openssl rand -hex 48）}"
+    # ★ 核心：把 NAS 真实文件夹映射到容器 /data，数据永久保留在 NAS
+    volumes:
+      - /volume1/docker/light-erp-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 25s
+      retries: 3

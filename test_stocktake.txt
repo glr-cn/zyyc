@@ -1,0 +1,144 @@
+﻿✔ locateColumns 精确 + 包含匹配（含货物条码 / 可用包装数量） (1.7952ms)
+✔ locateColumns 常见别名（可用库存 / 商品编码 / 仓位） (0.1687ms)
+✔ cleanRows 从第N行找表头，清洗列，丢弃汇总行 (1.3015ms)
+✔ cleanRows 未识别表头时返回警告 (0.2296ms)
+✔ classifyType 三类关键字 (0.1754ms)
+✔ filterAndSort 多选合并 + 库位升序（数字自然序） (6.7392ms)
+✔ 已取消「每页行数」设置，固定 50 行/页 (0.7347ms)
+✔ paginate 固定 50 行/页（每张 A4=50 行，忽略传入行数） (0.2698ms)
+✔ buildPrintHtml 每页重复页眉页脚 + 序号 + 边框 + 实盘数/差异留空 (0.686ms)
+✔ buildPrintHtml 可选日期列整列为空时不打印 (0.2926ms)
+✔ 需求1：货物名称左对齐（!important 防覆盖） (0.2246ms)
+✔ 需求2：页眉库位用途=本次打印涉及的类型，其余归为「其他库位」 (0.1547ms)
+✔ 需求3：库存≠可用时可用单元格红底白字 (0.1267ms)
+✔ 斑马线样式（白/中度灰）+ 打印强制输出背景色 (0.058ms)
+✔ 打印：禁止换行 + 货物代码/条码/名称缩小字号填充单元格 + 行高压到18px (0.0816ms)
+✔ 打印页脚：页码下盘点人 / 打印方式下盘点时间 / 批次下复核人 (0.0956ms)
+✔ A4 最小页边距 + 货物代码/名称缩小字体 (0.1835ms)
+✔ v122 新表头序：序号/条码/名称/代码/库位/可用数量/实盘数量/差异 + 可选日期列；取消库存数量 (0.2138ms)
+✔ dateOnly 严格 YYYY-MM-DD（去时分秒，兼容中文日期/Date 对象） (1.9461ms)
+✔ 打印输出日期严格 YYYY-MM-DD（非标准输入被规范化） (0.1432ms)
+✔ cleanRows 日期字段归一化 + presentOptional 整列判定 (0.357ms)
+✔ cleanRows 超字段导入（多余列自适应忽略） (0.2189ms)
+✔ formatDateTime 本地时间格式 (0.0669ms)
+✔ 后端迁移+路由+server 挂载 (0.7194ms)
+✔ 前端版本 + MAP + CSS (1.0961ms)
+✔ ★ 页面注册是「函数」（tabs._view 直接 fn(el)，对象会导致空白页） (1.4887ms)
+✔ 备份清单同步 stocktake_archives (0.6335ms)
+✖ 归档=全部库位类型（不看当前筛选）+ 归档确认提示 (0.6478ms)
+✖ 归档列表新列：时间(YYYY-MM-DD HH:MM:SS)/货主/库存数量/可用库存数量 + 四操作 (0.6317ms)
+✔ 归档详情跳转独立标签页（stocktake_detail）+ 返回按钮 (0.6778ms)
+✔ 删除归档随机4位数字验证（前端防误触 + 后端级联删报告） (0.4433ms)
+✔ loadArchives 重建 DOM 后重绑归档行按钮（点查看能跳转） (0.3889ms)
+✔ 列表查询 SELECT 含 rows_json（否则库存/可用合计恒为 0） (0.2535ms)
+✔ contentHash 同一货主+同一数据稳定，内容不同则不同 (0.1678ms)
+✔ 打印 HTML 页脚右侧显示批次号（打印批次） (0.0673ms)
+✔ 打印批次 API + 迁移 + 批次表加入备份清单 (0.4343ms)
+✔ 前端：点击打印生成批次 + 归档携带批次 + 归档独立清空展示（归档详情无打印按钮） (0.5751ms)
+✖ 重复打印弹窗按「当前筛选数据指纹」判定（切类型不误报） (0.366ms)
+✔ 未打印却归档 → 归档时生成排序批次；打印过的沿用原批次不重生成 (0.3867ms)
+✔ 后端：录入状态/未打印数据端点 + 累积报告 + 导出未录入显示未录入 (0.2672ms)
+✔ 前端：录入批次下拉 + 未提交提醒弹窗 + 导出提醒 (0.5856ms)
+✔ 提交过某批次后「全部」不再作为候选项（避免覆盖已录入批次） (0.7737ms)
+✔ parseLocation：9位库位 G01-08-42 = G区/01通道/08组/4层/2位 (0.2467ms)
+✔ parseLocation：非9位库位一律按1层，宽松提取通道 (0.2881ms)
+✔ filterAndSort：通道打印（多选）+ 层高打印（多选）+ 单双分打（单数在前） (0.2241ms)
+✔ 层高归并：6/7/8 层统一归入「6层及以上」档 (0.1634ms)
+✔ availableAisles：去重列出区+通道（含分析不出前缀的「未知」） (0.1934ms)
+✔ 打印方式文本 printModeText：通道/先单后双/层高组合，默认全部 (0.1107ms)
+✔ 打印页脚左下角显示当前打印方式 (0.0756ms)
+✔ 清洗按「库位+代码+条码+名称+生产日期+失效日期」透视合并，数量求和 (0.7142ms)
+✔ 导入进度 + 打印前置校验 + 通道反选 + 刷新保留草稿 + 清空按钮 (0.9904ms)
+✔ 汇总行显示可用数量合计（按当前展示数据） (0.4685ms)
+✖ 库位类型切换后：不属于该类型的通道/层高置灰不可选 (0.7483ms)
+✔ 归档详情：查看模式取消打印按钮，仅保留导出；导出 Excel（货品汇总+盘点明细） (0.6648ms)
+✔ 货品汇总 buildGoodsSummary：按代码+条码+名称合并（无日期），统计可用/实盘/差异 (0.1547ms)
+✔ 导出命名 detailExportName：盘点报告+日期+货主+备注 (0.0938ms)
+✔ 打印次数提醒：printCountClass 1绿/2深绿/>=3红 + rowIdentity 稳定 (0.0977ms)
+✔ 保质期清洗：shelf_life+shelf_unit 合并单元格 + 可选列无数据不打印 (0.2816ms)
+✔ 前端静态：打印方式条件栏 + 打印次数标色接入 (0.8415ms)
+✔ 迁移：报告表补 submitted_batches 列 (0.2239ms)
+✔ 录入盘点结果：oninput 差异写入索引7（差异列）而非 tds[9]（失效日期） (0.3192ms)
+✔ 录入盘点结果：聚焦输入单元格整行淡绿高亮 (6.2805ms)
+ℹ tests 62
+ℹ suites 0
+ℹ pass 58
+ℹ fail 4
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 132.9815
+
+✖ failing tests:
+
+test at tests\stocktake.test.js:314:1
+✖ 归档=全部库位类型（不看当前筛选）+ 归档确认提示 (0.6478ms)
+  AssertionError [ERR_ASSERTION]: 归档用全部 TYPES 过滤（不看 selected）
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\stocktake.test.js:316:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\stocktake.test.js:321:1
+✖ 归档列表新列：时间(YYYY-MM-DD HH:MM:SS)/货主/库存数量/可用库存数量 + 四操作 (0.6317ms)
+  AssertionError [ERR_ASSERTION]: DTO 带库存/可用合计
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\stocktake.test.js:332:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\stocktake.test.js:422:1
+✖ 重复打印弹窗按「当前筛选数据指纹」判定（切类型不误报） (0.366ms)
+  AssertionError [ERR_ASSERTION]: 哈希基于当前筛选的 previewRows
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\stocktake.test.js:428:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\stocktake.test.js:640:1
+✖ 库位类型切换后：不属于该类型的通道/层高置灰不可选 (0.7483ms)
+  AssertionError [ERR_ASSERTION]: scopeOfTypes 实现
+      at TestContext.<anonymous> (D:\数据中心网站\light-erp\tests\stocktake.test.js:670:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }

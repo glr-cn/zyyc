@@ -1,0 +1,97 @@
+// 临时 E2E 验证脚本（内存库 + supertest 风格 fetch）
+// 运行：node light-erp/scripts/e2e_recharge.js
+'use strict';
+process.env.ERP_DB_PATH = ':memory:';
+process.env.NODE_ENV = 'development';
+process.env.PORT = '38118';
+process.env.ERP_JWT_SECRET = 'e2e-recharge-secret-0123456789abcdef0123456789abcdef';
+
+const path = require('path');
+const ROOT = path.resolve(__dirname, '..');
+// 注入内存库到 src/db（driver.openDatabase(':memory:')）
+const driver = require(path.join(ROOT, 'src/db/driver'));
+const testDb = driver.openDatabase(':memory:');
+const dbPath = path.join(ROOT, 'src/db');
+require.cache[require.resolve(path.join(dbPath, 'index'))] = {
+  id: require.resolve(path.join(dbPath, 'index')),
+  filename: path.join(dbPath, 'index'),
+  loaded: true,
+  exports: Object.assign(testDb, { DB_PATH: ':memory:', runMigrations: () => {} }),
+};
+
+const { openDatabase } = driver;
+const assert = require('assert');
+
+async function main() {
+  // 手动建必要表：schema.sql + 迁移
+  const schema = require('fs').readFileSync(path.join(dbPath, 'schema.sql'), 'utf8');
+  testDb.exec(schema);
+  require(path.join(dbPath, 'migrateRecharge')).run(testDb);
+
+  const app = require(path.join(ROOT, 'src/server'));
+  const server = app.listen(0);
+  const port = server.address().port;
+  const base = 'http://127.0.0.1:' + port;
+
+  // 用 JWT 签名造一个 super_admin token
+  const jwt = require(path.join(ROOT, 'node_modules/jsonwebtoken'));
+  const token = jwt.sign({ user_id: 1, username: 'admin', display_name: '管理员', role: '超级管理员', role_id: 1 }, process.env.ERP_JWT_SECRET, { expiresIn: '1h' });
+  const H = { 'Content-Type': 'application/json', 'X-ERP-Token': token };
+
+  const get = async (url) => { const r = await fetch(base + url, { headers: H }); const j = await r.json(); if (!r.ok) throw new Error(JSON.stringify(j)); return j; };
+  const post = async (url, body) => { const r = await fetch(base + url, { method: 'POST', headers: H, body: JSON.stringify(body) }); const j = await r.json(); if (!r.ok) throw new Error(JSON.stringify(j)); return j; };
+  const put = async (url, body) => { const r = await fetch(base + url, { method: 'PUT', headers: H, body: JSON.stringify(body) }); const j = await r.json(); if (!r.ok) throw new Error(JSON.stringify(j)); return j; };
+
+  // 建档客户 + 角色（auth 中间件实时查角色，需 super_admin 行）
+  testDb.prepare(`INSERT INTO customers (customer_id,company_name,customer_type) VALUES (1,'E2E客户','快运物流')`).run();
+  testDb.prepare(`INSERT INTO roles (role_id,role_code,role_name,data_scope,is_readonly,is_system,sort)
+    VALUES (1,'super_admin','超级管理员','all',0,1,0)`).run();
+
+  // 1. 创建快递公司
+  const c1 = await post('/api/recharge/companies', { company_name: 'E2E快递', current_price: 1 });
+  assert.ok(c1.company_id);
+  // 2. 创建充值记录（金额 5.9，单价 1 → 5 个）
+  const r1 = await post('/api/recharge/records', { scope: 'express', company_id: c1.company_id, amount: 5.9, unit_price: '', recharge_time: '2026-11-28 09:00', remark: 'e2e' });
+  assert.equal(r1.waybill_count, 5);
+  // 3. 改单价（编辑公司）→ 历史不变
+  await put('/api/recharge/companies/' + c1.company_id, { company_name: 'E2E快递', current_price: 2 });
+  const recs = await get('/api/recharge/records?scope=express&page=1&pageSize=20');
+  assert.equal(recs.data[0].unit_price, 1);
+  assert.equal(recs.data[0].waybill_count, 5);
+  const hist = await get('/api/recharge/companies/' + c1.company_id + '/history');
+  assert.equal(hist.data.length, 2); // 建档 + 变更
+  // 4. 新记录按新单价
+  const r2 = await post('/api/recharge/records', { scope: 'express', company_id: c1.company_id, amount: 5.9, unit_price: '', recharge_time: '2026-11-28 10:00' });
+  assert.equal(r2.waybill_count, 2);
+  // 5. 客户+快递配置
+  const l1 = await post('/api/recharge/links', { customer_id: 1, carrier: 'E2E申通', current_price: 1 });
+  // 6. 客户充值 + 领用
+  await post('/api/recharge/records', { scope: 'customer', link_id: l1.link_id, amount: 100, unit_price: '', recharge_time: '2026-11-28 09:00' });
+  await post('/api/recharge/issues', { link_id: l1.link_id, quantity: 30, issue_time: '2026-11-28 10:00' });
+  const stock = await get('/api/recharge/stock');
+  const s = stock.data.find((x) => x.link_id === l1.link_id);
+  assert.equal(s.total_recharge, 100);
+  assert.equal(s.total_issued, 30);
+  assert.equal(s.remaining, 70);
+  // 7. 导出 Excel
+  const er = await fetch(base + '/api/recharge/records/export?scope=express', { headers: H });
+  assert.equal(er.status, 200);
+  assert.ok(er.headers.get('content-type').includes('spreadsheetml'));
+  // 8. 图片上传（BLOB）
+  const fd = new FormData();
+  fd.append('scope', 'express'); fd.append('company_id', String(c1.company_id));
+  fd.append('amount', '10'); fd.append('recharge_time', '2026-11-28 11:00');
+  // 1x1 PNG
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c636000020000050001a5f64540000000049454e44ae426082', 'hex');
+  fd.append('image', new Blob([png], { type: 'image/png' }), 'test.png');
+  const ir = await fetch(base + '/api/recharge/records', { method: 'POST', headers: { 'X-ERP-Token': token }, body: fd });
+  const ij = await ir.json();
+  assert.ok(ir.ok, JSON.stringify(ij));
+  const imgRes = await fetch(base + '/api/recharge/image/' + ij.record_id, { headers: H });
+  assert.equal(imgRes.status, 200);
+  assert.ok(imgRes.headers.get('content-type').startsWith('image/png'));
+
+  console.log('✅ E2E 全部通过：建档/录入/单价变更快照/新单价折算/客户充值/领用/库存/导出/图片BLOB');
+  server.close();
+}
+main().catch((e) => { console.error(e); process.exit(1); });
