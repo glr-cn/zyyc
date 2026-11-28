@@ -336,14 +336,18 @@ router.delete('/backups', (req, res) => {
     return res.json({ ok: true, cleared: 0, dir: bakDir, note: '目录不存在' });
   }
   // ★ 修复 F15：快照是空库自愈的唯一来源，绝不删光——按 mtime 保留最新 1 份有效快照。
-  const files = fs.readdirSync(bakDir)
-    .filter((f) => f.endsWith('.db'))
-    .map((f) => ({ f, mtime: fs.statSync(path.join(bakDir, f)).mtimeMs }))
-    .sort((a, b) => b.mtime - a.mtime);
-  const kept = files.length ? files[0].f : null;
+  // ★ 2026-11-28：改为用 dbBackup 的统一命名识别（原 endsWith('.db') 漏掉 .db.gz，
+  //   且会把 erp-vacuum-* 之类异形快照当作可删对象）。保留规则：最新 1 份「未压缩」.db
+  //   —— 空库自愈（dbPath.listRestoreCandidates）只认 .db，压缩件不能作为恢复源。
+  const { listSnapshots } = require('../services/dbBackup');
+  const all = listSnapshots(bakDir);
+  const anchor = all.find((s) => !s.gz) || null;
+  const kept = anchor ? anchor.name : null;
   let cleared = 0;
-  for (const { f } of files.slice(1)) {
-    try { fs.unlinkSync(path.join(bakDir, f)); cleared++; } catch (e) {}
+  const keptSet = new Set(kept ? [kept] : []);
+  for (const s of all) {
+    if (keptSet.has(s.name)) continue;
+    try { fs.unlinkSync(path.join(bakDir, s.name)); cleared++; } catch (e) { /* ignore */ }
   }
   // ★ 修复 M18：改 action/content（原 operation/details 被忽略，日志失真）。
   audit.writeLog(req, { table: 'backups', module: '系统/数据清理', action: 'delete', content: { cleared, dir: bakDir, kept } });

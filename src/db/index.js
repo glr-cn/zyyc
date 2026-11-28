@@ -37,17 +37,20 @@ function snapshotDb(reason, opts = {}) {
     const bak = path.join(bakDir, `${base}-${ts}-${reason}.db`);
     fs.copyFileSync(DB_PATH, bak);
 
-    // ★ 修复 M8-backend：快照清理按「类型」分别保留，不再一刀切。
-    //   定时备份命名 erp-YYYYMMDD-HHMMSS.db；pre-migrate 命名 erp-<ts>-pre-migrate.db。
-    //   原逻辑按前缀一刀切，一次 pre-migrate 会把 keep=30 的定时备份裁到 3 份。
+    // ★ 2026-11-28 修复：原清理逻辑按前缀一刀切 + 保留数硬编码（pre 3 份 / scheduled 20 份），
+    //   导致 ERP_BACKUP_KEEP 完全无效，且除 pre-migrate 外的 reason 定制快照
+    //   （如 -pre-batch2）两个过滤器都不匹配 → 永久残留。
+    //   现统一委托 dbBackup.pruneBackups()，按 ERP_BACKUP_KEEP 计数，
+    //   并保护最新的 ERP_BACKUP_UNCOMPRESSED_KEEP 份未压缩快照（空库自愈只认 .db）。
     try {
-      const all = fs.readdirSync(bakDir).filter((f) => f.startsWith(base + '-') && f.endsWith('.db'));
-      const pre = all.filter((f) => /-pre-migrate\.db$/.test(f)).sort();
-      const scheduled = all.filter((f) => !/-pre-migrate\.db$/.test(f) && /-\d{14}\.db$/.test(f)).sort();
-      const trim = (list, keep) => { while (list.length > keep) { try { fs.unlinkSync(path.join(bakDir, list.shift())); } catch (e) { /* ignore */ } } };
-      trim(pre, 3);
-      trim(scheduled, 20);
-    } catch (e) { /* ignore */ }
+      const { pruneBackups } = require('../services/dbBackup');
+      const r = pruneBackups(bakDir);
+      if (r.removed.length) {
+        console.log(`[db-snapshot] 轮转清理 ${r.removed.length} 份：${r.removed.join(', ')}`);
+      }
+    } catch (e) {
+      console.warn('[db-snapshot] 轮转清理失败（不阻断启动）：', e.message);
+    }
 
     console.log(`[db-snapshot] 已保存快照（${reason}）：${bak}`);
     return bak;

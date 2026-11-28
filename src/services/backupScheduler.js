@@ -13,7 +13,7 @@
 //    ERP_BACKUP_EVERY_HOURS      检查间隔（默认 6）
 // ============================================================================
 const path = require('path');
-const { runBackup, listSnapshots } = require('./dbBackup');
+const { runBackupAsync, listScheduledSnapshots } = require('./dbBackup');
 
 let started = false;
 let running = false;
@@ -31,20 +31,31 @@ function startBackupScheduler(dbFile) {
   started = true;
 
   const dir = process.env.ERP_BACKUP_DIR || path.join(path.dirname(dbFile), 'backups');
-  const keep = Number(process.env.ERP_BACKUP_KEEP) || 30;
+  // ★ 2026-11-28：不再自设 30 的默认值，统一由 dbBackup.backupConfig() 决定
+  //   （ERP_BACKUP_KEEP 默认 5）。仅当环境变量显式给出时才覆盖。
+  const keepEnv = Number(process.env.ERP_BACKUP_KEEP);
+  const keep = Number.isFinite(keepEnv) && keepEnv > 0 ? Math.floor(keepEnv) : undefined;
   const maxAgeH = Number(process.env.ERP_BACKUP_MAX_AGE_HOURS) || 23;
   const everyH = Number(process.env.ERP_BACKUP_EVERY_HOURS) || 6;
   const initialDelay = Number(process.env.ERP_BACKUP_INITIAL_DELAY_MS) || 60000;
 
-  const check = () => {
+  const check = async () => {
     if (running) return;
     try {
-      const newest = listSnapshots(dir)[0];
+      // ★ 2026-11-28：只按「定时备份」判龄。原用 listSnapshots(dir)[0] 会把手写的
+      //   vacuum / pre-migrate 快照当成最新，从而误判「刚备份过」而长期不再备份；
+      //   反过来也可能因异形快照被忽略而重复备份。
+      const newest = listScheduledSnapshots(dir)[0];
       const ageH = newest ? (Date.now() - newest.mtimeMs) / 3600000 : Infinity;
       if (ageH < maxAgeH) return;
       running = true;
-      const r = runBackup({ dbFile, dir, keep });
-      console.log('[backup] 快照完成 ' + r.file + ' (' + r.sizeMB + 'MB, 保留 ' + r.kept + ' 份)');
+      const r = await runBackupAsync({ dbFile, dir, keep });
+      const c = r.compression || {};
+      const extra = (c.compressed && c.compressed.length) ? '，已压缩 ' + c.compressed.length + ' 份' : '';
+      console.log('[backup] 快照完成 ' + r.file + ' (' + r.sizeMB + 'MB, 保留 ' + r.kept + ' 份' + extra + ')');
+      if (c.failed && c.failed.length) {
+        console.warn('[backup] 压缩失败 ' + c.failed.length + ' 份：' + c.failed.map((f) => f.name + '(' + f.error + ')').join(', '));
+      }
     } catch (e) {
       console.error('[backup] 快照失败：' + e.message);
     } finally {

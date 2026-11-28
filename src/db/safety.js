@@ -23,10 +23,28 @@ function ts() {
 }
 
 // 对整个库文件做时间点备份（最稳妥的回滚手段）
+// ★ 2026-11-28 修复 D：原实现写 `${dbPath}.pre-drop-<ts>.db`（落在库同级目录），
+//   既不进入 backups/ 的轮转范围，也不会被任何清理逻辑看到 → 每次「清空业务数据 /
+//   清空导入订单」都留下一个 2GB 孤儿文件，永久堆积。
+//   现改为写入 backups/ 目录并用标准命名 erp-<ts>-pre-drop.db，纳入统一轮转
+//   （命名需匹配 src/services/dbBackup.js 的 SNAPSHOT_RE）。
+//   注意：本函数是「破坏性操作前的最后一道保险」，因此轮转时它作为最新的未压缩
+//   快照会被锚点保护（ERP_BACKUP_UNCOMPRESSED_KEEP 默认 1），绝不会刚写完就被删。
 function backupWholeDb(dbPath) {
   if (!fs.existsSync(dbPath)) return null;
-  const bak = `${dbPath}.pre-drop-${ts()}.db`;
+  const bakDir = path.join(path.dirname(dbPath), 'backups');
+  try { fs.mkdirSync(bakDir, { recursive: true }); } catch (e) { /* ignore */ }
+  const base = path.basename(dbPath).replace(/\.(db|sqlite3?)$/i, '') || 'erp';
+  const bak = path.join(bakDir, `${base}-${ts().replace('-', '')}-pre-drop.db`);
   fs.copyFileSync(dbPath, bak);
+
+  // 纳入统一轮转（按 ERP_BACKUP_KEEP；失败不阻断，破坏性操作本身更重要）
+  try {
+    const { pruneBackups } = require('../services/dbBackup');
+    pruneBackups(bakDir);
+  } catch (e) {
+    console.warn('[数据安全护栏] pre-drop 快照轮转失败（不影响本次操作）：', e.message);
+  }
   return bak;
 }
 
