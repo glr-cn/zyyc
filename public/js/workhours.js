@@ -1698,6 +1698,15 @@ function createWorkhoursPage(warehouse, opts) {
       };
       function payloadOf() { return inlinePayloadOf(tr); }
       async function persist(archive, explicit) {
+        // ★ 第四批漏网修复：input[type=date] 手动键入非法日期（如 2026-02-30）时，
+        //   浏览器会把 .value 置空但设置 validity.badInput=true。必须同时检测 badInput，
+        //   否则空值会被 dataset.rowDate 兜底成旧日期"悄悄沿用"，看起来像保存成功。
+        const dateEl0 = tr.querySelector('[data-if="date"]');
+        if (dateEl0 && dateEl0.validity && dateEl0.validity.badInput) {
+          if (dateEl0) dateEl0.classList.add('st-qty-invalid');
+          if (explicit) errAlert('校验未通过', '日期格式不合法，应为 YYYY-MM-DD（如 2026-02-28）');
+          return false;
+        }
         // ★ 第四批：提交前统一日历拦截（前端即时反馈，不等后端报错）
         const dateStr = String(val('date') || tr.dataset.rowDate || '').trim();
         if (dateStr) {
@@ -1862,6 +1871,20 @@ function createWorkhoursPage(warehouse, opts) {
         // 确保任何重渲染都不会丢失用户已填数据
         e.addEventListener('input', () => { syncBack(); recalc(); });
         e.addEventListener('change', () => { syncBack(); recalc(); });
+        // ★ 第四批漏网修复：input[type=date] 键入非法年月日 → 浏览器置空 value + badInput=true，
+        //   失焦立即标红提示，不等保存/提交才报错。
+        if (e.dataset && e.dataset.if === 'date') {
+          const checkDateInput = () => {
+            const bad = !!(e.validity && e.validity.badInput);
+            e.classList.toggle('st-qty-invalid', bad);
+            if (bad) { e.title = '日期不合法（如 2026-02-30）'; tr.dataset.skipBlurSave = '1'; }
+            else if (tr.dataset.skipBlurSave === '1') delete tr.dataset.skipBlurSave;
+            return !bad;
+          };
+          e.addEventListener('input', checkDateInput);
+          e.addEventListener('change', checkDateInput);
+          e.addEventListener('blur', checkDateInput);
+        }
         // ★ 发货单量：实时整数校验（输入/失焦即时标红 + 明确提示；非法值阻止失焦自动保存）
         if (type === '发货' && e.dataset && e.dataset.if === 'ship_orders') {
           let lastWarned = '';
@@ -2091,8 +2114,16 @@ function createWorkhoursPage(warehouse, opts) {
       // ★ 修复：readonly「查看」模式下 saveBtn 已被移除，必须判空再绑定（否则点击查看即抛 TypeError）
       const saveBtn = modal.querySelector('#saveBtn');
       if (saveBtn) saveBtn.onclick = async () => {
-        // ★ 第四批：弹窗保存前统一日历拦截
-        const dateVal = modal.querySelector('#f_date').value;
+        // ★ 第四批：弹窗保存前统一日历拦截（含 badInput 兜底）
+        const fDateEl = modal.querySelector('#f_date');
+        if (fDateEl && fDateEl.validity && fDateEl.validity.badInput) {
+          const fErr = modal.querySelector('#f_err');
+          if (fErr) fErr.textContent = '日期格式不合法，应为 YYYY-MM-DD（如 2026-02-28）';
+          fDateEl.classList.add('st-qty-invalid');
+          errAlert('校验未通过', '日期格式不合法，应为 YYYY-MM-DD（如 2026-02-28）');
+          return;
+        }
+        const dateVal = fDateEl.value;
         const derr = (typeof window !== 'undefined' && window.ERP && window.ERP.validateYMD)
           ? window.ERP.validateYMD(dateVal, '日期')
           : (/^\d{4}-\d{2}-\d{2}$/.test(dateVal) && new Date(dateVal + 'T00:00:00Z').toISOString().slice(0, 10) === dateVal

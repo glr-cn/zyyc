@@ -76,7 +76,7 @@ test('菜单与版本：507/wh_return_wh、v16、BUILD >= v171', () => {
   assert.ok(/wh_return_wh:\s+'js\/workhours\.js'/.test(loader), 'loader 含退货仓映射');
   const bv = Number((loader.match(/BUILD_VERSION = 'v=(\d+)'/) || [])[1] || 0);
   assert.ok(bv >= 171, `BUILD >= v171（含盘点/西玛京东/蟹卡顶级→单据子菜单，当前 v${bv}）`);
-  assert.ok(loader.includes("'v=45'"), 'workhours.js 版本 v45');
+  assert.ok(loader.includes("'v=46'"), 'workhours.js 版本 v46');
 });
 
 test('看板后端：buildReturnList 按仓统计退货', () => {

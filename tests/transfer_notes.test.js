@@ -112,7 +112,7 @@ test('已删除货主不参与关联：customers/options 支持 excludeDeleted�
   assert.ok(whExcludes >= 2, '工时应至少两处（idle 下拉 + 弹窗）传 excludeDeleted=1，实际 ' + whExcludes);
   assert.ok(wh.includes("r.customer_status === '已删除'"), '历史已删除客户的归档行应保留展示（不算非法）');
   const loader = fs.readFileSync(path.join(ROOT, 'public/js/_page_loader.js'), 'utf8');
-  assert.ok(loader.includes("'v=45'"), 'workhours.js 版本应为 v=45（退货仓第5仓）');
+  assert.ok(loader.includes("'v=46'"), 'workhours.js 版本应为 v=46（日期 badInput 拦截）');
 });
 
 test('件数列 + 必填校验：pieces 在 FIELDS，五项必填，提交端点校验', () => {

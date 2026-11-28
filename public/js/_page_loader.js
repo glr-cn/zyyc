@@ -95,7 +95,7 @@
 
     _promises[src] = new Promise((resolve, reject) => {
       const el = document.createElement('script');
-      el.src = src + '?' + (src === 'js/workhours.js' ? 'v=45' : BUILD_VERSION);       // ★ 固定版本号 → 浏览器缓存 24h（v=45: 退货仓第5仓）
+      el.src = src + '?' + (src === 'js/workhours.js' ? 'v=46' : BUILD_VERSION);       // ★ 固定版本号 → 浏览器缓存 24h（v=46: 第四批漏网修复 input[type=date] badInput 拦截）
       el.dataset.pageSrc = src;
       el.async = true;  // 异步注入
       el.onload = () => { _loaded.add(src); resolve(); };
