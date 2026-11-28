@@ -263,6 +263,11 @@
     const body = document.createElement('div');
     body.style.cssText = 'padding:18px;';
     body.innerHTML = `
+      <div style="background:#fef0f0;border:2px solid #f56c6c;border-left:6px solid #f56c6c;
+                  padding:12px 14px;border-radius:6px;font-size:14px;font-weight:700;
+                  color:#c45656;line-height:1.7;margin-bottom:16px;">
+        ⚠️ 警告：清理后的明细数据将永久丢失，无法用于后续数据穿透分析！请仅在确认彻底废弃该批次时操作！
+      </div>
       <div style="background:#fdf6ec;border-left:4px solid #e6a23c;padding:10px 14px;border-radius:4px;
                   font-size:13px;color:#8a6d3b;line-height:1.7;margin-bottom:16px;">
         <b>只清理明细行，不删批次记录。</b><br>
@@ -362,6 +367,11 @@
     const body = document.createElement('div');
     body.style.cssText = 'padding:18px;';
     body.innerHTML = `
+      <div style="background:#fef0f0;border:2px solid #f56c6c;border-left:6px solid #f56c6c;
+                  padding:12px 14px;border-radius:6px;font-size:14px;font-weight:700;
+                  color:#c45656;line-height:1.7;margin-bottom:16px;">
+        ⚠️ 警告：清理后的明细数据将永久丢失，无法用于后续数据穿透分析！请仅在确认彻底废弃该批次时操作！
+      </div>
       <div style="background:#fef0f0;border-left:4px solid #f56c6c;padding:10px 14px;border-radius:4px;
                   font-size:13px;color:#c45656;line-height:1.7;margin-bottom:16px;">
         将删除 <b style="font-size:16px;">${fmtNum(p.willDeleteRows)}</b> 行明细数据（占 ${pct}%）。<br>
@@ -578,9 +588,14 @@
     const body = document.createElement('div');
     body.style.cssText = 'padding:18px;';
     body.innerHTML = `
+      <div style="background:#f0f9eb;border-left:4px solid #67c23c;padding:12px 14px;border-radius:4px;
+                  font-size:13px;color:#3f8e4f;line-height:1.8;margin-bottom:16px;">
+        <b>✅ VACUUM 只整理磁盘碎片，绝不会删除任何一行订单记录。</b><br>
+        它只是把数据库文件重新排列一遍，把已删除数据留下的空洞回收，现有数据的行数、内容、统计全部原样保留。
+      </div>
       <div style="background:#fdf6ec;border-left:4px solid #e6a23c;padding:12px 14px;border-radius:4px;
                   font-size:13px;color:#8a6d3b;line-height:1.8;margin-bottom:16px;">
-        <b>清理期间系统将会卡顿 1-2 秒，建议低峰期执行。</b><br>
+        <b>收缩期间系统将会卡顿 1-2 秒，建议低峰期执行。</b><br>
         VACUUM 会重建整个数据库文件以回收已删除数据的空间，期间数据库写入会短暂排队。
         数据量越大耗时越长（当前库越大越明显），但<b>不会丢失任何数据</b>。
       </div>
