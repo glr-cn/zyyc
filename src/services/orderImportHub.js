@@ -163,9 +163,24 @@ function rawByHeader(headers, arr, header) {
 }
 
 // 快递公司规范化：编码 STO→申通快递；名称含「申通」统一为申通快递
-function normalizeCarrier(raw) {
+// 2026-11-22 追加：店管家平台 + 77 开头单号 → 强制申通快递（用户确认）
+// 2026-11-24 追加：第 4 参数 mapResolve = 系统设置「物流映射」解析器（编码→名称）优先。
+function normalizeCarrier(raw, platform, waybillNo, mapResolve) {
+  // ★ 店管家 77 开头规则（用户 2026-11-22 确认）
+  if (platform === '店管家') {
+    const wb = String(waybillNo || '').trim();
+    if (/^77\d+$/.test(wb)) return '申通快递';
+  }
   const s = String(raw == null ? '' : raw).trim();
   if (!s) return '';
+  // ★ 快递公司为单字母 N → 空（会被导入流程过滤掉，不入库）
+  if (/^N$/i.test(s)) return '';
+  // ★ 2026-11-24：优先用系统设置的物流映射（表格编码→快递公司），命中即返回配置名；
+  //   未命中（返回原值）时继续走下方内置规则，保证未配置的编码/名称仍可识别。
+  if (mapResolve) {
+    const mapped = mapResolve(s);
+    if (mapped && mapped !== s) return mapped;
+  }
   if (/^STO$/i.test(s)) return '申通快递';
   if (/申通/.test(s)) return '申通快递';
   if (/中通/.test(s)) return '中通快递';
@@ -178,6 +193,18 @@ function normalizeCarrier(raw) {
 }
 
 function isShentong(carrier) { return carrier === '申通快递'; }
+
+// ★ 2026-11-24：快递单号占位/空值判定——这类值不是真实单号，导入时应跳过。
+//   覆盖：空串、NA / #N/A / #NA / N/A（Excel 错误值）、NULL / null、单个 - 或 #，
+//   以及旺店通导出的「合计:」汇总行（单号为 NA）。
+const PLACEHOLDER_WAYBILLS = new Set([
+  'na', '#n/a', '#na', 'n/a', '#value!', '#ref!', '#name?', 'null', 'none', '-', '#', '合计', '合计:',
+]);
+function isPlaceholderWaybill(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (!s) return true;
+  return PLACEHOLDER_WAYBILLS.has(s.toLowerCase());
+}
 
 // 表头 → 字段索引映射（列名规范化：去空格）
 function normHeader(h) {
@@ -356,7 +383,7 @@ function cellNumber(v) {
 
 module.exports = {
   PLATFORM_KEYS, PLATFORM_ALIASES, FIELD_ALIASES,
-  detectPlatform, buildColumnMap, getField, normalizeCarrier, isShentong,
+  detectPlatform, buildColumnMap, getField, normalizeCarrier, isShentong, isPlaceholderWaybill,
   resolveRegion, classify, readWorkbook, cellText, cellDate, cellNumber, normHeader,
   PLATFORM_FIELD_MAP, PLATFORM_RULES, rawByHeader, parseAddressRegion,
 };

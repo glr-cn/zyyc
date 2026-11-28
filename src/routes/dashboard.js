@@ -193,12 +193,21 @@ function aggregateByProject(rows, workType) {
 function buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEnd }) {
   // 1. 取客户主表（多仓 LIKE 匹配）；customers 表只有 short_name + company_name，
   //    展示名优先 short_name（简称），fallback company_name（公司全称）
+  //    ★ 2026-11-24 修复：共享单号/快运物流客户不维护仓库（customers.warehouse=''），
+  //    原 SQL 的 `c.warehouse = '' OR ...` 会让这些无仓客户漏进【每一个】仓库的看板
+  //    （佳新仓/速远仓/开元仓等全部出现）。看板客户主表必须真实归属于当前仓，
+  //    故去掉空仓放行分支，只保留逗号边界的精确仓库匹配。
+  //    ★ 2026-11-23 安全加固：客户主表此前未加行级隔离，data_scope='self' 业务员
+  //    可看到全仓客户名单（归档工时已隔离，但客户名单泄露）。补 ownerScope 保持一致。
+  const scope = ownerScope(req);
+  const scopeSql = scope.sql ? ` AND (${scope.sql.replace(/owner_user_id/g, 'c.owner_user_id')})` : '';
   const custRows = db.prepare(
     `SELECT customer_id, COALESCE(NULLIF(short_name,''), company_name) AS customer_name, sort_order
-     FROM customers WHERE is_deleted = 0
-       AND (warehouse = '' OR ',' || warehouse || ',' LIKE ? ESCAPE '\\')
+     FROM customers c WHERE is_deleted = 0
+       AND ',' || c.warehouse || ',' LIKE ? ESCAPE '\\'
+       ${scopeSql}
      ORDER BY sort_order ASC, COALESCE(NULLIF(short_name,''), company_name) ASC`
-  ).all(warehouseExactLikeValue(warehouse));
+  ).all(warehouseExactLikeValue(warehouse), ...scope.params);
 
   // 2. 本期、上期发货归档
   const curRows  = fetchArchivedRows({ req, warehouse, workType: '发货', startDate: curStart,  endDate: curEnd });
@@ -253,6 +262,7 @@ function buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEn
       // 上期
       prev_ship_qty: prevShip,
       prev_main_hours: prevMain,
+      prev_other_hours: round3(prev.other_hours),  // ★ 修复 F14：本期有 cur_other_hours，上期缺同字段导致前端上期「其他工时」列恒空
       prev_shared_hours: prevShared,
       prev_total_hours: prevTotal,
       prev_cost: prevCost,
@@ -456,6 +466,68 @@ function buildInternalList({ req, warehouse, curStart, curEnd, prevStart, prevEn
   return out;
 }
 
+// ========== 退货组（2026-11-25） ==========
+// 结构与库内一致（项目+数量+工时），但独立统计，不计入库内公摊。
+function buildReturnList({ req, warehouse, curStart, curEnd, prevStart, prevEnd }) {
+  const curRows  = fetchArchivedRows({ req, warehouse, workType: '退货', startDate: curStart,  endDate: curEnd });
+  const prevRows = fetchArchivedRows({ req, warehouse, workType: '退货', startDate: prevStart, endDate: prevEnd });
+  const curAgg  = aggregateInternalByProject(curRows);
+  const prevAgg = aggregateInternalByProject(prevRows);
+
+  const merged = new Map();
+  for (const o of curAgg)  merged.set(o.project,  { cur: o, prev: null });
+  for (const o of prevAgg) {
+    if (merged.has(o.project)) merged.get(o.project).prev = o;
+    else merged.set(o.project, { cur: null, prev: o });
+  }
+
+  const out = [];
+  for (const { cur, prev } of merged.values()) {
+    const curMain = cur ? round3(cur.main_hours) : 0;
+    const curQty  = cur ? round3(cur.qty) : 0;
+    const prevMain = prev ? round3(prev.main_hours) : 0;
+    const prevQty  = prev ? round3(prev.qty) : 0;
+    if (curQty === 0 && prevQty === 0 && curMain === 0 && prevMain === 0) continue;
+
+    const curOther  = cur  ? round3(cur.other_hours)  : 0;
+    const curShared = cur  ? round3(cur.shared_hours) : 0;
+    const curTotal  = round3(curMain + curOther + curShared);
+    const prevOther  = prev ? round3(prev.other_hours)  : 0;
+    const prevShared = prev ? round3(prev.shared_hours) : 0;
+    const prevTotal  = round3(prevMain + prevOther + prevShared);
+
+    const curEff  = curQty  > 0 && curMain  > 0 ? round3(curQty  / curMain)  : 0;
+    const prevEff = prevQty > 0 && prevMain > 0 ? round3(prevQty / prevMain) : 0;
+
+    const COST_RATE = RATE_NORMAL;
+    const curCost  = round3(curTotal  * COST_RATE);
+    const prevCost = round3(prevTotal * COST_RATE);
+    const curUnitCost  = curQty  > 0 ? round3(curCost  / curQty)  : 0;
+    const prevUnitCost = prevQty > 0 ? round3(prevCost / prevQty) : 0;
+
+    out.push({
+      project: cur ? cur.project : prev.project,
+      cur_qty: curQty,
+      cur_main_hours: curMain,
+      cur_other_hours: curOther,
+      cur_shared_hours: curShared,
+      cur_total_hours: curTotal,
+      cur_cost: curCost,
+      cur_efficiency: curEff,
+      cur_unit_cost: curUnitCost,
+      prev_qty: prevQty,
+      prev_main_hours: prevMain,
+      prev_efficiency: prevEff,
+      qty_wow:       wow(curQty, prevQty),
+      main_hours_wow: wow(curMain, prevMain),
+      efficiency_wow:  wow(curEff, prevEff),
+      unit_cost_wow:  wow(curUnitCost, prevUnitCost),
+    });
+  }
+  out.sort((a, b) => (a.project || '').localeCompare(b.project || ''));
+  return out;
+}
+
 // ========== 后勤组 ==========
 function buildLogisticsList({ req, warehouse, curStart, curEnd, prevStart, prevEnd }) {
   const curRows  = fetchArchivedRows({ req, warehouse, workType: '后勤', startDate: curStart,  endDate: curEnd });
@@ -496,6 +568,51 @@ function buildLogisticsList({ req, warehouse, curStart, curEnd, prevStart, prevE
   return out;
 }
 
+// ========== 看板日期选择器「数据完整度」标注 ==========
+// GET /api/dashboard/day-coverage?warehouse=xxx&startDate=...&endDate=...
+// 返回 { days: { 'yyyy-MM-dd': { types:[...], count:n, full:0|1 } } }
+// full=1 判定：发货/收货/库内/后勤 四类全部有归档记录；只有部分 → 前端淡绿，全齐 → 深绿。
+// 挂 dashboard 路由（只挂 auth）而非 workhours：后者有按仓菜单门禁，看板用户可能无某仓工时权限而误 403。
+const DAY_COV_RE = /^\d{4}-\d{2}-\d{2}$/;
+router.get('/day-coverage', (req, res) => {
+  const warehouse = (req.query.warehouse || '').trim();
+  const startDate = (req.query.startDate || '').trim();
+  const endDate = (req.query.endDate || '').trim();
+  if (!warehouse || !startDate || !endDate) {
+    return res.status(400).json({ error: 'warehouse / startDate / endDate 必填' });
+  }
+  if (!DAY_COV_RE.test(startDate) || !DAY_COV_RE.test(endDate) || startDate > endDate) {
+    return res.status(400).json({ error: '日期格式非法或起止倒置' });
+  }
+  // 跨度上限 180 天：防全表扫描；日期选择器一次最多显示两个月，正常用不到
+  const lim = new Date(startDate + 'T00:00:00');
+  lim.setDate(lim.getDate() + 180);
+  if (new Date(endDate + 'T00:00:00') > lim) {
+    return res.status(400).json({ error: '日期跨度不能超过180天' });
+  }
+  const scope = ownerScope(req);
+  const where = ['warehouse = ?', 'status = ?', 'date >= ?', 'date <= ?'];
+  const params = [warehouse, 'archived', startDate, endDate];
+  if (scope.sql) { where.push(scope.sql); params.push(...scope.params); }
+  const rows = db.prepare(
+    `SELECT date, work_type, COUNT(*) AS c
+       FROM work_hours
+      WHERE ${where.join(' AND ')}
+      GROUP BY date, work_type`
+  ).all(...params);
+  const ALL_TYPES = ['发货', '收货', '库内', '后勤'];
+  const days = {};
+  for (const r of rows) {
+    if (!days[r.date]) days[r.date] = { types: [], count: 0, full: 0 };
+    days[r.date].types.push(r.work_type);
+    days[r.date].count += r.c;
+  }
+  for (const d of Object.keys(days)) {
+    days[d].full = ALL_TYPES.every((t) => days[d].types.includes(t)) ? 1 : 0;
+  }
+  res.json({ warehouse, startDate, endDate, days });
+});
+
 // ========== 主接口 ==========
 router.get('/summary', (req, res) => {
   const warehouse  = (req.query.warehouse || '').trim();
@@ -523,6 +640,7 @@ router.get('/summary', (req, res) => {
   const shipping  = buildShippingList({ req, warehouse, curStart: cur.start,  curEnd: cur.end,  prevStart: prev.start, prevEnd: prev.end });
   const receiving = buildReceivingList({ req, warehouse, curStart: cur.start,  curEnd: cur.end,  prevStart: prev.start, prevEnd: prev.end });
   const internal  = buildInternalList({ req, warehouse, curStart: cur.start,  curEnd: cur.end,  prevStart: prev.start, prevEnd: prev.end });
+  const returns   = buildReturnList({ req, warehouse, curStart: cur.start,  curEnd: cur.end,  prevStart: prev.start, prevEnd: prev.end });
   const logistics = buildLogisticsList({ req, warehouse, curStart: cur.start,  curEnd: cur.end,  prevStart: prev.start, prevEnd: prev.end });
 
   res.json({
@@ -535,6 +653,7 @@ router.get('/summary', (req, res) => {
     shippingList: shipping,
     receivingList: receiving,
     internalList: internal,
+    returnList: returns,
     logisticsList: logistics,
   });
 });

@@ -5,6 +5,8 @@ const path = require('path');
 const fs = require('fs');
 const { openDatabase } = require('./driver');
 const { resolveDbPath, isEmptyBusinessDb, findRestoreCandidate } = require('./dbPath');
+const { shouldSnapshot, writeMarker } = require('./preMigrateSnapshot');
+const { integrityCheckMode } = require('./startupIntegrity');
 
 const DB_PATH = resolveDbPath(path.join(__dirname, '..', '..'));
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
@@ -35,17 +37,16 @@ function snapshotDb(reason, opts = {}) {
     const bak = path.join(bakDir, `${base}-${ts}-${reason}.db`);
     fs.copyFileSync(DB_PATH, bak);
 
-    // ★ 自动清理：pre-migrate 快照留最近 3 份（不再留 20 份），定时备份留 2 份
+    // ★ 修复 M8-backend：快照清理按「类型」分别保留，不再一刀切。
+    //   定时备份命名 erp-YYYYMMDD-HHMMSS.db；pre-migrate 命名 erp-<ts>-pre-migrate.db。
+    //   原逻辑按前缀一刀切，一次 pre-migrate 会把 keep=30 的定时备份裁到 3 份。
     try {
-      const list = fs.readdirSync(bakDir)
-        .filter((f) => f.startsWith(base + '-') && f.endsWith('.db'))
-        .sort();
-      const isPreMigrate = reason === 'pre-migrate';
-      const keep = isPreMigrate ? 3 : 20;
-      while (list.length > keep) {
-        const old = path.join(bakDir, list.shift());
-        try { fs.unlinkSync(old); } catch (e) { /* ignore */ }
-      }
+      const all = fs.readdirSync(bakDir).filter((f) => f.startsWith(base + '-') && f.endsWith('.db'));
+      const pre = all.filter((f) => /-pre-migrate\.db$/.test(f)).sort();
+      const scheduled = all.filter((f) => !/-pre-migrate\.db$/.test(f) && /-\d{14}\.db$/.test(f)).sort();
+      const trim = (list, keep) => { while (list.length > keep) { try { fs.unlinkSync(path.join(bakDir, list.shift())); } catch (e) { /* ignore */ } } };
+      trim(pre, 3);
+      trim(scheduled, 20);
     } catch (e) { /* ignore */ }
 
     console.log(`[db-snapshot] 已保存快照（${reason}）：${bak}`);
@@ -56,48 +57,33 @@ function snapshotDb(reason, opts = {}) {
   }
 }
 
-// ★ 只在 schema 真变更或超过 24h 定期检查时做 pre-migrate 快照
-// 核心逻辑：迁移执行前查 fingerprint 数，执行后再查，如果增加了说明 schema 变了
-// 但 pre-migrate 快照需要**在迁移之前**做（为了留档回滚点）
-// 所以这里用"当前 fingerprint 数 vs 上次快照时的 fingerprint 数"来判断
+// ★ 2026-11-23 优化 B：pre-migrate 快照触发条件改为「迁移代码集指纹」。
+// 旧逻辑用 DB mtime vs 快照 mtime（+24h tooOld），业务写入每天无数次，
+// 导致每次重启都全量复制 1GB 库、阻塞 app.listen() 约 126 秒。
+// 新语义：只有 runMigrations() 实际 require 的 migrate*.js 文件内容/集合变化、
+// marker 缺失、或 ERP_FORCE_PRE_MIGRATE_SNAPSHOT=1 时才做迁移前快照。
+// 快照成功后写入 marker（<db目录>/backups/.pre-migrate-fp）；指纹一致即跳过。
+// 24h tooOld 触发已移除：周期备份交给 backupScheduler（6h 检查 / 23h 年龄），
+// 时间维度的 pre-migrate 快照是冗余的。
+// 判定逻辑抽到 ./preMigrateSnapshot 纯函数里，便于隔离单测。
 function snapshotBeforeMigrateIfNeeded(conn) {
   try {
-    const appliedNow = conn.prepare('SELECT COUNT(*) c FROM _erp_migrations').get().c;
-
-    // 查上次 pre-migrate 快照里存的 fingerprint 数（通过文件名约定或单独存一个 marker 文件）
-    // 简化方案：检查上次 pre-migrate 快照时间 + 对比 DB mtime
     const bakDir = path.join(path.dirname(DB_PATH), 'backups');
-    let newestSnapMtime = 0;
-    let newestSnap = null;
-    if (fs.existsSync(bakDir)) {
-      const snaps = fs.readdirSync(bakDir)
-        .filter(f => f.includes('pre-migrate') && f.endsWith('.db'))
-        .sort();
-      if (snaps.length > 0) {
-        newestSnap = snaps[snaps.length - 1];
-        newestSnapMtime = fs.statSync(path.join(bakDir, newestSnap)).mtimeMs;
-      }
+    const decision = shouldSnapshot(__dirname, bakDir, process.env);
+    if (!decision.needed) {
+      console.log(`[db-snapshot] 跳过 pre-migrate：${decision.reason}（fp=${decision.fingerprint.slice(0, 12)}…）`);
+      return;
     }
-
-    // 检查当前 DB mtime（如果比上次快照新 → 说明有写入 → 需要快照）
-    const dbMtime = fs.statSync(DB_PATH).mtimeMs;
-    const dbChangedSinceSnap = dbMtime > newestSnapMtime;
-
-    // 定期强制：超过 24h
-    const tooOld = Date.now() - newestSnapMtime > 24 * 3600 * 1000;
-
-    if (!newestSnap) {
-      console.log('[db-snapshot] 触发 pre-migrate：首次启动（无历史快照）');
-      snapshotDb('pre-migrate');
-    } else if (dbChangedSinceSnap || tooOld) {
-      const reason = dbChangedSinceSnap ? 'DB 自上次快照后有变更' : '定期检查（超 24h）';
-      console.log(`[db-snapshot] 触发 pre-migrate：${reason}（上次=${newestSnap}）`);
-      snapshotDb('pre-migrate');
-    } else {
-      console.log(`[db-snapshot] 跳过 pre-migrate：DB 自上次快照（${newestSnap}）后未变更`);
+    console.log(`[db-snapshot] 触发 pre-migrate：${decision.reason}（fp=${decision.fingerprint.slice(0, 12)}…）`);
+    const bak = snapshotDb('pre-migrate');
+    // 只有快照真成功才写 marker —— 失败时保留旧 marker，下次启动会重试。
+    // snapshotDb 内部已有 try/catch（失败仅 warn，不阻断启动），返回 null 即失败。
+    if (bak) {
+      try { writeMarker(bakDir, decision.fingerprint); }
+      catch (e) { console.warn('[db-snapshot] 写入指纹标记失败（不阻断启动）：', e.message); }
     }
   } catch (e) {
-    console.log('[db-snapshot] 检查异常，做快照保平安：', e.message);
+    console.warn('[db-snapshot] 检查异常，做快照保平安（不阻断启动）：', e.message);
     snapshotDb('pre-migrate');
   }
 }
@@ -117,12 +103,24 @@ try {
   _raw.exec('PRAGMA synchronous = NORMAL;');
 } catch (e) { /* wasm 版可能不支持 WAL，忽略 */ }
 console.log('[db] busy_timeout=10s WAL 已启用（并发读不阻塞写）');
-try {
-  const chk = _raw.prepare('PRAGMA integrity_check').get();
-  const ok = chk && (chk.integrity_check === 'ok' || chk['integrity_check'] === 'ok');
-  if (!ok) console.warn('[db] ⚠️ integrity_check 未通过：', chk);
-  else console.log('[db] integrity_check: ok');
-} catch (e) { console.warn('[db] integrity_check 异常：', e.message); }
+// ★ 优化 B2：启动时 PRAGMA integrity_check 在 1GB 生产库上需 ~90s 且同步阻塞事件循环，
+//   导致新实例冷启动 124s。备份链路 dbBackup.js 已在每次快照后做 integrity_check，
+//   启动即时检查冗余。默认跳过；排障时用 ERP_DB_STARTUP_INTEGRITY_CHECK=1|async 打开。
+const _startupCheckMode = integrityCheckMode(process.env);
+if (_startupCheckMode !== 'off') {
+  const runStartupCheck = () => {
+    try {
+      const chk = _raw.prepare('PRAGMA integrity_check').get();
+      const ok = chk && (chk.integrity_check === 'ok' || chk['integrity_check'] === 'ok');
+      if (!ok) console.warn('[db] ⚠️ integrity_check 未通过：', chk);
+      else console.log('[db] integrity_check: ok');
+    } catch (e) { console.warn('[db] integrity_check 异常：', e.message); }
+  };
+  if (_startupCheckMode === 'sync') runStartupCheck();
+  else setImmediate(runStartupCheck); // async：不阻塞 listen
+} else {
+  console.log('[db] integrity_check: 启动自检已跳过（默认；备份链路已覆盖，可用 ERP_DB_STARTUP_INTEGRITY_CHECK=1 打开）');
+}
 console.log('[db] 驱动：' + _raw.driver + '（库：' + DB_PATH + '）');
 
 function openConnection() {
@@ -167,8 +165,8 @@ function trySelfHeal() {
 
 let _conn = trySelfHeal();
 
-// ★ 增量快照：只在 schema 变更 / 超过 24h 定期检查 / 首次启动时才做
-// 不再每次 server 启动都无脑生成一份 444KB 的 pre-migrate.db
+// ★ 优化 B：pre-migrate 快照只在「迁移代码集指纹」变化 / marker 缺失 / 强制时做。
+// 不再因业务写入（DB mtime 变化）或 24h 定期而复制整个 1GB 库。
 try {
   const st = isEmptyBusinessDb(DB_PATH, _conn);
   if (!st.empty) snapshotBeforeMigrateIfNeeded(_conn);
@@ -209,10 +207,10 @@ function runMigrations() {
   try {
     require('./migrateAuditLogs').run(c);
     require('./migrateCustomerLink').run(c);
+    // 原 migrateCustomersSortOrder 已于 2026-11-24 移除（一次性历史工具，sort_order 已在 schema.sql + 生产库固化）
     require('./migrateWorkhoursStatus').run(c);
     require('./migrateWorkhoursSubmitter').run(c);
     require('./migrateWorkhoursWorkload').run(c);
-    require('./migrateCustomersSortOrder').run(c);
     require('./migrateCustomersDefaultUnit').run(c);
     require('./migrateCustomersRemoveUnique').run(c, { verbose: true });
     require('./migrateWscRemoveFk').run(c, { verbose: true });
@@ -233,10 +231,36 @@ function runMigrations() {
     require('./migrateDashboardSubmenus').run(c, { verbose: true });
     require('./migrateAddOrderMenus').run(c, { verbose: true });
     require('./migrateOrderQueryMenu').run(c, { verbose: true });
+    // ★ 2026-11-22：删除旧订单导入(702) + 订单查询/数据看板(703) 菜单，保留 oih_import(704)
+    require('./migrateRemoveOldOrderMenus').run(c, { verbose: true });
+    require('./migrateRemoveDataMigrationMenu').run(c, { verbose: true });
+    // ★ 2026-11-25：退货工时回归仓库维度，删除独立菜单 wh_return(506)（权限并入 wh_ky）
+    require('./migrateRemoveReturnMenu').run(c, { verbose: true });
     require('./migrateExpressWaybill').run(c, { verbose: true });
     require('./migrateExpressRegion').run(c, { verbose: true });
     // 发货单量整数化（四舍五入 + 派生字段重算；无小数时零改动）
     require('./migrateShipOrdersInt').run(c, { verbose: true });
+    // 用户「最后登录时间」字段（旧库幂等加列；新库 schema.sql 已含则跳过）
+    require('./migrateUserLastLogin').run(c, { verbose: true });
+    // 店铺管理：基础资料新增 shops 表（独立新表，不影响任何既有业务数据）
+    require('./migrateShops').run(c, { verbose: true });
+    // 调拨单：单据新增 transfer_notes 表（独立新表，不影响任何既有业务数据）
+    require('./migrateTransferNotes').run(c, { verbose: true });
+    // 盘点单：新增 stocktake_archives 归档表（独立新表，不影响任何既有业务数据）
+    require('./migrateStocktakes').run(c, { verbose: true });
+    // 海洋演义蟹卡：顶级直达主菜单 + 4 张业务表（独立新模块）
+    require('./migrateCrabCards').run(c, { verbose: true });
+    // 2026-11-26：盘点单 / 西玛京东单 / 海洋演义蟹卡 顶级菜单 → 单据子菜单
+    require('./migrateMoveToDocs').run(c, { verbose: true });
+    // 2026-11-26：盘点单改名「盘点单（百世WMS）」+ 独立分组「盘点单管理」（与导入分析同级）
+    require('./migrateRenameStocktake').run(c, { verbose: true });
+    require('./migrateStocktakeGroup').run(c, { verbose: true });
+    // 2026-11-26：给「盘点单管理」分组加独立子菜单「归档记录」
+    require('./migrateStocktakeArchiveMenu').run(c, { verbose: true });
+    // 2026-11-26：加「盘点单（旺店通WMS）」菜单——复用 stocktake.js 完整逻辑
+    require('./migrateAddStocktakeWdt').run(c, { verbose: true });
+    // 2026-11-28：充值记录（顶级直达菜单）——六张独立新表，不影响任何既有业务数据
+    require('./migrateRecharge').run(c, { verbose: true });
 
     // customers 异常预警
     try {
@@ -256,12 +280,30 @@ function runMigrations() {
   }
 }
 
+// ★ 2026-11-23 性能：prepare 语句缓存。
+//   生产 node:sqlite 下每次 db.prepare(sql) 都会重新编译 SQL；业务代码
+//   （尤其 workhours.js 循环里反复查同一条 SELECT）重复 prepare 同一文本。
+//   按 SQL 文本缓存包装后的语句对象，参数化 SQL 文本一致即命中。
+//   用有界 Map（上限 500）防止动态 SQL（如 IN (?,?,...) 变长）无限增长：
+//   超出时删除最早插入的 key 再放入，缓存命中率不受热点影响。
+const PREPARE_CACHE_MAX = 500;
+const _stmtCache = new Map();
+function prepareCached(sql) {
+  let w = _stmtCache.get(sql);
+  if (w) return w;
+  const stmt = _conn.prepare(sql);
+  w = { all: (...args) => stmt.all(...args), get: (...args) => stmt.get(...args), run: (...args) => stmt.run(...args) };
+  if (_stmtCache.size >= PREPARE_CACHE_MAX) {
+    const firstKey = _stmtCache.keys().next().value;
+    _stmtCache.delete(firstKey);
+  }
+  _stmtCache.set(sql, w);
+  return w;
+}
+
 const db = {
   exec: (sql) => _conn.exec(sql),
-  prepare: (sql) => {
-    const stmt = _conn.prepare(sql);
-    return { all: (...args) => stmt.all(...args), get: (...args) => stmt.get(...args), run: (...args) => stmt.run(...args) };
-  },
+  prepare: prepareCached,
   runMigrations,
   _raw: _conn,
   _path: DB_PATH,

@@ -53,11 +53,9 @@ function load() {
 
   // ③ 兜底：进程启动时间戳（每次重启变，足以触发前端刷新提示）
   //    注意：不能用 Date.now() —— 每次调用都不同。用 START_TIME 常量。
-  _cachedVersion = 'dev-' + process.env.START_TIME || 'dev';
-  if (!process.env.START_TIME) {
-    // 还没启动时，用当前时间戳（Node 22+ 有 process.hrtime.bigint()）
-    _cachedVersion = 'dev-' + Date.now();
-  }
+  // ★ C层：去掉原 `'dev-' + process.env.START_TIME || 'dev'` 中的死代码 `|| 'dev'`
+  //   （运算符优先级使其恒为假路径，且下方 if 已覆盖 START_TIME 缺失场景）。
+  _cachedVersion = process.env.START_TIME ? 'dev-' + process.env.START_TIME : 'dev-' + Date.now();
   _cachedInfo = { build_version: _cachedVersion, build_time: null };
   return _cachedVersion;
 }

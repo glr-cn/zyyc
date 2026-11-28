@@ -90,6 +90,8 @@
       // 权限白名单（有序数组 + Set 双结构：默认页取第一项）
       ERP.PERM_LIST = r.permissions || [];
       ERP.PERMS = new Set(ERP.PERM_LIST);
+      // 内部详情标签：有「盘点单」权限即允许（不在菜单/数据库单独授权）
+      if (ERP.PERMS.has('stocktake')) ERP.PERMS.add('stocktake_detail');
 
       // 版本不一致 → 清理菜单缓存；把权限白名单交给渲染器做「后端 menus 缺日志中心」兜底
       if (ERP.ensureMenuVersion) ERP.ensureMenuVersion(r.menu_version || MENU_V);
@@ -185,51 +187,6 @@
     API.clear();
     location.href = 'login.html';
   });
-
-  // ---------- 云空间状态（WorkBuddy Cloud Service） ----------
-  // 重要：云空间（Cloud Service）仅用于"签收单附件"等【可选文件存储】，
-  // 与 ERP 业务数据库（本地 SQLite / 或云 Postgres）完全独立。
-  // "未连接"只是没登录云存储，绝不影响 ERP 数据读写与持久化，请勿误以为是数据库断开。
-  // 先处理 OAuth 回调（登录回跳），再刷新状态展示；回调分发须在路由守卫之前完成
-  const cloudBtn = document.getElementById('cloudState');
-  function renderCloudState() {
-    const sess = ERP_CLOUD.getSession();
-    if (sess && sess.user) {
-      cloudBtn.textContent = '☁ 云存储已连：' + (sess.user.name || '云用户');
-      cloudBtn.classList.add('ok');
-      cloudBtn.title = '点击断开云存储（不影响 ERP 本地数据）';
-    } else {
-      cloudBtn.textContent = '☁ 云存储（可选）';
-      cloudBtn.classList.remove('ok');
-      cloudBtn.title = 'ERP 数据存于本地数据库，与云存储无关；点击可用 WorkBuddy 账号登录云空间（仅用于签收单附件等可选存储）';
-    }
-  }
-  cloudBtn.addEventListener('click', async () => {
-    const sess = ERP_CLOUD.getSession();
-    if (sess && sess.user) {
-      if (confirm('断开云空间连接？（不影响 ERP 本地登录）')) {
-        await ERP_CLOUD.logout();
-        renderCloudState();
-      }
-    } else {
-      try {
-        await ERP_CLOUD.login(); // 成功时页面跳转授权页
-      } catch (e) {
-        console.error('[cloud] 登录发起失败:', e);
-        alert('云登录发起失败：' + e.message);
-      }
-    }
-  });
-  (async () => {
-    if (!ERP_CLOUD.sdkReady()) {
-      cloudBtn.textContent = '☁ 云服务不可用';
-      cloudBtn.title = '云服务 SDK 加载失败（检查网络）';
-      return;
-    }
-    try { await ERP_CLOUD.init(); } catch (e) { console.error('[cloud] 回调处理异常:', e); }
-    await ERP_CLOUD.refreshSession();
-    renderCloudState();
-  })();
 
   // ---------- 全局 Escape 关闭弹窗 ----------
   // 覆盖所有 modal-overlay（7 个文件、19 处弹窗：errAlert / confirmDialog / openImportConfirm / 编辑弹窗等）

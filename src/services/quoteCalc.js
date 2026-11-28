@@ -77,12 +77,7 @@ function pickRegionQuotes(quotes, prov, city, dist) {
   return best;
 }
 
-// 兼容旧调用名：返回特异度分值 区=3 / 市=2 / 省=1 / 不命中=0
-function coversRegion(q, prov, city, dist) {
-  const lv = matchRegionLevel(q, prov, city, dist);
-  return lv ? 4 - lv : 0;
-}
-
+// ★ C层：已删除 coversRegion 废弃兼容层（全项目零调用，MEMORY.md:55 已声明废弃）
 // ============ 核心：单笔测算 ============
 // row:    { estimatedWeight(预估重量kg), totalVolume(总体积m³), province, city, district, ... }
 // quotes: [{ express_code, province, city, district, volume_ratio, price_rules }]（logistics_quotes 全量）
@@ -159,7 +154,7 @@ function calcBestQuotes(rows, quotes) {
 
 module.exports = {
   parseRules, matchSegment, matchWeight,
-  matchRegionLevel, pickRegionQuotes, coversRegion,
+  matchRegionLevel, pickRegionQuotes,
   calcBestQuote, calcBestQuotes, LEVEL_LABEL,
 };
 

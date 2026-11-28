@@ -97,11 +97,15 @@ ERP.MENU = [
         { label: '佳新仓工时管理', page: 'wh_jx' },
         { label: '速远仓工时管理', page: 'wh_sy' },
         { label: '开元仓工时管理', page: 'wh_ky' },
+        { label: '退货仓工时管理', page: 'wh_return_wh' },
       ]},
       { title: '汇总', icon: '📈', items: [
         { label: '工时汇总', page: 'analytics' },
       ]},
     ],
+  },
+  {
+    id: 'recharge', label: '充值记录', icon: '💰', direct: 'recharge_records', groups: [],
   },
   {
     id: 'tools', label: '快捷工具', icon: '🧰',
@@ -124,7 +128,7 @@ ERP._MENU_RUNTIME = null; // 登录后由后端权限菜单树驱动（RBAC 动�
 // ---------- 菜单结构版本 / 缓存治理 ----------
 // 每次改菜单种子或渲染结构必须 +1；版本变化会清掉历史菜单缓存 + 强制刷新 /auth/me，
 // 避免「后端已加菜单、前端仍拿旧数据」导致主菜单静默消失。
-ERP.MENU_SCHEMA_VERSION = 9;   // v9 = 新增「订单导入(新)」oih_import 独立模块
+ERP.MENU_SCHEMA_VERSION = 19;  // v19 = 充值记录顶级直达菜单；v18 = 盘点单管理分组加独立子菜单「归档记录」
 ERP.MENU_CACHE_PREFIX = /^erp_menu/i;
 
 ERP.clearMenuCache = function () {
@@ -172,13 +176,15 @@ ERP.normalizeMenuTree = function (menus, permissions) {
   const list = raw.filter((c) => c && typeof c === 'object').map((c) => ({
     menu_code: c.menu_code || c.code || c.id || '',
     menu_name: c.menu_name || c.name || c.label || '',
+    desc: c.desc || null,
     path: c.path || null,
     icon: c.icon || '📄',
     sort: Number(c.sort) || 0,
     children: Array.isArray(c.children) ? c.children : [],
+    group_name: c.group_name || null,
   }));
 
-  // 兜底（不绕过 RBAC）：后端 menus 缺「日志中心」，但 permissions 已授权日志子菜单，
+  // 子菜单也要递归带 group_name：后端 menus 缺「日志中心」，但 permissions 已授权日志子菜单，
   // 说明该实例连的库没跑 menu_seed.sql / 返回了旧缓存 —— 仅按已授权 path 补出容器。
   const perms = new Set(Array.isArray(permissions) ? permissions : []);
   const hasLogs = list.some((c) => c.menu_code === 'logs' || c.menu_name === '日志中心');
@@ -222,9 +228,11 @@ ERP.renderMenu = function (menus, options) {
       item.className = 'nav-item nav-direct';
       item.dataset.cat = cat.menu_code;
       item.dataset.page = cat.path;
-      item.innerHTML =
-        '<span class="nav-ico">' + (cat.icon || '📄') + '</span>' +
-        '<span class="nav-lbl">' + cat.menu_name + '</span>';
+      // ★ 修复 S-M2：菜单名/分组名来自后端，直接拼 innerHTML 是存储型 XSS 入口。
+      //   用 createElement + textContent 构建，避免注入（且兼容极简 DOM 桩）。
+      const ico = document.createElement('span'); ico.className = 'nav-ico'; ico.textContent = cat.icon || '📄';
+      const lbl = document.createElement('span'); lbl.className = 'nav-lbl'; lbl.textContent = cat.menu_name;
+      item.appendChild(ico); item.appendChild(lbl);
       nav.appendChild(item);
       rendered.push(cat.menu_name);
       item.addEventListener('click', (e) => {
@@ -251,10 +259,11 @@ ERP.renderMenu = function (menus, options) {
     const item = document.createElement('div');
     item.className = 'nav-item';
     item.dataset.cat = cat.menu_code;
-    item.innerHTML =
-      '<span class="nav-ico">' + (cat.icon || '📄') + '</span>' +
-      '<span class="nav-lbl">' + cat.menu_name + '</span>' +
-      '<span class="nav-caret">›</span>';
+    // ★ 修复 S-M2：同上，用 createElement + textContent，避免后端返回的 HTML 被注入执行。
+    const ico = document.createElement('span'); ico.className = 'nav-ico'; ico.textContent = cat.icon || '📄';
+    const lbl = document.createElement('span'); lbl.className = 'nav-lbl'; lbl.textContent = cat.menu_name;
+    const caret = document.createElement('span'); caret.className = 'nav-caret'; caret.textContent = '›';
+    item.appendChild(ico); item.appendChild(lbl); item.appendChild(caret);
     nav.appendChild(item);
     rendered.push(cat.menu_name);
 
@@ -264,7 +273,12 @@ ERP.renderMenu = function (menus, options) {
     groups.forEach((g) => {
       const gd = document.createElement('div');
       gd.className = 'mega-group';
-      gd.innerHTML = '<div class="mega-group-title"><span class="mega-ico">📄</span>' + g.title + '</div>';
+      // ★ 修复 S-M2：分组标题同样用 createElement + textContent 防 XSS。
+      const gtitle = document.createElement('div'); gtitle.className = 'mega-group-title';
+      const gico = document.createElement('span'); gico.className = 'mega-ico'; gico.textContent = '📄';
+      const gtxt = document.createElement('span'); gtxt.className = 'mega-title-text'; gtxt.textContent = g.title;
+      gtitle.appendChild(gico); gtitle.appendChild(gtxt);
+      gd.appendChild(gtitle);
       const list = document.createElement('div');
       list.className = 'mega-list';
       g.items.forEach((it) => {
@@ -272,6 +286,7 @@ ERP.renderMenu = function (menus, options) {
         // is_built=0 → 功能建设中（置灰），已授权可预点（提示建设中）
         li.className = 'mega-item' + (it.path && it.is_built !== 0 ? '' : ' disabled');
         li.textContent = it.menu_name;
+        li.title = it.path ? it.path : '';  // ★ title attr 让用户悬停可看到 path（便于诊断菜单打不开问题）
         if (it.path && it.is_built !== 0) {
           li.dataset.page = it.path;
           li.addEventListener('click', (e) => {
@@ -286,6 +301,13 @@ ERP.renderMenu = function (menus, options) {
           });
         }
         list.appendChild(li);
+        // ★ desc 描述：小字灰字显示在菜单项下方（供"盘点单管理"这类短描述）
+        if (it.desc) {
+          const sd = document.createElement('div');
+          sd.className = 'mega-item-desc';
+          sd.textContent = it.desc;
+          list.appendChild(sd);
+        }
       });
       gd.appendChild(list);
       panel.appendChild(gd);

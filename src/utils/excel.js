@@ -23,6 +23,8 @@ const ALIASES = {
   remark: ['备注', 'remark', '卖家备注', '客户备注', '便签'],
 };
 
+// module-level：最近一次 readRows 读到的日期系统，供 parseDate 默认取用（不破坏既有单参调用）
+let _lastDate1904 = false;
 function readRows(buffer, opts) {
   opts = opts || {};
   let wb;
@@ -31,12 +33,23 @@ function readRows(buffer, opts) {
   } catch (e) {
     throw new Error('文件解析失败，请确认是 xlsx/xls 格式');
   }
+  _lastDate1904 = !!(wb.Workbook && wb.Workbook.WBProps && wb.Workbook.WBProps.date1904);
   // 默认读所有 Sheet 合并（加 _sheet 字段标记来源）；
   // singleSheet=true 时只读第一个 Sheet（旧行为，供其他模块用）
   if (opts.singleSheet) {
     const name = wb.SheetNames[0];
     if (!name) throw new Error('文件中没有工作表');
     return xlsx.utils.sheet_to_json(wb.Sheets[name], { defval: '' });
+  }
+  // ★ 修复：按指定 Sheet 名读取（多 Sheet 合并工作簿按平台分流）。
+  //   sheetName 精确匹配优先，其次包含匹配（兼容「店管家ERP」选「店管家」Sheet）。
+  if (opts.sheetName) {
+    let name = wb.SheetNames.find((n) => n === opts.sheetName);
+    if (!name) name = wb.SheetNames.find((n) => n.includes(opts.sheetName) || opts.sheetName.includes(n));
+    if (!name) throw new Error('文件中找不到工作表：' + opts.sheetName + '（现有：' + wb.SheetNames.join('、') + '）');
+    const rows = xlsx.utils.sheet_to_json(wb.Sheets[name], { defval: '' });
+    for (const r of rows) { r._sheet = name; }
+    return rows;
   }
   const all = [];
   wb.SheetNames.forEach(name => {
@@ -70,12 +83,13 @@ function pick(row, key) {
 // ★ 2026-11-20 修复根因：xlsx cellDates:true 把 Excel 日期序列号转 JS Date 时，
 //   内部有毫秒级溢出（23:59:59.999 → 跨日前一天），导致 getDate() 比实际小 1 天。
 //   三条分支全部走"字符串拆分 / 整数运算"，**彻底避免 Date 时区/精度陷阱**。
-function parseDate(v) {
+function parseDate(v, date1904) {
   if (v == null || v === '') return null;
 
   // 分支 1: Excel 日期序列号（xlsx.SSF.parse_date_code 已是整数 y/m/d，无精度问题）
+  // ★ 修复 M9-backend：透传 date1904（1904 日期系统，旧版 Mac Excel），否则日期偏移约 4 年。
   if (typeof v === 'number' && !isNaN(v)) {
-    const dt = xlsx.SSF.parse_date_code(v);
+    const dt = xlsx.SSF.parse_date_code(v, { date1904: date1904 == null ? _lastDate1904 : !!date1904 });
     if (!dt) return null;
     return `${dt.y}-${String(dt.m).padStart(2, '0')}-${String(dt.d).padStart(2, '0')}`;
   }

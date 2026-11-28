@@ -9,6 +9,7 @@ const router = express.Router();
 const db = require('../db');
 const { auth } = require('../middleware/auth');
 const { hasMenuPerm } = require('../middleware/rbac');
+const { escLike } = require('../utils/likeEscape');
 
 router.use(auth);
 
@@ -62,10 +63,14 @@ function cleanParams(arr) {
 router.get('/operators', (req, res) => {
   const g = scopeGuard(req, res);
   if (!g) return;
+  // ★ 2026-11-23 安全加固：单模块日志权限者只能看到该模块的操作人，
+  //   不能借下拉接口枚举全系统操作人（原逻辑 GROUP BY 全表无 module 过滤）。
+  const where = g.module ? 'WHERE module = ?' : '';
+  const params = g.module ? [g.module] : [];
   const rows = db.prepare(`
     SELECT user_name, MIN(user_id) AS user_id, COUNT(*) AS c
-    FROM v_audit_logs GROUP BY user_name ORDER BY c DESC, user_name
-  `).all();
+    FROM v_audit_logs ${where} GROUP BY user_name ORDER BY c DESC, user_name
+  `).all(...params);
   res.json({ data: rows });
 });
 
@@ -95,9 +100,9 @@ router.get('/', (req, res) => {
   if (dateTo) { where.push('date(created_at) <= ?'); params.push(dateTo); }
   if (action) { where.push('action = ?'); params.push(action); }
   if (q) {
-    where.push(`(user_name LIKE ? OR target_id LIKE ? OR CAST(content AS TEXT) LIKE ?
-                 OR ip_address LIKE ? OR module LIKE ? OR table_name LIKE ?)`);
-    const like = '%' + q + '%';
+    where.push(`(user_name LIKE ? ESCAPE char(92) OR target_id LIKE ? ESCAPE char(92) OR CAST(content AS TEXT) LIKE ? ESCAPE char(92)
+                 OR ip_address LIKE ? ESCAPE char(92) OR module LIKE ? ESCAPE char(92) OR table_name LIKE ? ESCAPE char(92))`);
+    const like = '%' + escLike(q) + '%';
     for (let i = 0; i < 6; i++) params.push(like);
   }
   const w = where.length ? 'WHERE ' + where.join(' AND ') : '';

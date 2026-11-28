@@ -12,7 +12,7 @@
 //    A. 路径唯一：resolveDbPath() 是全项目唯一的数据库路径来源，
 //       src/db/index.js 与 src/middleware/auth.js 都从这里取，杜绝两处各写一份。
 //    B. 包外优先：部署环境的库一律落在「代码包之外」的持久目录
-//       （os.homedir()/.wbapp-erp-data/erp.db），发布包内不得含任何 .db。
+//       （os.homedir()/.light-erp-data/erp.db），发布包内不得含任何 .db。
 //    C. 空库自愈：启动时若检测到「库文件存在但业务表全空」，
 //       自动从备份目录/历史快照中挑选最新的有效备份恢复，而不是直接建空表。
 // ============================================================================
@@ -24,6 +24,7 @@ const os = require('os');
 const BUSINESS_TABLES = [
   'customers', 'orders', 'inventory_transactions', 'work_hours',
   'logistics_quotes', 'smart_quote_batches', 'smart_quote_records',
+  'transfer_notes', 'stocktake_archives', 'stocktake_reports', 'stocktake_print_batches',
 ];
 
 // 备份文件命名约定（发布前自检脚本与启动自愈共用）
@@ -52,7 +53,7 @@ function isLocalDev(projectRoot) {
   //  2026-11-16 事故根因：旧判据是「存在 .git 或 node_modules/.bin 即本地开发」，
   //  沙箱 npm install 后 node_modules/.bin 必然存在 → 线上被判成「本地开发」
   //  → 库路径落回【代码包内】data/erp.db → 发布包里的 0 字节库被线上直接打开
-  //  → 线上被重建成空库，真实数据（.wbapp-erp-data/erp.db）虽然还在，却不再被读取。
+  //  → 线上被重建成空库，真实数据（.light-erp-data/erp.db）虽然还在，却不再被读取。
   //
   //  安全默认原则：判不出来时，一律按【部署环境】处理（库落包外持久目录）。
   //  宁可本地开发多设一个环境变量，也不能让线上再读包内文件。
@@ -92,7 +93,7 @@ function isLocalDev(projectRoot) {
 }
 
 function persistDir() {
-  return path.join(os.homedir(), '.wbapp-erp-data');
+  return path.join(os.homedir(), '.light-erp-data');
 }
 
 /**
@@ -100,7 +101,7 @@ function persistDir() {
  * 优先级：
  *   1) ERP_DB_PATH 环境变量（平台持久卷 / 运维显式指定）
  *   2) 本地开发（有 .git）→ <projectRoot>/data/erp.db
- *   3) 部署环境 → <homedir>/.wbapp-erp-data/erp.db（代码包之外，跨发布持久）
+ *   3) 部署环境 → <homedir>/.light-erp-data/erp.db（代码包之外，跨发布持久）
  */
 function resolveDbPath(projectRoot) {
   if (process.env.ERP_DB_PATH) return process.env.ERP_DB_PATH;
@@ -169,12 +170,15 @@ function listRestoreCandidates(dbPath) {
     } catch (e) { /* 指定路径不存在则忽略 */ }
   }
 
-  // ② 持久目录（线上）：目录本身只认带备份后缀的文件；其 backups/ 只认专属快照
-  const pd = persistDir();
-  addFrom(pd, { backupSuffixOnly: true });
-  addFrom(path.join(pd, 'backups'), { snapshotOnly: true });
+  // ② ★ 2026-11-23 安全加固：不再扫描 homedir 持久目录的旧快照（persistDir()）。
+  //   生产库路径由 ERP_DB_PATH 显式指定；若 homedir 残留旧快照（含旧平台名 wbapp 的目录），
+  //   空库自愈时可能把它回滚成几个月前的数据（比空库更危险）。
+  //   生产已迁自有服务器，库路径由 ERP_DB_PATH 显式指定；旧平台目录若残留旧快照，
+  //   空库自愈时可能把它回滚成几个月前的数据（比空库更危险）。
+  //   ERP_RESTORE_FROM 显式指定仍保留最高优先（人工确认场景）。
 
   // ③ 当前库同目录：普通文件只认显式备份后缀；backups/ 只认专属快照
+  //   这是本系统自己生成、专属于当前库的快照，不会串库。
   const dbDir = path.dirname(dbPath);
   addFrom(dbDir, { backupSuffixOnly: true });
   addFrom(path.join(dbDir, 'backups'), { snapshotOnly: true });

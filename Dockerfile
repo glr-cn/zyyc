@@ -18,6 +18,9 @@ RUN npm ci --omit=dev --registry=https://registry.npmjs.org/ \
 # 只发布运行所需代码
 COPY src ./src
 COPY public ./public
+# ★ 修复：三类工时模板下载依赖 templates/（src/routes/threeHours.js:13），
+#   原 Dockerfile 缺此行导致容器内模板下载 404（build.sh:24-25 本就正确）
+COPY templates ./templates
 
 # 持久卷挂载点（卷由平台创建并挂载；这里保证目录存在）
 RUN mkdir -p /data/backups

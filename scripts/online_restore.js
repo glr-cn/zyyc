@@ -12,7 +12,13 @@ const path = require('path');
 const fs = require('fs');
 
 const BASE = process.env.ERP_ONLINE_BASE || 'https://wbapp-asi4jzhsb1qg5dmqbgcruy.app.workbuddy.host';
-const SHARECODE = process.env.ERP_SHARECODE || 'EVNPURXWC2';
+// ★ 修复 S-M1：移除硬编码分享码（属访问凭证，随源码泄露等于交出网关入口）。
+//   改为必填环境变量；如已泄露请在平台侧轮换该分享码。
+if (!process.env.ERP_SHARECODE) {
+  console.error('[安全] 必须设置环境变量 ERP_SHARECODE（分享码不再内置于源码）。用法：ERP_SHARECODE=xxx node scripts/online_restore.js');
+  process.exit(2);
+}
+const SHARECODE = process.env.ERP_SHARECODE;
 const USER = process.env.ERP_ADMIN_USER || 'admin';
 // ★ M16 安全提示：默认 admin123 仅用于连接既有线上账号；请用环境变量 ERP_ADMIN_PASS 传强口令。
 const PASS = process.env.ERP_ADMIN_PASS || 'admin123';

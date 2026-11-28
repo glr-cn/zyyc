@@ -230,9 +230,11 @@ const API = {
     return this.req('DELETE', u, b);
   },
   // FormData 上传（不能走 req，避免被 JSON 序列化）
-  async upload(u, formData) {
+  // opts.method 可覆盖为 PUT（如充值记录编辑需同时改字段和换图）
+  async upload(u, formData, opts) {
+    const method = (opts && opts.method) ? String(opts.method).toUpperCase() : 'POST';
     const res = await fetch(this._url(u), {
-      method: 'POST',
+      method,
       headers: this.headers(),
       body: formData,
     });
@@ -258,6 +260,12 @@ const API = {
       if (!name) { m = /filename="?([^";]+)"?/i.exec(cd); if (m) name = m[1].trim(); }
     }
     name = name || 'download.xlsx';
+    // ★ 2026-11-24：所有导出文件名统一加时间戳后缀 YYMMDDHHMMSS（12位，精确到秒）。
+    //   在此处集中处理，覆盖「前端传名」与「后端 Content-Disposition 兜底」两种来源，
+    //   各导出页面无需各自改动；stampedName 幂等，已带 12 位时间戳的不会重复添加。
+    if (typeof window !== 'undefined' && window.ERP && typeof window.ERP.stampedName === 'function') {
+      name = window.ERP.stampedName(name);
+    }
     const url = URL.createObjectURL(await res.blob());
     const a = document.createElement('a');
     a.href = url;

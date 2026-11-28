@@ -16,7 +16,12 @@ INSERT OR IGNORE INTO menus (menu_id,menu_code,parent_id,menu_name,path,icon,gro
 -- 2026-11-19 已移除: (4,'inventory',NULL,'库存',NULL,'📊',NULL,40,1),
  (5,'master',   NULL,'基础资料',NULL,'📁',NULL,50,1),
  (6,'work',     NULL,'工时',NULL,'⏱️',NULL,60,1),
- (7,'docs',     NULL,'单据',NULL,'🧾',NULL,70,1);
+ (7,'docs',     NULL,'单据',NULL,'🧾',NULL,70,1),
+ -- 2026-11-26 回收站（顶级直达）：所有用户主动删除的数据留档 30 天，可恢复/彻底删除
+ (13,'recycle_bin',NULL,'回收站','recycle_bin','🗑️',NULL,100,1),
+ -- 2026-11-28 充值记录（顶级直达）：快递充值 + 客户充值（页面内双 Tab）
+ --   权限：仅 超级管理员 + 管理员（由 seed.js 全量授权覆盖；业务员默认不授权）
+ (14,'recharge',NULL,'充值记录','recharge_records','💰',NULL,95,1);
 
 -- 看板子菜单（2026-11-19：从直达改容器）
 INSERT OR IGNORE INTO menus (menu_id,menu_code,parent_id,menu_name,path,icon,group_name,sort,is_built) VALUES
@@ -35,8 +40,9 @@ INSERT OR IGNORE INTO menus (menu_id,menu_code,parent_id,menu_name,path,icon,gro
  (404,'users',5,'用户管理','users',NULL,'权限',40,1),
  (405,'roles',5,'角色权限','roles',NULL,'权限',50,1),
  (406,'logi_quotes',5,'物流报价','logi_quotes',NULL,'物流',10,1),
- (407,'data_migration',5,'数据迁移','data_migration',NULL,'权限',60,1),
- (408,'menu_sort',5,'菜单排序','menu_sort',NULL,'权限',70,1);
+ -- 407 data_migration 已于 2026-11-24 移除（一次性排序迁移工具，由 migrateRemoveDataMigrationMenu.js 清理线上存量）
+ (408,'menu_sort',5,'菜单排序','menu_sort',NULL,'权限',70,1),
+  (409,'shops',5,'店铺管理','shops','🏪','店铺',80,1);
 
 -- 工时
 INSERT OR IGNORE INTO menus (menu_id,menu_code,parent_id,menu_name,path,icon,group_name,sort,is_built) VALUES
@@ -44,14 +50,24 @@ INSERT OR IGNORE INTO menus (menu_id,menu_code,parent_id,menu_name,path,icon,gro
  (502,'wh_jx',6,'佳新仓工时管理','wh_jx',NULL,'录入',20,1),
  (503,'wh_sy',6,'速远仓工时管理','wh_sy',NULL,'录入',30,1),
  (504,'wh_ky',6,'开元仓工时管理','wh_ky',NULL,'录入',40,1),
- (505,'analytics',6,'工时汇总','analytics',NULL,'汇总',50,1);
+ (505,'analytics',6,'工时汇总','analytics',NULL,'汇总',50,1),
+ (507,'wh_return_wh',6,'退货仓工时管理','wh_return_wh',NULL,'录入',60,1);
+ -- ★ 2026-11-25：退货仓作为第 5 个仓库加入（507/wh_return_wh，仅退货工时：项目退货整理/单位包裹）。
+ --   旧独立菜单 wh_return(506) 已由 migrateRemoveReturnMenu.js 从线上清理，本种子不再包含。
 
 -- 单据
+-- ★ 2026-11-22：旧「订单导入」(702) 与「订单查询/数据看板」(703) 已无用，从种子移除；
+--   线上存量库由 migrateRemoveOldOrderMenus.js 清理（幂等）。保留「订单导入(新)」oih_import。
 INSERT OR IGNORE INTO menus (menu_id,menu_code,parent_id,menu_name,path,icon,group_name,sort,is_built) VALUES
  (701,'smart_quote',   7,'智能测算', 'smart_quote',   '🧮','测算',10,1),
- (702,'order_import',  7,'订单导入', 'order_import',  '📤','导入',20,1),
- (703,'order_dashboard',7,'数据看板','order_dashboard','📊','分析',30,1),
- (704,'oih_import',     7,'订单导入(新)','oih_import','📥','导入分析',40,1);
+ (705,'transfer_note', 7,'调拨单',   'transfer_note', '🔀','登记',20,1),
+ (704,'oih_import',     7,'订单导入(新)','oih_import','📥','导入分析',40,1),
+ -- 2026-11-26：顶级直达菜单迁移到单据下作为二级子菜单
+ (710,'stocktake',     7,'盘点单（百世WMS）','stocktake','📋','盘点单管理',60,1),
+ (715,'stocktake_archive',7,'盘点结果录入','stocktake_archive','📋','盘点单管理',65,1),
+ (716,'stocktake_wdt',7,'盘点单（旺店通WMS）','stocktake','📋','盘点单管理',62,1),
+ (711,'sima_jd',       7,'西玛京东单', 'sima_jd',       '📦','仓内',70,1),
+ (712,'ocean_crab',    7,'海洋演义蟹卡','ocean_crab',    '🦀','仓内',80,1);
 
 -- 日志中心（父级为纯容器，path=NULL 不放行路由；权限只看子菜单 path）
 -- 前 5 个子菜单与业务模块一一对应，各页只查 module=对应值；

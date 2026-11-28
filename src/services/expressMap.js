@@ -133,8 +133,9 @@ function createResolver(db) {
     if (!s) return '';
     const hit = byCode.get(normalizeCode(s));
     if (hit) return hit;
-    if (names.has(s)) return s;
-    return s;
+    // ★ C层：原 `if (names.has(s)) return s; return s;` 两分支相同，names 集合属无效代码。
+    //   直接返回输入（按名称传入时本身就是标准名）。
+    return names.has(s) ? s : s;
   };
 }
 

@@ -1,8 +1,9 @@
-// 经营看板页：四个分组大表格（发货 / 收货 / 库内 / 后勤）
+// 经营看板页：四个分组大表格（发货 / 收货 / 库内 / 后勤）；★退货仓（第5仓）仅显示退货组
 // 数据源：GET /api/dashboard/summary?warehouse=xxx&startDate=xxx&endDate=xxx&periodType=day|week|month
 window.ERP_PAGES = window.ERP_PAGES || {};
 
-const DASH_WAREHOUSES = ['龙湖仓', '佳新仓', '速远仓', '开元仓'];
+const DASH_WAREHOUSES = ['龙湖仓', '佳新仓', '速远仓', '开元仓', '退货仓'];
+const RETURN_WAREHOUSE = '退货仓'; // ★ 仅该仓显示退货组、隐藏其余四组
 const _pad2 = (n) => String(n).padStart(2, '0');
 const _todayIso = (() => { const t = new Date(); return t.getFullYear() + '-' + _pad2(t.getMonth() + 1) + '-' + _pad2(t.getDate()); })();
 
@@ -34,11 +35,8 @@ function dashboardPage(host) {
         </div>
       </div>
 
-      <div class="db-sections">
-        ${sectionHTML('shipping', '发货组')}
-        ${sectionHTML('receiving', '收货组')}
-        ${sectionHTML('internal', '库内组 (已公摊到发货组)')}
-        ${sectionHTML('logistics', '后勤组')}
+      <div class="db-sections" id="dbSections">
+        ${sectionsHTMLFor(state.warehouse)}
       </div>
     </div>
   `;
@@ -49,15 +47,25 @@ function dashboardPage(host) {
     if (!btn) return;
     state.warehouse = btn.dataset.wh;
     c.querySelectorAll('.db-wh-tab').forEach(b => b.classList.toggle('active', b === btn));
+    // ★ 切仓后按仓重建分组区块（退货仓=仅退货组；其他仓=标准四组）
+    $('dbSections').innerHTML = sectionsHTMLFor(state.warehouse);
+    // 切仓后覆盖数据也变了：强制下次打开面板重拉
+    if (picker.refreshCoverage) picker.refreshCoverage();
     load();
   });
 
   // ★ 全局高级日期范围选择器（与工时管理页面复用同一组件）
+  // ★ 日期格数据标注：有部分归档工时=淡绿、四类全齐=深绿（coverageProvider 由组件回调拉取）
   const picker = new DateRangePicker({
     mount: $('dbDatePicker'),
     mode: state.periodType,
     startDate: state.startDate,
     endDate: state.endDate,
+    coverageProvider: (range) => API.get('/dashboard/day-coverage', {
+      warehouse: state.warehouse,
+      startDate: range.startDate,
+      endDate: range.endDate,
+    }),
     onChange: (v) => {
       state.periodType = v.mode;
       state.startDate  = v.startDate;
@@ -89,6 +97,19 @@ function dashboardPage(host) {
     `;
   }
 
+  // ★ 2026-11-25：退货仓（第5仓）只显示退货组；其余四仓显示标准四组
+  function sectionsHTMLFor(warehouse) {
+    if (warehouse === RETURN_WAREHOUSE) {
+      return sectionHTML('return', '退货组');
+    }
+    return [
+      sectionHTML('shipping', '发货组'),
+      sectionHTML('receiving', '收货组'),
+      sectionHTML('internal', '库内组 (已公摊到发货组)'),
+      sectionHTML('logistics', '后勤组'),
+    ].join('');
+  }
+
   /** 渲染安全包装：单个分组渲染异常不影响其他分组 */
   function safeRender(groupKey, renderFn, data) {
     try {
@@ -113,16 +134,23 @@ function dashboardPage(host) {
       state.data = r;
       $('dbPeriodLabel').textContent =
         `本期：${curPeriodText()}   上期：${prevPeriodText()}`;
-      // ★ 各分组独立 try-catch：一处渲染异常不拖垮其他三个
-      safeRender('shipping',  renderShipping,  r.shippingList);
-      safeRender('receiving', renderReceiving, r.receivingList);
-      safeRender('internal',  renderInternal,  r.internalList);
-      safeRender('logistics', renderLogistics, r.logisticsList);
+      // ★ 各分组独立 try-catch：一处渲染异常不拖垮其他分组
+      // ★ 退货仓（第5仓）仅渲染退货组；普通仓渲染标准四组
+      if (state.warehouse === RETURN_WAREHOUSE) {
+        safeRender('return', renderReturn, r.returnList);
+      } else {
+        safeRender('shipping',  renderShipping,  r.shippingList);
+        safeRender('receiving', renderReceiving, r.receivingList);
+        safeRender('internal',  renderInternal,  r.internalList);
+        safeRender('logistics', renderLogistics, r.logisticsList);
+      }
     } catch (ex) {
-      // API 请求本身失败（网络/鉴权/500）→ 四分组一起显示错误
+      // API 请求本身失败（网络/鉴权/500）→ 当前仓的分组一起显示错误
       console.error('[看板] 数据加载失败', ex);
-      ['shipping','receiving','internal','logistics'].forEach(k => {
-        $('db-' + k).innerHTML = `<div class="db-err">加载失败：${ex.message || ex}</div>`;
+      const keys = state.warehouse === RETURN_WAREHOUSE ? ['return'] : ['shipping','receiving','internal','logistics'];
+      keys.forEach(k => {
+        const el = $('db-' + k);
+        if (el) el.innerHTML = `<div class="db-err">加载失败：${ex.message || ex}</div>`;
       });
     }
   }
@@ -196,7 +224,9 @@ function dashboardPage(host) {
     const arrow = n > 0 ? '↑' : '↓';
     return `<span class="wow ${cls}">${arrow} ${Math.abs(n).toFixed(2)}%</span>`;
   }
+  // ★ C层：委托 core.js 的 ERP.esc（单一来源），保留等价 fallback
   function escapeHtml(s) {
+    if (typeof window !== 'undefined' && window.ERP && window.ERP.esc) return window.ERP.esc(s);
     return String(s == null ? '' : s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   }
   // 「本期」列强调：列名含"本期"，以及同属本期数据的「其他工时」「公摊工时」→ 追加 hi 类
@@ -402,6 +432,60 @@ function dashboardPage(host) {
     $('db-internal').innerHTML = dbTableHTML(cols, rows, '暂无库内归档数据', summary);
   }
 
+  // ============ 退货组（仅退货仓 Tab 显示） ============
+  // 结构与库内组一致（项目+数量+工时+时效+成本），数据源 work_type='退货'，不计入库内公摊。
+  function renderReturn(list) {
+    const cols = [
+      { label: '项目名称', cls: 'cust' },
+      { label: '本期数量', cls: 'num' },
+      { label: '上期数量', cls: 'num' },
+      { label: '数量环比', cls: 'num' },
+      { label: '本期工时', cls: 'num' },
+      { label: '上期工时', cls: 'num' },
+      { label: '工时环比', cls: 'num' },
+      { label: '本期时效', cls: 'num' },
+      { label: '上期时效', cls: 'num' },
+      { label: '时效环比', cls: 'num' },
+      { label: '其他工时', cls: 'num' },
+      { label: '单均成本(元)', cls: 'num' },
+    ];
+    const rows = list.map(o => rowHTML([
+      custCell(o.project),
+      num0(o.cur_qty),
+      num0(o.prev_qty),
+      wowCell(o.qty_wow),
+      num2(o.cur_main_hours),
+      num2(o.prev_main_hours),
+      wowCell(o.main_hours_wow),
+      o.cur_efficiency ? num2(o.cur_efficiency) : '<span class="muted">-</span>',
+      o.prev_efficiency ? num2(o.prev_efficiency) : '<span class="muted">-</span>',
+      wowCell(o.efficiency_wow),
+      num2(o.cur_other_hours),
+      o.cur_unit_cost ? num3(o.cur_unit_cost) : '<span class="muted">-</span>',
+    ], cols));
+    const curQty = sumBy(list, 'cur_qty');
+    const prevQty = sumBy(list, 'prev_qty');
+    const curMain = sumBy(list, 'cur_main_hours');
+    const prevMain = sumBy(list, 'prev_main_hours');
+    const curEff = divOr(curQty, curMain);   // 时效 = 数量 / 主工时
+    const prevEff = divOr(prevQty, prevMain);
+    const summary = [
+      '退货汇总',
+      num0(curQty),
+      num0(prevQty),
+      wowCell(ratioWow(curQty, prevQty)),
+      num2(curMain),
+      num2(prevMain),
+      wowCell(ratioWow(curMain, prevMain)),
+      curMain > 0 && curQty > 0 ? num2(curEff) : '<span class="muted">-</span>',
+      prevMain > 0 && prevQty > 0 ? num2(prevEff) : '<span class="muted">-</span>',
+      wowCell(ratioWow(curEff, prevEff)),
+      num2(sumBy(list, 'cur_other_hours')),
+      curQty > 0 ? num3(weightedBy(list, 'cur_unit_cost', 'cur_qty')) : '<span class="muted">-</span>',
+    ];
+    $('db-return').innerHTML = dbTableHTML(cols, rows, '暂无退货归档数据', summary);
+  }
+
   // ============ 后勤组 ============
   function renderLogistics(list) {
     const cols = [
@@ -520,10 +604,19 @@ function dashboardPage(host) {
       num2(o.cur_other_hours),
       o.cur_unit_cost ? num3(o.cur_unit_cost) : '-',
     ]));
+    // ★ 退货仓：退货组导出（列与库内组一致）
+    const aoaRet = aoaSheet(intHeader, (d.returnList || []).map((o, i) => [
+      i + 1, o.project || '', num0(o.cur_qty), num0(o.prev_qty), wowStr(o.qty_wow),
+      num2(o.cur_main_hours), num2(o.prev_main_hours), wowStr(o.main_hours_wow),
+      o.cur_efficiency ? num2(o.cur_efficiency) : '-',
+      o.prev_efficiency ? num2(o.prev_efficiency) : '-', wowStr(o.efficiency_wow),
+      num2(o.cur_other_hours),
+      o.cur_unit_cost ? num3(o.cur_unit_cost) : '-',
+    ]));
     // 后勤组：单均成本 = 行金额(单价×工时) / 发货组本期总单量（与页面同口径；总单量为 0 → '-'）
-    const logShipQty = d.shippingList.reduce((s, o) => s + (Number(o.cur_ship_qty) || 0), 0);
+    const logShipQty = (d.shippingList || []).reduce((s, o) => s + (Number(o.cur_ship_qty) || 0), 0);
     const logAmt = (o) => (Number(o.cost_rate) || 0) * (Number(o.cur_total_hours) || 0);
-    const aoaLog = aoaSheet(logHeader, d.logisticsList.map((o, i) => [
+    const aoaLog = aoaSheet(logHeader, (d.logisticsList || []).map((o, i) => [
       i + 1, o.project || '', num2(o.cost_rate),
       num2(o.cur_total_hours), num2(o.prev_total_hours), wowStr(o.total_hours_wow),
       num0(logShipQty),
@@ -546,19 +639,52 @@ function dashboardPage(host) {
       ws['!rows'] = rows;
       XLSX.utils.book_append_sheet(wb, ws, name);
     };
-    fmtSheet(aoaShip, '发货组', 25, 12);
-    fmtSheet(aoaRecv, '收货组', 25, 12);
-    fmtSheet(aoaInt,  '库内组', 25, 12);
-    fmtSheet(aoaLog,  '后勤组', 20, 12);
-    XLSX.writeFile(wb, '佐雍云仓数据中心_经营看板_' + (periodText || _todayIso).replace(/[\\/:*?"<>|~ ]/g, '_') + '.xlsx');
+    // ★ 退货仓仅导出退货组；普通仓导出标准四组
+    if (state.warehouse === RETURN_WAREHOUSE) {
+      fmtSheet(aoaRet, '退货组', 25, 12);
+    } else {
+      fmtSheet(aoaShip, '发货组', 25, 12);
+      fmtSheet(aoaRecv, '收货组', 25, 12);
+      fmtSheet(aoaInt,  '库内组', 25, 12);
+      fmtSheet(aoaLog,  '后勤组', 20, 12);
+    }
+    // ★ 2026-11-24：导出文件名统一带时间戳 YYMMDDHHMMSS（12位，精确到秒）
+    const _stamp = (window.ERP && ERP.stamp) ? ERP.stamp() : (function () {
+      const d = new Date(), p = (n) => String(n).padStart(2, '0');
+      return String(d.getFullYear()).slice(-2) + p(d.getMonth() + 1) + p(d.getDate()) + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+    })();
+    XLSX.writeFile(wb, '佐雍云仓数据中心_经营看板_' + (periodText || _todayIso).replace(/[\\/:*?"<>|~ ]/g, '_') + '_' + _stamp + '.xlsx');
 
     btn.disabled = false; btn.textContent = '导出 Excel';
     toast('Excel 已导出', 'ok');
   }
 
   // ============ 复制为图片 ============
+  // ★ 2026-11-23 Mac 修复：Safari 要求 clipboard.write() 在用户手势同步栈内发起；
+  //   异步生成图片后手势已失效 → 首次写入被拒。被拒时缓存 blob、按钮变「再点一次复制」，
+  //   第二次点击在首个 await 之前同步写入（满足手势），仍失败则兜底下载。
+  let pendingPngBlob = null;
   async function copyImage() {
     const btn = $('dbCopyImg');
+    if (pendingPngBlob) {
+      const blob = pendingPngBlob; pendingPngBlob = null;
+      btn.disabled = true; btn.textContent = '复制中…';
+      try {
+        if (window.ERP && window.ERP.writeImageInGesture) await window.ERP.writeImageInGesture(blob);
+        else await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        toast('图片已复制到剪贴板，可直接粘贴发送', 'ok');
+      } catch (e) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = (window.ERP && ERP.stampedName ? ERP.stampedName('佐雍云仓数据中心_' + state.warehouse + '_' + (curPeriodText() || _todayIso) + '.png') : '佐雍云仓数据中心_' + state.warehouse + '_' + (curPeriodText() || _todayIso) + '.png');
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 0);
+        toast('浏览器禁止自动复制，已改为下载 PNG，请手动粘贴', 'warn');
+      } finally {
+        btn.disabled = false; btn.textContent = '复制为图片';
+      }
+      return;
+    }
     btn.disabled = true; btn.textContent = '生成中…';
     const hideRoot = document.createElement('div');
     // ⚠️ 不能用 left:-9999px 屏外定位：html-to-image 会把该样式克隆进 SVG，
@@ -611,18 +737,30 @@ function dashboardPage(host) {
         height: hideRoot.scrollHeight,
       });
 
-      // 4) 写剪贴板 或 降级下载
-      if (navigator.clipboard && window.ClipboardItem) {
+      // 4) 写剪贴板（ERP.writeImageToClipboard 兼容 Mac Safari）或降级
+      const fn = (periodText || _todayIso);
+      if (window.ERP && window.ERP.writeImageToClipboard) {
+        const r = await window.ERP.writeImageToClipboard(blob);
+        if (r.ok) { toast('图片已复制到剪贴板，可直接粘贴发送', 'ok'); }
+        else if (r.reason === 'not-allowed') {
+          // Mac Safari：手势已失效，缓存图片，提示再点一次（第二次在手势内同步写）
+          pendingPngBlob = blob;
+          btn.disabled = false; btn.textContent = '再点一次复制';
+          toast('请再点一次「再点一次复制」完成粘贴（Mac 浏览器限制）', 'warn');
+        } else {
+          if (window.ERP.downloadBlob) window.ERP.downloadBlob(blob, '佐雍云仓数据中心_' + state.warehouse + '_' + fn + '.png');
+          toast('已下载为 PNG（浏览器不支持自动复制图片）', 'warn');
+        }
+      } else if (navigator.clipboard && window.ClipboardItem) {
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
         toast('图片已复制到剪贴板，可直接粘贴发送', 'ok');
       } else {
-        console.warn('[看板] Clipboard API 不可用（需要 HTTPS），降级为下载图片');
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = '佐雍云仓数据中心_' + state.warehouse + '_' + (d.periodLabel || _todayIso) + '.png';
+        a.download = (window.ERP && ERP.stampedName ? ERP.stampedName('佐雍云仓数据中心_' + state.warehouse + '_' + fn + '.png') : '佐雍云仓数据中心_' + state.warehouse + '_' + fn + '.png');
         document.body.appendChild(a); a.click(); a.remove();
-        URL.revokeObjectURL(url);
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 0);
         toast('已下载为 PNG（非 HTTPS 环境无法写剪贴板）', 'warn');
       }
     } catch (ex) {
@@ -630,7 +768,9 @@ function dashboardPage(host) {
       toast('生成图片失败：' + (ex.message || ex), 'err');
     } finally {
       if (hideRoot.parentNode) hideRoot.parentNode.removeChild(hideRoot);
-      btn.disabled = false; btn.textContent = '复制为图片';
+      btn.disabled = false;
+      // 若因手势失效缓存了图片，保留「再点一次复制」提示，不覆盖回去
+      btn.textContent = pendingPngBlob ? '再点一次复制' : '复制为图片';
     }
   }
 }

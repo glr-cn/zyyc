@@ -21,7 +21,9 @@
     '正常': { color: '#67c23a', bg: '#f0f9eb', border: '#c2e7b0', desc: '未填写时，除大/小偏远外均视为正常' },
   };
 
+  // ★ C层：委托 core.js 的 ERP.esc（单一来源），保留等价 fallback
   function esc(s) {
+    if (typeof window !== 'undefined' && window.ERP && window.ERP.esc) return window.ERP.esc(s);
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     }[c]));

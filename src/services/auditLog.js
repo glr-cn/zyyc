@@ -31,6 +31,8 @@ const MODULES = ['客户资料', '工时管理', '物流报价', '智能测单',
 const ACTION_LABELS = {
   create: '新增', update: '修改', delete: '删除', import: '导入', export: '导出',
   submit: '提交归档', withdraw: '撤回', archive: '归档',
+  // ★ 修复 M7-backend：补齐细粒度操作，避免显示「历史未知操作」
+  restore: '恢复', force_delete: '永久删除', force_archive_overwrite: '归档覆盖',
 };
 
 // 兼容中文/英文/历史别名，收敛为受控枚举值，杜绝脏 action
@@ -43,6 +45,10 @@ const ACTION_ENUM = {
   submit: 'submit', 提交: 'submit', 提交归档: 'submit',
   withdraw: 'withdraw', 撤回: 'withdraw',
   archive: 'archive', 归档: 'archive',
+  // ★ 修复 M7-backend：客户恢复、工时物理删除/归档覆盖的 action 收敛为受控值
+  restore: 'restore', 恢复: 'restore',
+  force_delete: 'force_delete', 永久删除: 'force_delete',
+  force_archive_overwrite: 'force_archive_overwrite', 归档覆盖: 'force_archive_overwrite',
 };
 
 function toEnum(action) {
@@ -51,11 +57,11 @@ function toEnum(action) {
 
 function clientIp(req) {
   if (!req) return '';
-  const h = req.headers || {};
-  const xf = h['x-forwarded-for'];
-  if (xf) return String(Array.isArray(xf) ? xf[0] : xf).split(',')[0].trim().slice(0, 64);
+  // ★ 修复 S-H3：不再直接采信 X-Forwarded-For 头（攻击者可任意伪造，污染审计链）。
+  //   改用 Express 的 req.ip —— 仅当 server.js 配置了 trust proxy 时才按可信代理链解析，
+  //   否则取真实 TCP 对等端。注意 req.ip 本身在 trust proxy 下已排除不可信跳数。
   const raw = (req.ip || (req.socket && req.socket.remoteAddress) || '').toString();
-  return raw.replace(/^::ffff:/, '').slice(0, 64);
+  return raw.replace(/^::ffff:/, '').trim().slice(0, 64);
 }
 
 function stringify(v) {
@@ -109,11 +115,16 @@ function writeLog(req, opts = {}) {
  * 生成兼容旧签名的写入函数：writeAudit(req, action, recordId, before, after)
  * 各路由只需把本地 writeAudit 换成本工厂产物，调用点零改动。
  */
-function createLogger({ table, module } = {}) {
+function createLogger({ table, module, noteKey } = {}) {
   return function writeAudit(req, action, recordId, before, after, extra) {
+    // 兼容 logistics-quotes 的第六参 note（字符串）：转成 content.note
+    let normalized = extra;
+    if (noteKey && typeof extra === 'string' && extra) {
+      normalized = { content: { note: extra, before, after } };
+    }
     return writeLog(req, {
       table, module, action, targetId: recordId, before, after,
-      ...(extra || {}),
+      ...(normalized || {}),
     });
   };
 }

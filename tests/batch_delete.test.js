@@ -4,6 +4,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
+// ★ 批量删除已加高危口令校验，测试需带上正确口令（默认 BEST）
+const OP = { opPassword: 'BEST' };
 
 // 1. 预先打开一个 :memory: 库 —— openDatabase(':memory:') 每次都是独立内存空间
 //    但我们需要 handler 内部所有 db.prepare() 都用同一个库
@@ -75,6 +77,27 @@ function run(handler, user, body) {
 
 // ---------- 测试 ----------
 
+test('★ 高危口令：批量删除无口令/错口令 403，正确口令才放行', () => {
+  reset();
+  const ins = sharedDb.prepare(
+    `INSERT INTO work_hours (warehouse,work_type,customer_id,customer_name,date,main_hours,status)
+     VALUES ('龙湖仓','发货',?,?,?,?,'pending')`
+  );
+  ins.run(101, '货主A', '2026-11-18', 18);
+  const handler = freshRouter();
+  const admin = { user_id: 1, username: 'admin', role_code: 'super_admin' };
+  // 无口令
+  assert.equal(run(handler, admin, { ids: [1], warehouse: '龙湖仓' }).statusCode, 403);
+  // 错口令
+  assert.equal(run(handler, admin, { ids: [1], warehouse: '龙湖仓', opPassword: 'WRONG' }).statusCode, 403);
+  // 仍未删除
+  assert.equal(sharedDb.prepare('SELECT COUNT(*) c FROM work_hours').get().c, 1);
+  // 正确口令
+  const ok = run(handler, admin, { ids: [1], warehouse: '龙湖仓', opPassword: 'BEST' });
+  assert.equal(ok.statusCode, 200);
+  assert.equal(ok.body.deleted, 1);
+});
+
 test('修复验证：超管批量删 2 条 → 真删 work_hours + audit_logs 写 2 条 delete', () => {
   reset();
 
@@ -89,7 +112,7 @@ test('修复验证：超管批量删 2 条 → 真删 work_hours + audit_logs �
   const handler = freshRouter();
   const res = run(handler,
     { user_id: 1, username: 'admin', role_code: 'super_admin' },
-    { ids: [1, 2], warehouse: '龙湖仓' }
+    { ids: [1, 2], warehouse: '龙湖仓', ...OP }
   );
 
   assert.equal(res.statusCode, 200, `应返回 200，实际 ${res.statusCode}：${JSON.stringify(res.body)}`);
@@ -122,8 +145,8 @@ test('非超管 → 403', () => {
 test('ids 空/非法 → 400', () => {
   reset();
   const handler = freshRouter();
-  assert.equal(run(handler, { user_id: 1, role_code: 'super_admin' }, { ids: [] }).statusCode, 400);
-  assert.equal(run(handler, { user_id: 1, role_code: 'super_admin' }, { ids: [-1, 0, 'abc', null] }).statusCode, 400);
+  assert.equal(run(handler, { user_id: 1, role_code: 'super_admin' }, { ids: [], ...OP }).statusCode, 400);
+  assert.equal(run(handler, { user_id: 1, role_code: 'super_admin' }, { ids: [-1, 0, 'abc', null], ...OP }).statusCode, 400);
 });
 
 test('跨仓保护：龙湖仓请求不能删佳新仓', () => {
@@ -134,7 +157,7 @@ test('跨仓保护：龙湖仓请求不能删佳新仓', () => {
   const handler = freshRouter();
   const res = run(handler,
     { user_id: 1, username: 'admin', role_code: 'super_admin' },
-    { ids: [1, 2], warehouse: '龙湖仓' }
+    { ids: [1, 2], warehouse: '龙湖仓', ...OP }
   );
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.deleted, 1);
@@ -150,7 +173,7 @@ test('幂等 + 去重：ids=[1,1,999] → deleted=1, notFound=1', () => {
   const handler = freshRouter();
   const res = run(handler,
     { user_id: 1, username: 'admin', role_code: 'super_admin' },
-    { ids: [1, 1, 999], warehouse: '龙湖仓' }
+    { ids: [1, 1, 999], warehouse: '龙湖仓', ...OP }
   );
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.deleted, 1);
@@ -162,7 +185,7 @@ test('全不存在 → 404 且无审计', () => {
   const handler = freshRouter();
   const res = run(handler,
     { user_id: 1, username: 'admin', role_code: 'super_admin' },
-    { ids: [999, 998], warehouse: '龙湖仓' }
+    { ids: [999, 998], warehouse: '龙湖仓', ...OP }
   );
   assert.equal(res.statusCode, 404);
   const audits = sharedDb.prepare('SELECT COUNT(*) AS c FROM audit_logs').get();

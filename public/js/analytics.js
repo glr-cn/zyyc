@@ -80,7 +80,9 @@ window.ERP_PAGES.analytics = function (host) {
       <td class="num">${r.doc_cost == null ? '—' : num(r.doc_cost)}</td>
     </tr>`;
   }
+  // ★ C层：委托 core.js 的 ERP.esc（单一来源），保留等价 fallback 以兼容无 core 的测试环境
   function escapeHtml(s) {
+    if (typeof window !== 'undefined' && window.ERP && window.ERP.esc) return window.ERP.esc(s);
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
   function num(x) { return (x == null ? 0 : Number(x)).toFixed(3); }

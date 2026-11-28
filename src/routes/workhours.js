@@ -8,13 +8,148 @@ const xlsx = require('xlsx');
 const multer = require('multer');
 const { auth } = require('../middleware/auth');
 const { ownerScope, readonlyGate, ensureOwn, hasMenuPerm } = require('../middleware/rbac');
-const { warehouseExactLikeValue } = require('../utils/likeEscape');
+const { escLike, warehouseExactLikeValue } = require('../utils/likeEscape');
 const svc = require('../services/workhours');
 const { parseDate } = require('../utils/excel');
+// ★ 高危删除（批量删/永久删）：任何人（含超管）须在请求体带 opPassword 才允许执行
+const { checkOpPasscode } = require('../services/opPasscode');
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
-// 发货工时导入模板表头（唯一维护点：模板生成与导入解析共用）
-const IMPORT_HEADER = ['日期', '客户名称', '单位', '发货单量', '主工时', '其他工时', '备注'];
+// ---------------------------------------------------------------------------
+// 四类工时「各自独立模板 + 发货式逐行去重导入」的统一配置（单一维护点）
+// ★ 2026-11-23：收货/库内/后勤不再共用「三表模板」，改为与发货同构的独立单表模板。
+//   三表接口（/workhours/three/*）保留兼容，但不再是前端主入口。
+// ---------------------------------------------------------------------------
+const IMPORT_SPECS = {
+  发货: {
+    headers: ['日期', '客户名称', '单位', '发货单量', '主工时', '其他工时', '备注'],
+    numeric: { ship_orders: '发货单量', main_hours: '主工时', other_hours: '其他工时' },
+    customer: true, keyField: 'customer_id', sheet: '发货工时',
+    widths: [{ wch: 12 }, { wch: 28 }, { wch: 8 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 24 }],
+    tips: [
+      ['发货工时导入说明'],
+      ['1. 每行一条发货工时；日期默认今天（补报历史请改为实际日期，格式 YYYY-MM-DD）；客户名称必须是本仓货主（模板已预填，请勿改动为其他仓客户）。'],
+      ['2. 单位默认「单」（可选 单/件/箱/行）；发货单量必须为 0~1000000 的整数（小数按四舍五入入库；负数/超上限会被拦截）；单量为 0 或留空时，需至少填写主工时、其他工时或备注，否则该行会被跳过；空行自动跳过。'],
+      ['3. 导入时若「同日 + 同客户 + 同仓 + 发货 + 未归档」记录已存在，会标为重复，由你逐条选择覆盖或跳过。'],
+      ['4. 停用货主可补报历史工时，但不可用已删除货主新增。'],
+    ],
+  },
+  收货: {
+    headers: ['日期', '客户名称', '单位', '箱数', '吨数', '方数', '托盘数', '主工时', '其他工时', '备注'],
+    numeric: { cartons: '箱数', tons: '吨数', cubic: '方数', pallets: '托盘数', main_hours: '主工时', other_hours: '其他工时' },
+    customer: true, keyField: 'customer_id', sheet: '收货工时',
+    widths: [{ wch: 12 }, { wch: 28 }, { wch: 8 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 24 }],
+    tips: [
+      ['收货工时导入说明'],
+      ['1. 每行一条收货工时；日期默认今天（补报历史请改为实际日期，格式 YYYY-MM-DD）；客户名称必须是本仓货主（模板已预填，请勿改动为其他仓客户）。'],
+      ['2. 单位默认「单」（可选 单/件/箱/行）；箱数/吨数/方数/托盘数均为不小于 0 的数字；主工时、其他工时为小时数。'],
+      ['3. 数量、工时或备注至少填写一项；空行自动跳过。'],
+      ['4. 导入时若「同日 + 同客户 + 同仓 + 收货」记录已存在，会逐条标出「完全相同·跳过」或「有差异·覆盖」，由你确认。'],
+      ['5. 停用货主可补报历史工时，但不可用已删除货主新增。'],
+    ],
+  },
+  库内: {
+    headers: ['日期', '项目', '单位', '作业量', '主工时', '其他工时', '备注'],
+    numeric: { workload: '作业量', main_hours: '主工时', other_hours: '其他工时' },
+    project: true, keyField: 'project', sheet: '库内工时',
+    widths: [{ wch: 12 }, { wch: 14 }, { wch: 8 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 24 }],
+    tips: [
+      ['库内工时导入说明'],
+      ['1. 每行一条库内工时；日期默认今天（补报历史请改为实际日期，格式 YYYY-MM-DD）；项目必须是下拉项之一（模板已预填，请勿改动）。'],
+      ['2. 单位默认「行」（可选 单/件/箱/行）；作业量可留空，填了必须为不小于 0 的数字；主工时、其他工时为小时数。'],
+      ['3. 作业量、工时或备注至少填写一项；空行自动跳过。'],
+      ['4. 导入时若「同日 + 同项目 + 同仓 + 库内」记录已存在，会逐条标出「完全相同·跳过」或「有差异·覆盖」，由你确认。'],
+    ],
+  },
+  后勤: {
+    headers: ['日期', '项目', '主工时', '其他工时', '备注'],
+    numeric: { main_hours: '主工时', other_hours: '其他工时' },
+    project: true, keyField: 'project', sheet: '后勤工时',
+    widths: [{ wch: 12 }, { wch: 14 }, { wch: 10 }, { wch: 10 }, { wch: 24 }],
+    tips: [
+      ['后勤工时导入说明'],
+      ['1. 每行一条后勤工时；日期默认今天（补报历史请改为实际日期，格式 YYYY-MM-DD）；项目必须是下拉项之一（模板已预填，请勿改动）。'],
+      ['2. 主工时、其他工时为小时数，均不得为负。'],
+      ['3. 工时或备注至少填写一项；空行自动跳过。'],
+      ['4. 导入时若「同日 + 同项目 + 同仓 + 后勤」记录已存在，会逐条标出「完全相同·跳过」或「有差异·覆盖」，由你确认。'],
+    ],
+  },
+  // ★ 退货仓（第 5 个仓库）：退货工时，项目仅「退货整理」，单位「包裹」
+  退货: {
+    headers: ['日期', '项目', '单位', '作业量', '主工时', '其他工时', '备注'],
+    numeric: { workload: '作业量', main_hours: '主工时', other_hours: '其他工时' },
+    project: true, keyField: 'project', sheet: '退货工时',
+    widths: [{ wch: 12 }, { wch: 14 }, { wch: 8 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 24 }],
+    tips: [
+      ['退货工时导入说明（退货仓）'],
+      ['1. 每行一条退货工时；日期默认今天（补报历史请改为实际日期，格式 YYYY-MM-DD）；项目固定「退货整理」，单位固定「包裹」。'],
+      ['2. 作业量可留空，填了必须为不小于 0 的数字；主工时、其他工时为小时数，均不得为负。'],
+      ['3. 作业量、工时或备注至少填写一项；空行自动跳过。'],
+      ['4. 导入时若「同日 + 同项目 + 同仓(退货仓) + 退货」记录已存在，会逐条标出「完全相同·跳过」或「有差异·覆盖」，由你确认。'],
+    ],
+  },
+};
+const IMPORT_HEADER = IMPORT_SPECS['发货'].headers; // 兼容旧引用
+// 导入后写库列（按类型独立；派生列由 svc.calcRow 计算）
+const INSERT_COLS = {
+  发货: ['customer_id', 'customer_name', 'unit', 'ship_orders', 'main_hours', 'other_hours', 'shared_hours', 'total_hours', 'efficiency', 'unit_cost', 'remark'],
+  收货: ['customer_id', 'customer_name', 'unit', 'cartons', 'tons', 'cubic', 'pallets', 'main_hours', 'other_hours', 'shared_hours', 'total_hours', 'efficiency', 'doc_cost', 'remark'],
+  库内: ['project', 'unit', 'workload', 'main_hours', 'other_hours', 'shared_hours', 'total_hours', 'remark'],
+  后勤: ['project', 'main_hours', 'other_hours', 'shared_hours', 'total_hours', 'remark'],
+  退货: ['project', 'unit', 'workload', 'main_hours', 'other_hours', 'shared_hours', 'total_hours', 'remark'],
+};
+function requestType(req) {
+  const t = String((req.query && req.query.work_type) || (req.body && req.body.work_type) || '发货').trim();
+  return IMPORT_SPECS[t] ? t : '发货';
+}
+// ★ 收货允许「同货主 + 同日」多条（每次到货一条，与 checkUnique 放行收货的口径一致）。
+//   因此收货的判重键不能用「维度+日期」，否则同日第二批会被 skip_batch_dup 丢掉、
+//   「数据汇总」少累加。改为按【整行业务内容】做键：仅当整行完全一致时才幂等跳过，
+//   内容不同（箱数/工时/备注等任一不同）即视为新的一笔到货，全部导入并在看板累加。
+function isMultiRowType(type) { return type === '收货'; }
+function rowContentKey(type, p) {
+  const spec = IMPORT_SPECS[type];
+  const keyOf = (x) => spec.customer ? x.customer_id : x.project;
+  const parts = [keyOf(p), p.date];
+  for (const k of Object.keys(spec.numeric)) parts.push(k + '=' + svc.parseNum(p[k]));
+  parts.push('unit=' + String(p.unit ?? '').trim());
+  parts.push('remark=' + String(p.remark ?? '').trim());
+  return parts.join('|');
+}
+// 通用「业务字段完全一致」判定：发货沿用旧口径（不比较客户名），其余按各自模板列比较
+function sameImportRow(type, a, b) {
+  if (type === '发货') return svc.isSameHoursRow(a, b);
+  const eqText = (x, y) => String(x ?? '').trim() === String(y ?? '').trim();
+  const eqNum = (x, y) => svc.parseNum(x) === svc.parseNum(y);
+  const spec = IMPORT_SPECS[type];
+  return Object.keys(spec.numeric).every(k => eqNum(a[k], b[k]))
+    && (spec.customer || spec.project) && eqText(a[spec.customer ? 'customer_name' : 'project'], b[spec.customer ? 'customer_name' : 'project'])
+    && eqText(a.unit, b.unit) && eqText(a.remark ?? '', b.remark ?? '');
+}
+// 由解析行构造可写库的完整行（含派生值）
+function makeImportRow(type, warehouse, p) {
+  const spec = IMPORT_SPECS[type];
+  const r = { warehouse, work_type: type, date: p.date, shared_hours: 0, remark: p.remark || null };
+  if (spec.customer) { r.customer_id = p.customer_id; r.customer_name = p.customer_name; r.unit = p.unit; }
+  if (spec.project) { r.project = p.project; if (type === '库内' || type === '退货') r.unit = p.unit; }
+  for (const k of Object.keys(spec.numeric)) r[k] = p[k];
+  return svc.calcRow(type, r);
+}
+function insertImportedRow(type, warehouse, p, req, submitter) {
+  const r = makeImportRow(type, warehouse, p);
+  const cols = INSERT_COLS[type];
+  const sql = `INSERT INTO work_hours (warehouse,work_type,date,${cols.join(',')},owner_user_id,status,submitter,submit_time)
+    VALUES (?,?,?,${cols.map(() => '?').join(',')},?,'archived',?,datetime('now','localtime'))`;
+  const info = db.prepare(sql).run(warehouse, type, p.date, ...cols.map(c => r[c] ?? null), req.user.user_id, submitter);
+  return { work_id: Number(info.lastInsertRowid), row: r };
+}
+function promoteImportedRow(type, p, req, submitter, workId) {
+  const r = makeImportRow(type, req.query.warehouse, p);
+  const cols = INSERT_COLS[type];
+  const sql = `UPDATE work_hours SET ${cols.map(c => `${c}=?`).join(',')},owner_user_id=?,status='archived',submitter=?,submit_time=datetime('now','localtime') WHERE work_id=?`;
+  db.prepare(sql).run(...cols.map(c => r[c] ?? null), req.user.user_id, submitter, workId);
+  return r;
+}
 function cell(row, ...names) {
   for (const n of names) {
     if (Object.prototype.hasOwnProperty.call(row, n)) return row[n];
@@ -26,9 +161,11 @@ router.use(auth); // 本模块全部接口需登录
 router.use('/three', require('./threeHours'));
 router.use(readonlyGate); // 查看者仅可查看，禁止写
 
-// RBAC 菜单门禁：一个后端模块服务四个仓库页面，按 warehouse 精确映射到
-// wh_lh / wh_jx / wh_sy / wh_ky（带 :id 的路由回查行内仓库），逐仓授权
-const WH_PATH = { 龙湖仓: 'wh_lh', 佳新仓: 'wh_jx', 速远仓: 'wh_sy', 开元仓: 'wh_ky' };
+// RBAC 菜单门禁：一个后端模块服务五个仓库页面，按 warehouse 精确映射到
+// wh_lh / wh_jx / wh_sy / wh_ky / wh_return_wh（带 :id 的路由回查行内仓库），逐仓授权
+// ★ 2026-11-25：退货仓作为第 5 个仓库加入（menu_code='wh_return_wh'），
+//   只允许 work_type='退货'；独立菜单 wh_return 已废弃，由 migrateRemoveReturnMenu 清理。
+const WH_PATH = { 龙湖仓: 'wh_lh', 佳新仓: 'wh_jx', 速远仓: 'wh_sy', 开元仓: 'wh_ky', 退货仓: 'wh_return_wh' };
 router.use((req, res, next) => {
   // 带 id 的路由（/:id 与 /:id/force）：仓库一律以「库内该行所属仓库」为准，
   // 绝不采信请求体/查询串里的 warehouse。否则持有 A 仓菜单权限者可用 body.warehouse=A
@@ -45,7 +182,7 @@ router.use((req, res, next) => {
     wh = (req.query && req.query.warehouse) || (req.body && req.body.warehouse) || '';
   }
   const p = WH_PATH[wh];
-  if (!p) return res.status(400).json({ error: '仓库参数非法（龙湖仓/佳新仓/速远仓/开元仓）' });
+  if (!p) return res.status(400).json({ error: '仓库参数非法（龙湖仓/佳新仓/速远仓/开元仓/退货仓）' });
   if (!hasMenuPerm(req.user, p)) return res.status(403).json({ error: '无该仓库工时菜单权限' });
   next();
 });
@@ -166,8 +303,8 @@ router.get('/', (req, res) => {
   const scope = ownerScope(req);
   if (scope.sql) { where.push('w.' + scope.sql); params.push(...scope.params); }
   if (q) {
-    where.push('(COALESCE(cl.company_name, w.customer_name) LIKE ? OR w.project LIKE ?)');
-    const like = `%${q}%`;
+    where.push('(COALESCE(cl.company_name, w.customer_name) LIKE ? ESCAPE char(92) OR w.project LIKE ? ESCAPE char(92))');
+    const like = `%${escLike(q)}%`;
     params.push(like, like);
   }
   if (dateFrom) { where.push('w.date >= ?'); params.push(dateFrom); }
@@ -190,7 +327,7 @@ router.get('/', (req, res) => {
     const ownerWhere = ["',' || c.warehouse || ',' LIKE ? ESCAPE '\\'", 'c.is_deleted=0', "c.coop_status='合作中'"];
     const ownerParams = [warehouseExactLikeValue(warehouse)];
     if (custScope.sql) { ownerWhere.push(custScope.sql); ownerParams.push(...custScope.params); }
-    if (q) { ownerWhere.push('(COALESCE(NULLIF(c.short_name,\'\'),c.company_name) LIKE ? OR c.company_name LIKE ?)'); const like = `%${q}%`; ownerParams.push(like, like); }
+    if (q) { ownerWhere.push('(COALESCE(NULLIF(c.short_name,\'\'),c.company_name) LIKE ? ESCAPE char(92) OR c.company_name LIKE ? ESCAPE char(92))'); const like = `%${escLike(q)}%`; ownerParams.push(like, like); }
     const ownerWhereSql = ownerWhere.join(' AND ');
 
     // filled：当前筛选下的 pending 发货记录（沿用上面的 whereSql）
@@ -279,7 +416,6 @@ router.get('/', (req, res) => {
       pageSize, (page - 1) * pageSize  // ⑥ LIMIT / OFFSET
     );
 
-    const filledRows = rows.filter((r) => r.filled === 1);
     const enriched = rows.map((r) => (r.filled === 1 ? svc.calcRow(workType, r) : r));
     if (trend) {
       const enrichedFilled = enriched.filter((r) => r.filled === 1);
@@ -324,8 +460,8 @@ router.post('/archive', (req, res) => {
     const scope = ownerScope(req);
     if (scope.sql) { where.push(scope.sql); params.push(...scope.params); }
     if (b.q && String(b.q).trim()) {
-      where.push('(customer_name LIKE ? OR project LIKE ?)');
-      const like = '%' + String(b.q).trim() + '%';
+      where.push('(customer_name LIKE ? ESCAPE char(92) OR project LIKE ? ESCAPE char(92))');
+      const like = '%' + escLike(String(b.q).trim()) + '%';
       params.push(like, like);
     }
     targetIds.push(...db.prepare(`SELECT work_id FROM work_hours WHERE ${where.join(' AND ')}`).all(...params).map((r) => r.work_id));
@@ -378,7 +514,7 @@ router.post('/archive', (req, res) => {
     res.json({ archived: n, ids: targetIds, submitter });
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch (_) { /* ignore */ }
-    res.status(500).json({ error: '归档失败：' + e.message });
+    sendServerError(res, e);
   }
 });
 
@@ -529,31 +665,48 @@ router.put('/:id/submitter', (req, res) => {
   res.json({ data: svc.calcRow(row.work_type, row) });
 });
 
-// GET /template：日期预填当月 1 号，客户名称列预填本仓全部货主。
+// GET /template：四类工时各自独立的单表模板；日期预填今天，客户/项目列按类型预填。
 // ⚠️ 必须定义在 /:id 之前，否则 "template" 会被当作 id 吞掉。
+// ★ 2026-11-23：收货/库内/后勤由共用「三表模板」改为与发货同构的独立模板。
 router.get('/template', (req, res) => {
   const warehouse = (req.query.warehouse || '').trim();
-  const workType = (req.query.work_type || '发货').trim();
+  const type = requestType(req); // 缺省/非法回落「发货」，兼容旧调用
   if (!warehouse) return res.status(400).json({ error: '缺少 warehouse 参数' });
-  if (workType !== '发货') return res.status(400).json({ error: '工时导入模板当前仅支持「发货」' });
-  const owners = ownersOfWarehouse(req, warehouse, true); // 模板只预填合作中货主，与缺口清单一致
+  const spec = IMPORT_SPECS[type];
   const d = new Date();
-  const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; // 默认今天
-  const aoa = [IMPORT_HEADER, ...owners.map((o) => [date, o.company_name, o.default_unit || '单', '', '', '', ''])]; // 单位：按客户 default_unit 带出（兜底 '单'）
+  const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  // 预填数据行：客户类型预填本仓合作中货主（全称 + default_unit）；项目类型预填该类型下拉项
+  let prefill;
+  if (spec.customer) {
+    const owners = ownersOfWarehouse(req, warehouse, true);
+    prefill = owners.map((o) => {
+      const row = [date, o.company_name];
+      if (spec.project === undefined && type === '发货') row.push(o.default_unit || '单');
+      else row.push(o.default_unit || '单'); // 收货也有单位列
+      while (row.length < spec.headers.length - 1) row.push('');
+      return row;
+    });
+  } else if (spec.project) {
+    const options = (svc.PROJECT_OPTIONS[type] || []).slice();
+    prefill = options.map((project) => {
+      const row = [date, project];
+      if (type === '库内') row.push('行');   // ★2026-11-23：库内默认「行」
+      if (type === '退货') row.push('包裹'); // ★退货仓：退货单位固定「包裹」
+      while (row.length < spec.headers.length - 1) row.push('');
+      return row;
+    });
+  } else {
+    prefill = [];
+  }
+  const aoa = [spec.headers, ...prefill];
   const ws = xlsx.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = [{ wch: 12 }, { wch: 28 }, { wch: 8 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 24 }];
+  ws['!cols'] = spec.widths;
   const wb = xlsx.utils.book_new();
-  xlsx.utils.book_append_sheet(wb, ws, '发货工时');
-  const tips = xlsx.utils.aoa_to_sheet([
-    ['发货工时导入说明'],
-    ['1. 每行一条发货工时；日期默认今天（补报历史请改为实际日期，格式 YYYY-MM-DD）；客户名称必须是本仓货主（模板已预填，请勿改动为其他仓客户）。'],
-    ['2. 单位默认「单」（可选 单/件/箱）；发货单量必须为 0~1000000 的整数（小数按四舍五入入库；负数/超上限会被拦截）；单量为 0 或留空时，需至少填写主工时、其他工时或备注，否则该行会被跳过；空行自动跳过。'],
-    ['3. 导入时若「同日 + 同客户 + 同仓 + 发货 + 未归档」记录已存在，会标为重复，由你逐条选择覆盖或跳过。'],
-    ['4. 停用货主可补报历史工时，但不可用已删除货主新增。'],
-  ]);
+  xlsx.utils.book_append_sheet(wb, ws, spec.sheet);
+  const tips = xlsx.utils.aoa_to_sheet(spec.tips);
   xlsx.utils.book_append_sheet(wb, tips, '填写说明');
   const buf = xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' });
-  const fn = '发货工时导入模板_' + warehouse + '.xlsx';
+  const fn = type + '工时导入模板_' + warehouse + '.xlsx';
   res.setHeader('Content-Disposition', 'attachment; filename*=UTF-8\'\'' + encodeURIComponent(fn));
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.send(buf);
@@ -752,6 +905,10 @@ router.delete('/batch', (req, res) => {
   if (!req.user || req.user.role_code !== 'super_admin') {
     return res.status(403).json({ error: '仅超级管理员可批量删除工时记录' });
   }
+  // ★ 高危批量删除：口令校验（含超管），前端弹窗只是体验层
+  if (!checkOpPasscode((req.body || {}).opPassword)) {
+    return res.status(403).json({ error: '批量删除工时需要输入正确的确认口令' });
+  }
   let ids;
   try { ids = req.body && req.body.ids; } catch (_) { ids = null; }
   if (!Array.isArray(ids) || ids.length === 0) {
@@ -779,9 +936,17 @@ router.delete('/batch', (req, res) => {
       db.exec('ROLLBACK');
       return res.status(404).json({ error: '所选记录不存在或已被删除' });
     }
+    // ★ 回收站留档：整批行快照（每条记录一条回收站条目，恢复时可逐条还原）
+    const recycle = require('../services/recycleService');
     const delStmt = db.prepare('DELETE FROM work_hours WHERE work_id=?');
     for (const r of toDelete) {
       const oldBlob = JSON.parse(JSON.stringify(r)); // 事务内先深拷贝旧值（删完再传给 writeAudit）
+      recycle.archiveRows({
+        req, module: '工时管理', table: 'work_hours', recordId: r.work_id,
+        label: `${r.date} ${r.warehouse} ${r.work_type} ${r.customer_name || ''}`.trim().slice(0, 200),
+        tables: [{ table: 'work_hours', pk: 'work_id', rows: [oldBlob] }],
+        note: '批量删除工时记录',
+      });
       delStmt.run(r.work_id);
       writeAudit(req, 'delete', r.work_id, oldBlob, null);
     }
@@ -789,13 +954,17 @@ router.delete('/batch', (req, res) => {
     res.json({ ok: true, deleted: toDelete.length, notFound: cleaned.length - toDelete.length });
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch (_) { /* ignore */ }
-    return res.status(500).json({ error: '批量删除失败，已回滚：' + e.message });
+    return sendServerError(res, e);
   }
 });
 
 router.delete('/:id/force', (req, res) => {
   if (!req.user || req.user.role_code !== 'super_admin') {
     return res.status(403).json({ error: '仅超级管理员可永久删除工时记录' });
+  }
+  // ★ 高危永久删除：口令校验（含超管），前端弹窗只是体验层
+  if (!checkOpPasscode((req.body || {}).opPassword)) {
+    return res.status(403).json({ error: '永久删除工时需要输入正确的确认口令' });
   }
   const id = Number(req.params.id);
   // 铁律：前端虚拟行（无 work_id 的缺口行 wid=0）严禁调后端删除；这里兜底拦截 id<=0
@@ -804,6 +973,13 @@ router.delete('/:id/force', (req, res) => {
   }
   const old = db.prepare('SELECT * FROM work_hours WHERE work_id=?').get(id);
   if (!old) return res.status(404).json({ error: '工时记录不存在' });
+  // ★ 回收站留档：超管永久删除也先进回收站（仍可恢复，30 天后自动清理）
+  require('../services/recycleService').archiveRows({
+    req, module: '工时管理', table: 'work_hours', recordId: old.work_id,
+    label: `${old.date} ${old.warehouse} ${old.work_type} ${old.customer_name || ''}`.trim().slice(0, 200),
+    tables: [{ table: 'work_hours', pk: 'work_id', rows: [old] }],
+    note: '超级管理员永久删除工时（可在回收站恢复）',
+  });
   db.prepare('DELETE FROM work_hours WHERE work_id=?').run(old.work_id);
   writeAudit(req, 'force_delete', old.work_id, old, null);
   res.json({ ok: true });
@@ -821,6 +997,13 @@ router.delete('/:id', (req, res) => {
   if (old.status === 'archived' && (!req.user || req.user.role_code !== 'super_admin')) {
     return res.status(403).json({ error: '已归档记录不可直接删除，请先撤回（或联系超级管理员）' });
   }
+  // ★ 回收站留档：普通删除单行
+  require('../services/recycleService').archiveRows({
+    req, module: '工时管理', table: 'work_hours', recordId: old.work_id,
+    label: `${old.date} ${old.warehouse} ${old.work_type} ${old.customer_name || ''}`.trim().slice(0, 200),
+    tables: [{ table: 'work_hours', pk: 'work_id', rows: [old] }],
+    note: '删除工时记录',
+  });
   db.prepare('DELETE FROM work_hours WHERE work_id=?').run(old.work_id);
   writeAudit(req, 'delete', old.work_id, old, null);
   res.json({ ok: true });
@@ -842,107 +1025,139 @@ function ownersOfWarehouse(req, warehouse, activeOnly) {
   ).all(...params);
 }
 
-// 解析上传文件为标准化工时行（公共：preview 与 import 复用）
-function parseImportRows(buf, warehouse, req) {
+// 解析上传文件为标准化工时行（公共：preview 与 import 复用；按 work_type 分流）
+function parseImportRows(buf, warehouse, req, type) {
   const isZip = buf && buf.length > 4 && buf[0] === 0x50 && buf[1] === 0x4b;
   if (!isZip) throw new Error('文件格式不对：请上传真正的 .xlsx / .xls Excel 文件');
   const wb = xlsx.read(buf, { type: 'buffer', cellDates: true });
   const sheet = wb.Sheets[wb.SheetNames[0]];
   if (!sheet) throw new Error('文件中没有工作表');
   const raw = xlsx.utils.sheet_to_json(sheet, { defval: '' });
+  const spec = IMPORT_SPECS[type];
   // 本仓货主名 → id（按公司全称 / 简称精确匹配，含停用、排除已删除）
-  const owners = ownersOfWarehouse(req, warehouse);
   const byName = new Map();
-  owners.forEach((o) => {
-    byName.set(o.company_name, o);
-    if (o.owner_name) byName.set(o.owner_name, o);
-  });
+  if (spec.customer) {
+    ownersOfWarehouse(req, warehouse).forEach((o) => {
+      byName.set(o.company_name, o);
+      if (o.owner_name) byName.set(o.owner_name, o);
+    });
+  }
   const parsed = [];
   const errors = [];
   raw.forEach((r, idx) => {
     const line = idx + 2; // Excel 行号（表头占第 1 行）
     const date = parseDate(cell(r, '日期', 'date'));
     const name = String(cell(r, '客户名称', '客户', '货主名称', 'customer_name') || '').trim();
-    const shipOrders = cell(r, '发货单量', '发货量', 'ship_orders');
-    const mainHours = cell(r, '主工时', 'main_hours');
-    if (!date && !name && (shipOrders === '' || shipOrders == null)) return; // 空行跳过
+    const project = String(cell(r, '项目', 'project') || '').trim();
+    const unitRaw = String(cell(r, '单位', 'unit') || '').trim();
+    const remark = String(cell(r, '备注', 'remark') || '').trim();
+    // 采集各数值字段（按类型对应的表头取列）
+    const numericVals = {};
+    for (const [key, label] of Object.entries(spec.numeric)) numericVals[key] = cell(r, label, key);
+    const anyContent = Object.values(numericVals).some((v) => v !== '' && v != null && Number(v) > 0) || !!remark;
+    if (!date && !name && !project && !anyContent) return; // 空行跳过
     if (!date) { errors.push({ line, error: '日期为空或格式错误' }); return; }
-    if (!name) { errors.push({ line, error: '客户名称为空' }); return; }
-    const owner = byName.get(name);
-    if (!owner) { errors.push({ line, error: `客户「${name}」不属于本仓或已删除` }); return; }
-    // 发货单量：空值允许；填了必须能转数字并四舍五入取整，范围 0 ~ SHIP_MAX（0 允许，负数/超上限拦截）
-    let shipValue = null;
-    if (shipOrders !== '' && shipOrders != null) {
-      const n = Number(shipOrders);
-      if (!Number.isFinite(n)) { errors.push({ line, error: '发货单量为非法数字' }); return; }
-      shipValue = Math.round(n); // 四舍五入，禁止截断
-      if (shipValue < 0) { errors.push({ line, error: '发货单量不能为负数' }); return; }
-      if (shipValue > svc.SHIP_MAX) { errors.push({ line, error: `发货单量不能超过 ${svc.SHIP_MAX}` }); return; }
+    let owner = null;
+    if (spec.customer) {
+      if (!name) { errors.push({ line, error: '客户名称为空' }); return; }
+      owner = byName.get(name);
+      if (!owner) { errors.push({ line, error: `客户「${name}」不属于本仓或已删除` }); return; }
     }
-    const mh = Number(mainHours) || 0;
-    const oh = Number(cell(r, '其他工时', 'other_hours') || 0) || 0;
-    if (mh < 0) { errors.push({ line, error: '主工时不得为负' }); return; }
-    if (oh < 0) { errors.push({ line, error: '其他工时不得为负' }); return; }
-    const remarkOK = !!String(cell(r, '备注', 'remark') || '').trim();
-    // ★ 任意有效内容项即可提交：单量>0 / 主工时 / 其他工时 / 备注。
-    //   单量为 0 或留空时，必须至少还有工时或备注（支持「0 单 + 工时/备注」「仅备注」场景）。
-    if (!(shipValue > 0) && !(mh > 0) && !(oh > 0) && !remarkOK) {
-      errors.push({ line, error: '单量为 0 或为空时，需至少填写主工时、其他工时或备注' });
-      return;
+    if (spec.project) {
+      const options = (svc.PROJECT_OPTIONS[type] || []).concat(svc.LEGACY_PROJECT_OPTIONS[type] || []);
+      if (!project) { errors.push({ line, error: '项目为空' }); return; }
+      if (!options.includes(project)) { errors.push({ line, error: `项目「${project}」不在${type}下拉项内（${(svc.PROJECT_OPTIONS[type] || []).join('/')}）` }); return; }
     }
-    parsed.push({
-      line, date, customer_name: owner.company_name, customer_id: owner.customer_id,
-      owner_name: owner.owner_name, coop_status: owner.coop_status,
-      unit: String(cell(r, '单位', 'unit') || '单').trim(),
-      ship_orders: shipValue, main_hours: mh,
-      other_hours: oh,
-      remark: String(cell(r, '备注', 'remark') || '').trim(),
-    });
+    // ★2026-11-23：库内导入未填单位时默认「行」（原「件」）
+    const defaultUnit = type === '库内' ? '行' : (type === '退货' ? '包裹' : '单');
+    const p = { line, date, remark, unit: unitRaw || defaultUnit };
+    if (spec.customer) {
+      p.customer_name = owner.company_name; p.customer_id = owner.customer_id;
+      p.owner_name = owner.owner_name; p.coop_status = owner.coop_status;
+    }
+    if (spec.project) p.project = project;
+    // 数值校验：均为不小于 0 的有限数字；发货单量四舍五入取整（0~SHIP_MAX）
+    for (const [key, label] of Object.entries(spec.numeric)) {
+      const v = numericVals[key];
+      if (v === '' || v == null) { p[key] = key === 'main_hours' || key === 'other_hours' ? 0 : null; continue; }
+      const n = Number(v);
+      if (!Number.isFinite(n)) { errors.push({ line, error: `${label}为非法数字` }); return; }
+      if (n < 0) { errors.push({ line, error: `${label}不能为负数` }); return; }
+      if (key === 'ship_orders') {
+        const rounded = Math.round(n);
+        if (rounded > svc.SHIP_MAX) { errors.push({ line, error: `发货单量不能超过 ${svc.SHIP_MAX}` }); return; }
+        p[key] = rounded;
+      } else {
+        p[key] = n;
+      }
+    }
+    const hasWork = (p.main_hours > 0) || (p.other_hours > 0);
+    const hasQty = Object.keys(spec.numeric).some(k => !['main_hours', 'other_hours'].includes(k) && p[k] > 0);
+    if (!hasWork && !hasQty && !remark) {
+      errors.push({ line, error: type === '发货' ? '单量为 0 或为空时，需至少填写主工时、其他工时或备注' : '数量、工时或备注至少填写一项' }); return;
+    }
+    // 用 svc 正式校验（客户归属/停用、项目、作业量等），与行内录入同口径
+    const chk = makeImportRow(type, warehouse, p);
+    const err = svc.validateByType(type, chk, db);
+    if (err) { errors.push({ line, error: err }); return; }
+    parsed.push(p);
   });
   return { parsed, errors };
 }
 
-// POST /import/preview：解析 + 标出重复（同日+同客户+同仓+发货），不写库
+// POST /import/preview：解析 + 标出重复（同日 + 同维度 + 同仓 + 同类型），不写库
 // 冲突分三态（用户定义的规则 2/3/4 基础）：
-//   - exact_match  → 归档库中同日+同客户，且所有字段完全一致 → 规则 2 候选
-//   - diff_match   → 归档库中同日+同客户，但至少一个其他字段不同 → 规则 3 候选
-//   - create       → 归档库无同日+同客户记录 → 规则 1 候选
+//   - exact_match  → 归档库中同维度，且所有字段完全一致 → 规则 2 候选
+//   - diff_match   → 归档库中同维度，但至少一个其他字段不同 → 规则 3 候选
+//   - create       → 归档库无同维度记录 → 规则 1 候选
+// ★ 2026-11-23：维度按类型分流——发货/收货=客户，库内/后勤=项目。
 router.post('/import/preview', upload.single('file'), (req, res) => {
   const warehouse = ((req.query && req.query.warehouse) || (req.body && req.body.warehouse) || '').trim();
+  const type = requestType(req);
   if (!warehouse) return res.status(400).json({ error: '缺少 warehouse 参数' });
   if (!req.file) return res.status(400).json({ error: '请选择要导入的 Excel 文件' });
   let parsed, errors;
-  try { ({ parsed, errors } = parseImportRows(req.file.buffer, warehouse, req)); }
+  try { ({ parsed, errors } = parseImportRows(req.file.buffer, warehouse, req, type)); }
   catch (e) { return res.status(400).json({ error: e.message }); }
 
-  // 用覆盖索引查：warehouse, work_type, customer_id, date
-  // 取所有同日同客户记录（可能多条 archived，可能 archived + pending 并存）
+  const spec = IMPORT_SPECS[type];
+  const keyCol = spec.customer ? 'customer_id' : 'project';
+  // 用覆盖索引查：warehouse, work_type, 维度列, date
+  // 取所有同日同维度记录（可能多条 archived，可能 archived + pending 并存）
   const findAll = db.prepare(
     `SELECT * FROM work_hours
-      WHERE warehouse = ? AND work_type='发货' AND customer_id=? AND date=?
+      WHERE warehouse = ? AND work_type = ? AND ${keyCol} = ? AND date = ?
       ORDER BY CASE WHEN status='archived' THEN 0 ELSE 1 END, work_id`
   );
-
-  // 对比函数：比较导入行 vs 归档行，返回 true 表示完全一致（共用 svc 实现，数值按 Number 比较）
-  const isExactMatch = svc.isSameHoursRow;
+  const keyOf = (p) => spec.customer ? p.customer_id : p.project;
 
   const seenBatch = new Set();
   const rows = parsed.map((p) => {
-    const batchKey = `${p.customer_id}|${p.date}`;
+    // ★ 收货：文件内按【整行内容】去重（同货主同日不同批次都保留）；其余类型仍按「维度+日期」去重
+    const batchKey = isMultiRowType(type) ? rowContentKey(type, p) : `${keyOf(p)}|${p.date}`;
     if (seenBatch.has(batchKey)) return { ...p, action: 'skip_batch_dup', existing: null };
     seenBatch.add(batchKey);
-    const existingAll = findAll.all(warehouse, p.customer_id, p.date);
+
+    const existingAll = findAll.all(warehouse, type, keyOf(p), p.date);
+
+    // ★ 收货：只在库里已存在【整行内容完全一致】的记录时才幂等跳过；内容不同一律新增（累加）
+    if (isMultiRowType(type)) {
+      const exactExisting = existingAll.find((r) => sameImportRow(type, p, r));
+      if (exactExisting) return { ...p, action: 'skip_exact', existing: exactExisting };
+      return { ...p, action: 'create', existing: null };
+    }
+
     // 只看 archived（pending 草稿不参与三态判定，规则只针对已归档）
     const archived = existingAll.filter((r) => r.status === 'archived');
     const pending = existingAll.filter((r) => r.status !== 'archived');
     if (archived.length === 0) {
-      // 与 /import 判定保持一致：同日同客户有未归档草稿 → 提交该草稿（不新增行）
+      // 与 /import 判定保持一致：同日同维度有未归档草稿 → 提交该草稿（不新增行）
       if (pending.length) return { ...p, action: 'promote_pending', existing: pending[0] };
       return { ...p, action: 'create', existing: null };
     }
     // 取第一条 archived（ORDER BY work_id，通常只有一条）
     const arch = archived[0];
-    const exact = isExactMatch(p, arch);
+    const exact = sameImportRow(type, p, arch);
     if (exact) {
       return { ...p, action: 'skip_exact', existing: arch };
     }
@@ -983,35 +1198,46 @@ router.post('/import', upload.single('file'), (req, res) => {
   const warehouse = ((req.query && req.query.warehouse) || (req.body && req.body.warehouse) || '').trim();
   if (!warehouse) return res.status(400).json({ error: '缺少 warehouse 参数' });
   if (!req.file) return res.status(400).json({ error: '请选择要导入的 Excel 文件' });
+  const type = requestType(req);
   let parsed, errors;
-  try { ({ parsed, errors } = parseImportRows(req.file.buffer, warehouse, req)); }
+  try { ({ parsed, errors } = parseImportRows(req.file.buffer, warehouse, req, type)); }
   catch (e) { return res.status(400).json({ error: e.message }); }
 
   // ---------- 三态 PRECHECK（与 preview 完全相同的判定逻辑）----------
+  const spec = IMPORT_SPECS[type];
+  const keyCol = spec.customer ? 'customer_id' : 'project';
+  const keyOf = (p) => spec.customer ? p.customer_id : p.project;
   const findAll = db.prepare(
     `SELECT * FROM work_hours
-      WHERE warehouse = ? AND work_type='发货' AND customer_id=? AND date=?
+      WHERE warehouse = ? AND work_type = ? AND ${keyCol} = ? AND date = ?
       ORDER BY CASE WHEN status='archived' THEN 0 ELSE 1 END, work_id`
   );
-  const isExactMatch = svc.isSameHoursRow;   // 与 /import/preview 共用同一实现
 
   const ACTIONS = new Map(); // line → 'create' | 'promote_pending' | 'overwrite' | 'skip_exact' | 'skip_batch_dup'
-  const seenBatch = new Set(); // 文件内同维度去重键（同客户+同日期）
+  const seenBatch = new Set(); // 文件内去重键：收货=整行内容，其余=维度+日期
   for (const p of parsed) {
-    const batchKey = `${p.customer_id}|${p.date}`;
-    // ★ 同一文件内重复行（同客户+同日期）→ 只认第一条，后续行跳过并计数，
-    //   否则同一维度会被写两次（覆盖分支重复插行），造成数据翻倍。
+    // ★ 收货：整行内容去重（同货主同日不同批次都保留并累加）；其余类型按「维度+日期」去重防翻倍
+    const batchKey = isMultiRowType(type) ? rowContentKey(type, p) : `${keyOf(p)}|${p.date}`;
     if (seenBatch.has(batchKey)) {
       ACTIONS.set(p.line, { action: 'skip_batch_dup', existing: null });
       continue;
     }
     seenBatch.add(batchKey);
 
-    const existingAll = findAll.all(warehouse, p.customer_id, p.date);
+    const existingAll = findAll.all(warehouse, type, keyOf(p), p.date);
+
+    // ★ 收货：库中已有整行内容完全一致的记录 → 幂等跳过；否则一律新增（同货主同日多条累加）
+    if (isMultiRowType(type)) {
+      const exactExisting = existingAll.find((r) => sameImportRow(type, p, r));
+      if (exactExisting) ACTIONS.set(p.line, { action: 'skip_exact', existing: exactExisting });
+      else ACTIONS.set(p.line, { action: 'create', existing: null });
+      continue;
+    }
+
     const archived = existingAll.filter((r) => r.status === 'archived');
     const pending = existingAll.filter((r) => r.status !== 'archived');
     if (archived.length === 0) {
-      // ★ 同日同客户已有「未归档草稿」→ 直接提交该草稿（原地转 archived 并写入导入值），
+      // ★ 同日同维度已有「未归档草稿」→ 直接提交该草稿（原地转 archived 并写入导入值），
       //   绝不能再插一条 archived，否则同一条业务数据会同时出现在未归档与已归档两个列表。
       if (pending.length) {
         ACTIONS.set(p.line, {
@@ -1024,7 +1250,7 @@ router.post('/import', upload.single('file'), (req, res) => {
       }
     } else {
       const arch = archived[0];
-      const exact = isExactMatch(p, arch);
+      const exact = sameImportRow(type, p, arch);
       ACTIONS.set(p.line, {
         action: exact ? 'skip_exact' : 'overwrite',
         existing: arch,
@@ -1052,8 +1278,9 @@ router.post('/import', upload.single('file'), (req, res) => {
   if (overwriteCnt === 0 && createCnt === 0 && promoteCnt === 0 && (skipCnt > 0 || batchDupCnt > 0)) {
     const detail = parsed.map((p) => {
       const v = ACTIONS.get(p.line);
-      if (v.action === 'skip_batch_dup') return `第 ${p.line} 行：${p.date} / ${p.customer_name}（文件内重复行）`;
-      return `第 ${p.line} 行：${p.date} / ${p.customer_name}（已归档 work_id=${v.existing.work_id}，字段完全一致）`;
+      const dim = spec.customer ? p.customer_name : p.project;
+      if (v.action === 'skip_batch_dup') return `第 ${p.line} 行：${p.date} / ${dim}（文件内重复行）`;
+      return `第 ${p.line} 行：${p.date} / ${dim}（已归档 work_id=${v.existing.work_id}，字段完全一致）`;
     }).join('\n');
     return res.json({
       ok: true, result: 'noop',
@@ -1094,21 +1321,7 @@ router.post('/import', upload.single('file'), (req, res) => {
       if (action === 'promote_pending') {
         // 未归档草稿 → 原地提交归档并写入导入值（不新增行，保证同维度唯一）
         const oldRow = db.prepare('SELECT * FROM work_hours WHERE work_id=?').get(existing.work_id);
-        const r = {
-          warehouse, work_type: '发货', customer_id: p.customer_id, customer_name: p.customer_name,
-          unit: p.unit, date: p.date, ship_orders: p.ship_orders,
-          main_hours: p.main_hours, other_hours: p.other_hours, shared_hours: 0,
-        };
-        svc.calcRow('发货', r);
-        db.prepare(
-          `UPDATE work_hours SET
-             unit=?, ship_orders=?, main_hours=?, other_hours=?, shared_hours=?,
-             total_hours=?, efficiency=?, unit_cost=?, remark=?, owner_user_id=?,
-             status='archived', submitter=?, submit_time=datetime('now','localtime')
-           WHERE work_id=?`
-        ).run(r.unit, r.ship_orders, r.main_hours, r.other_hours, r.shared_hours,
-          r.total_hours, r.efficiency, r.unit_cost, p.remark || null, req.user.user_id,
-          submitter, existing.work_id);
+        promoteImportedRow(type, p, req, submitter, existing.work_id);
         // 同维度多余草稿清理（只保留被提交的这一条）
         for (const dupId of (extras || [])) {
           const dupRow = db.prepare('SELECT * FROM work_hours WHERE work_id=?').get(dupId);
@@ -1150,45 +1363,20 @@ router.post('/import', upload.single('file'), (req, res) => {
           }));
           repairedDuplicates++;
         }
-        const r = {
-          warehouse, work_type: '发货', customer_id: p.customer_id, customer_name: p.customer_name,
-          unit: p.unit, date: p.date, ship_orders: p.ship_orders,
-          main_hours: p.main_hours, other_hours: p.other_hours, shared_hours: 0,
-        };
-        svc.calcRow('发货', r);
-        const info = db.prepare(
-          `INSERT INTO work_hours
-            (warehouse,work_type,customer_id,customer_name,unit,date,ship_orders,main_hours,other_hours,shared_hours,
-             total_hours,efficiency,unit_cost,remark,owner_user_id,status,submitter,submit_time)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'archived', ?, datetime('now','localtime'))`
-        ).run(warehouse, '发货', r.customer_id, r.customer_name, r.unit, r.date, r.ship_orders,
-          r.main_hours, r.other_hours, r.shared_hours, r.total_hours, r.efficiency, r.unit_cost,
-          p.remark || null, req.user.user_id, submitter);
+        const { work_id: newId, row: r } = insertImportedRow(type, warehouse, p, req, submitter);
         writeAudit(req, 'force_archive_overwrite', existing.work_id, oldRow, JSON.stringify({
-          new_work_id: Number(info.lastInsertRowid), ship_orders: r.ship_orders, main_hours: r.main_hours,
+          new_work_id: newId,
+          main_hours: r.main_hours,
         }));
         overwritten++;
-        log.push({ line: p.line, action: 'overwrite', old_work_id: existing.work_id, new_work_id: Number(info.lastInsertRowid) });
+        log.push({ line: p.line, action: 'overwrite', old_work_id: existing.work_id, new_work_id: newId });
         continue;
       }
 
       // action === 'create'
-      const r = {
-        warehouse, work_type: '发货', customer_id: p.customer_id, customer_name: p.customer_name,
-        unit: p.unit, date: p.date, ship_orders: p.ship_orders,
-        main_hours: p.main_hours, other_hours: p.other_hours, shared_hours: 0,
-      };
-      svc.calcRow('发货', r);
-      const info = db.prepare(
-        `INSERT INTO work_hours
-          (warehouse,work_type,customer_id,customer_name,unit,date,ship_orders,main_hours,other_hours,shared_hours,
-           total_hours,efficiency,unit_cost,remark,owner_user_id,status,submitter,submit_time)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'archived', ?, datetime('now','localtime'))`
-      ).run(warehouse, '发货', r.customer_id, r.customer_name, r.unit, r.date, r.ship_orders,
-        r.main_hours, r.other_hours, r.shared_hours, r.total_hours, r.efficiency, r.unit_cost,
-        p.remark || null, req.user.user_id, submitter);
+      const { work_id: newId } = insertImportedRow(type, warehouse, p, req, submitter);
       created++;
-      log.push({ line: p.line, action: 'create', work_id: Number(info.lastInsertRowid) });
+      log.push({ line: p.line, action: 'create', work_id: newId });
     }
     // 边界校验（事务内，失败即整体回滚）：本次写入的每一行必须已归档且带提交时间，
     // 杜绝「写入成功但状态仍是 pending」造成的数据去向不明。
@@ -1205,11 +1393,11 @@ router.post('/import', upload.single('file'), (req, res) => {
     db.exec('COMMIT');
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch (_) { /* ignore */ }
-    return res.status(500).json({ error: '导入失败，已回滚：' + e.message });
+    return sendServerError(res, e);
   }
 
   writeAudit(req, 'import', 0, null, {
-    warehouse, file: req.file.originalname, created, overwritten, promoted,
+    warehouse, work_type: type, file: req.file.originalname, created, overwritten, promoted,
     skip_exact: skippedExact, skipped_batch_dup: skippedBatchDup,
     repaired_duplicates: repairedDuplicates, dates: fileDates,
     lines: log, errors,
@@ -1227,19 +1415,17 @@ router.post('/import', upload.single('file'), (req, res) => {
     resp.warn = `已跳过 ${skippedExact} 行（与已归档数据完全一致，无需重复导入）`;
   }
   if (skippedBatchDup > 0) {
-    resp.warn = (resp.warn ? resp.warn + '；' : '') + `已忽略 ${skippedBatchDup} 行文件内重复（同客户同日期只保留首条）`;
+    const dupHint = isMultiRowType(type)
+      ? '内容完全相同的行只保留首条，同货主同日不同批次均已保留'
+      : '同客户同日期只保留首条';
+    resp.warn = (resp.warn ? resp.warn + '；' : '') + `已忽略 ${skippedBatchDup} 行文件内重复（${dupHint}）`;
   }
   res.json(resp);
 });
 
-// 审计：统一走全局日志服务（新旧字段双写，模块=工时管理）
+// 审计：统一走全局日志服务工厂（★ C层：消除手写 wrapper 重复）
 // extra：可传 { content } 覆盖 before/after 对比内容（如「修改提交人」只记该字段）
-function writeAudit(req, action, recordId, before, after, extra) {
-  require('../services/auditLog').writeLog(req, {
-    table: 'work_hours', module: '工时管理', action,
-    targetId: recordId, before, after,
-    ...(extra || {}),
-  });
-}
+const writeAudit = require('../services/auditLog').createLogger({ table: 'work_hours', module: '工时管理' });
+const { sendServerError } = require('../utils/errorResponse');
 
 module.exports = router;

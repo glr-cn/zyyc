@@ -9,7 +9,9 @@
     cust_express: { type: '快运物流', title: '快运物流', withWarehouse: false },
   };
 
+  // ★ C层：委托 core.js 的 ERP.esc（单一来源），保留等价 fallback
   function esc(s) {
+    if (typeof window !== 'undefined' && window.ERP && window.ERP.esc) return window.ERP.esc(s);
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
   const num = (x) => (x == null ? 0 : Number(x)).toFixed(3);

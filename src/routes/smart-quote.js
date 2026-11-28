@@ -194,17 +194,26 @@ router.post('/import', upload.single('file'), (req, res) => {
   const insBatch = db.prepare(
     'INSERT INTO smart_quote_batches (batch_name, source_type, file_name, total_count, operator) VALUES (?,?,?,?,?)'
   );
-  const info = insBatch.run(batchName, 'excel', fileName, results.length, req.user.username);
-  const batchId = info.lastInsertRowid;
-  const insRec = db.prepare(
-    `INSERT INTO smart_quote_records
-      (batch_id, so_no, owner_name, waybill_type, province, city, district, estimated_weight, total_volume,
-       volumetric_weight, billing_weight, recommended_code, recommended_price)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
-  );
-  for (const r of results) {
-    insRec.run(batchId, r.soNo, r.ownerName, r.waybillType, r.province, r.city, r.district,
-      r.estimatedWeight, r.totalVolume, r.volumetricWeight, r.billingWeight, r.recommendedCode, r.recommendedPrice == null ? 0 : r.recommendedPrice);
+  // ★ 修复 M6-backend：批次 + 全部明细用事务包裹，任一明细失败整批回滚，杜绝孤儿批次/半套明细。
+  db.exec('BEGIN');
+  let batchId, insRec;
+  try {
+    const info = insBatch.run(batchName, 'excel', fileName, results.length, req.user.username);
+    batchId = info.lastInsertRowid;
+    insRec = db.prepare(
+      `INSERT INTO smart_quote_records
+        (batch_id, so_no, owner_name, waybill_type, province, city, district, estimated_weight, total_volume,
+         volumetric_weight, billing_weight, recommended_code, recommended_price)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+    );
+    for (const r of results) {
+      insRec.run(batchId, r.soNo, r.ownerName, r.waybillType, r.province, r.city, r.district,
+        r.estimatedWeight, r.totalVolume, r.volumetricWeight, r.billingWeight, r.recommendedCode, r.recommendedPrice == null ? 0 : r.recommendedPrice);
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
   }
 
   // Excel 导入测算审计（原先遗漏）：批次 ID 即被操作数据 ID
@@ -239,7 +248,7 @@ router.get('/history/:id/records', (req, res) => {
   const pageSize = 20;
   const where = ['batch_id=?'];
   const params = [id];
-  if (q) { where.push('so_no LIKE ?'); params.push('%' + q + '%'); }
+  if (q) { where.push('so_no LIKE ? ESCAPE char(92)'); params.push('%' + escLike(q) + '%'); }
   const whereSql = 'WHERE ' + where.join(' AND ');
   const total = db.prepare('SELECT COUNT(*) c FROM smart_quote_records ' + whereSql).get(...params).c;
   const rows = db.prepare(
@@ -254,18 +263,27 @@ router.get('/history/:id/records', (req, res) => {
 router.delete('/history/:id', roleGate('管理员', '超级管理员'), (req, res) => {
   const id = Number(req.params.id);
   if (!id) return res.status(400).json({ error: '缺少批次 id' });
+  // ★ 回收站留档：先快照批次 + 明细（FK 级联删除），按恢复插入顺序：父批次在前、子明细在后。
+  // 批次不存在时 batch 为 undefined，仍保留原有 DELETE → info.changes===0 → 404 的行为。
+  const batch = db.prepare('SELECT * FROM smart_quote_batches WHERE id=?').get(id);
+  const recordRows = db.prepare('SELECT * FROM smart_quote_records WHERE batch_id=? ORDER BY id').all(id);
+  require('../services/recycleService').archiveRows({
+    req, module: '智能测单', table: 'smart_quote_batches', recordId: id,
+    label: (batch && batch.batch_name) || String(id),
+    tables: [
+      { table: 'smart_quote_batches', pk: 'id', rows: batch ? [batch] : [] },
+      { table: 'smart_quote_records', pk: 'id', rows: recordRows },
+    ],
+    note: '删除测算历史批次（含明细）',
+  });
   const info = db.prepare('DELETE FROM smart_quote_batches WHERE id=?').run(id);
   if (info.changes === 0) return res.status(404).json({ error: '批次不存在' });
   writeAudit(req, 'delete', id, null, { id });
   res.json({ ok: true });
 });
 
-// 审计：统一走全局日志服务（新旧字段双写，模块=智能测单）
-function writeAudit(req, action, recordId, before, after) {
-  require('../services/auditLog').writeLog(req, {
-    table: 'smart_quote_batches', module: '智能测单', action,
-    targetId: recordId, before, after,
-  });
-}
+// 审计：统一走全局日志服务工厂（★ C层：消除手写 wrapper 重复）
+const writeAudit = require('../services/auditLog').createLogger({ table: 'smart_quote_batches', module: '智能测单' });
+const { escLike } = require('../utils/likeEscape');
 
 module.exports = router;

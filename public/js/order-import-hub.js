@@ -13,12 +13,21 @@
   const CARD_CSS = 'background:#fff;border-radius:8px;padding:18px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,.06);';
   const API_BASE = '/order-import-hub';
 
+  // ★ C层：委托 core.js 的 ERP.esc（单一来源），保留等价 fallback
   function esc(s) {
+    if (typeof window !== 'undefined' && window.ERP && window.ERP.esc) return window.ERP.esc(s);
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
   function toast(msg, type) {
     if (window.ERP && ERP.toast) ERP.toast(msg, type || 'info');
     else alert(msg);
+  }
+
+  // ★ 高危删除/清空：统一口令弹窗（委托 core.js 的 ERP.promptPassword）。
+  //   返回用户输入的口令字符串；取消返回 falsy。后端会再次强校验。
+  function askOpPwd(title) {
+    if (window.ERP && ERP.promptPassword) return ERP.promptPassword(title);
+    return Promise.resolve(prompt('请输入确认口令：') || '');
   }
 
   // --------------------------------------------------------------------------
@@ -391,9 +400,12 @@
             </tr>`;
           }).join('')}</tbody></table></div>`;
         panel.querySelectorAll('.oih-del-batch').forEach((btn) => {
-          btn.onclick = () => {
+          btn.onclick = async () => {
             if (!confirm('确定删除该批次的所有导入数据吗？（含异常明细）')) return;
-            API.del(API_BASE + '/batch/' + btn.dataset.id).then(() => { toast('批次已删除', 'success'); loadBatches(); })
+            // ★ 高危删除：须输入确认口令，后端会再次强校验
+            const pwd = await askOpPwd('删除导入批次 · 口令确认');
+            if (!pwd) return;
+            API.del(API_BASE + '/batch/' + btn.dataset.id, { opPassword: pwd }).then(() => { toast('批次已删除', 'success'); loadBatches(); })
               .catch((e) => toast('删除失败：' + e.message, 'error'));
           };
         });
@@ -403,9 +415,12 @@
       }).catch(() => {});
     }
     $('#oihRefreshBatches').onclick = loadBatches;
-    $('#oihClearAll').onclick = () => {
+    $('#oihClearAll').onclick = async () => {
       if (!confirm('⚠️ 确定清空全部导入数据吗？此操作只影响本模块，不可恢复！')) return;
-      API.del(API_BASE + '/all').then((r) => {
+      // ★ 高危清空：须输入确认口令，后端会再次强校验
+      const pwd = await askOpPwd('清空全部导入数据 · 口令确认');
+      if (!pwd) return;
+      API.del(API_BASE + '/all', { opPassword: pwd }).then((r) => {
         toast(`已清空 ${r.deletedRows.toLocaleString()} 行数据`, 'success');
         loadBatches();
         $('#oihImportResult').innerHTML = '';
@@ -432,9 +447,9 @@
           <select id="oihQRegion" style="padding:6px 8px;border:1px solid #dcdfe6;border-radius:4px;min-width:110px;font-size:13px;">
             <option value="">地区分类 - 全部</option><option value="大偏远">大偏远</option><option value="小偏远">小偏远</option><option value="正常">正常</option><option value="其他">其他</option>
           </select>
-          <label style="display:flex;align-items:center;gap:5px;font-size:13px;color:#606266;"><input id="oihQShentong" type="checkbox" checked> 仅申通</label>
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:#606266;">日期 <input id="oihQStart" type="date" style="padding:5px;border:1px solid #dcdfe6;border-radius:4px;"> ~ <input id="oihQEnd" type="date" style="padding:5px;border:1px solid #dcdfe6;border-radius:4px;"></label>
           <button id="oihQBtn" style="${BTN_PRIMARY}">🔍 查询</button>
+          <button id="oihQReset" style="${BTN_GHOST}">↩ 重置</button>
           <button id="oihQExport" style="${BTN_GHOST}">⬇ 导出</button>
         </div>
         <div id="oihQResult"></div>
@@ -447,7 +462,10 @@
         const el = $(sel);
         (list || []).forEach((v) => { const o = document.createElement('option'); o.value = v; o.textContent = v; el.appendChild(o); });
       };
-      fill('#oihQOwner', d.owners); fill('#oihQPlatform', d.platforms); fill('#oihQCarrier', d.carriers);
+      fill('#oihQOwner', d.owners); fill('#oihQPlatform', d.platforms);
+      // ★ 2026-11-24：快递公司选项 = 系统设置「物流映射」的标准名称（carrierOptions），
+      //   不再直接列出 oih_rows 的原始杂乱值（0124/NA/YTO4/佐雍-xxx 等）。
+      fill('#oihQCarrier', d.carrierOptions || d.carriers || []);
     }).catch(() => {});
 
     function params() {
@@ -458,7 +476,7 @@
       put('platform', $('#oihQPlatform').value);
       put('carrier', $('#oihQCarrier').value);
       put('region', $('#oihQRegion').value);
-      p.set('shentongOnly', $('#oihQShentong').checked ? '1' : '0');
+      // ★ 2026-11-24：已移除「仅申通」选项，查询默认返回全部快递公司。
       // 单号非空时不带日期（后端也会忽略）
       if (!$('#oihQ').value.trim()) { put('start', $('#oihQStart').value); put('end', $('#oihQEnd').value); }
       return p;
@@ -530,6 +548,16 @@
     }
     $('#oihQBtn').onclick = () => { page = 1; doQuery(); };
     $('#oihQ').onkeydown = (e) => { if (e.key === 'Enter') { page = 1; doQuery(); } };
+    $('#oihQReset').onclick = () => {
+      $('#oihQ').value = '';
+      $('#oihQOwner').value = '';
+      $('#oihQPlatform').value = '';
+      $('#oihQCarrier').value = '';
+      $('#oihQRegion').value = '';
+      $('#oihQStart').value = '';
+      $('#oihQEnd').value = '';
+      page = 1; doQuery();
+    };
     $('#oihQExport').onclick = () => {
       API.download(API_BASE + '/export?' + params().toString(), '订单导入查询.xlsx')
         .catch((e) => toast('导出失败：' + e.message, 'error'));
@@ -541,6 +569,8 @@
   // Tab 3: 地区分析（保留【各地区累计分布】样式）
   // =========================================================================
   let dashCache = null;
+  let dashPeriod = '';  // 当前地区分析周期文本（供「复制为图片」二级表头使用）
+  let dashShowQty = true;  // ★ 2026-11-24：单量显示开关（占比始终显示）
   function mountDashboard(panel) {
     const today = new Date();
     const thisMonth = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0');
@@ -551,17 +581,29 @@
             <h3 style="margin:0;font-size:16px;color:#303133;">📊 申通地区分类分析</h3>
             <div style="font-size:12px;color:#909399;margin-top:4px;">仅统计导入数据中申通快递的订单（大偏远 / 小偏远 / 正常）</div>
           </div>
-          <button id="oihDashExport" style="${BTN_GHOST}">⬇ 导出明细</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="oihDashToggleQty" style="${BTN_GHOST}">👁 隐藏单量</button>
+            <button id="oihDashCopyImg" style="${BTN_GHOST}">📷 复制为图片</button>
+            <button id="oihDashExport" style="${BTN_GHOST}">⬇ 导出明细</button>
+          </div>
         </div>
         <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:16px;">
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:#606266;">月份 <input id="oihDashMonth" type="month" style="padding:5px 8px;border:1px solid #dcdfe6;border-radius:4px;" value="${thisMonth}"></label>
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:#606266;">平台 <select id="oihDashPlatform" style="padding:5px 8px;border:1px solid #dcdfe6;border-radius:4px;"><option value="全部">全部</option></select></label>
-          <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:#606266;"><input id="oihDashShentong" type="checkbox" checked> 仅申通</label>
           <button id="oihDashQuery" style="${BTN_PRIMARY}">🔍 查询</button>
           <button id="oihDashReset" style="${BTN_GHOST}">↺ 重置</button>
+          <span style="flex:1;"></span>
+          <button id="oihDashGoSettings" style="${BTN_GHOST};border-color:#e6a23c;color:#e6a23c;">⚙️ 偏远地区/物流映射设置</button>
         </div>
-        <div id="oihDashCards"></div>
-        <div id="oihDashProvince"></div>
+        <!-- ★ 可截图区：占比卡片 + 偏远合计 + 各地区分布 + 平台统计口径，复制图片时整块截走 -->
+        <div id="oihDashShot">
+          <div id="oihDashCards"></div>
+          <div id="oihDashProvince"></div>
+          <!-- ★ 需求3：统计/未统计平台（2026-11-24 起纳入复制图片） -->
+          <div id="oihDashPlatforms" style="margin-top:16px;"></div>
+        </div>
+        <!-- ★ 需求4b：当前生效配置 -->
+        <div id="oihDashConfig" style="margin-top:16px;"></div>
       </div>`;
 
     const $ = (s) => panel.querySelector(s);
@@ -580,7 +622,8 @@
       }
       const platform = $('#oihDashPlatform').value;
       if (platform && platform !== '全部') p.set('platform', platform);
-      p.set('shentongOnly', $('#oihDashShentong').checked ? '1' : '0');
+      // ★ 本看板固定为申通口径（标题即「申通偏远地区分析」），不再提供「仅申通」勾选框
+      p.set('shentongOnly', '1');
       return p;
     }
     function load() {
@@ -594,7 +637,9 @@
     }
     function render(data) {
       const { by_class, total, remote_total, by_class_province } = data;
+      dashPeriod = data.period_text || '';
       const pct = (n) => total ? ((n * 100) / total).toFixed(1) + '%' : '0%';
+      const qty = (n) => dashShowQty ? Number(n || 0).toLocaleString() : '•••';  // ★ 需求2：单量可隐藏，占比不受影响
       const classList = ['大偏远', '小偏远', '正常'];
       if ((by_class['其他'] || 0) > 0) classList.push('其他');
       $('#oihDashCards').innerHTML = `
@@ -603,13 +648,13 @@
             const col = CLASS_COLOR[c];
             return `<div style="flex:1;min-width:180px;padding:16px;border-radius:8px;background:${col.bg};border-left:4px solid ${col.border};">
               <div style="color:${col.text};font-size:13px;font-weight:600;margin-bottom:6px;">${col.label}</div>
-              <div style="font-size:22px;font-weight:700;color:#303133;">${(by_class[c] || 0).toLocaleString()}</div>
+              <div class="oih-qty" style="font-size:22px;font-weight:700;color:#303133;">${qty(by_class[c] || 0)}</div>
               <div style="font-size:12px;color:#909399;margin-top:4px;">占比 ${pct(by_class[c] || 0)}</div>
             </div>`;
           }).join('')}
         </div>
         <div style="margin-top:12px;padding:12px 16px;background:#ecf5ff;border-radius:6px;border-left:4px solid #409eff;">
-          📦 <b>偏远地区合计</b>（大偏远 + 小偏远）：${(remote_total || 0).toLocaleString()} 单 · 占比 <b style="color:#e6a23c;">${pct(remote_total || 0)}</b> · 总订单：<b>${(total || 0).toLocaleString()}</b> 单
+          📦 <b>偏远地区合计</b>（大偏远 + 小偏远）：<span class="oih-qty">${qty(remote_total || 0)}</span> 单 · 占比 <b style="color:#e6a23c;">${pct(remote_total || 0)}</b> · 总订单：<b class="oih-qty">${qty(total || 0)}</b> 单
         </div>`;
 
       // ★ 以下结构与原 orders-module.js:954–1013 完全一致（保留【各地区累计分布】样式）
@@ -626,7 +671,7 @@
             <span class="od-region-dot" style="background:${color.bar};"></span>
             <div class="od-region-name" title="${esc(p.province)}">${esc(p.province)}</div>
             <div class="od-region-track"><div class="od-region-fill" style="width:${Math.max(w, 1).toFixed(1)}%;background:${color.bar};"></div></div>
-            <div class="od-region-val">${p.count.toLocaleString()}</div>
+            <div class="od-region-val oih-qty">${qty(p.count)}</div>
             <div class="od-region-pct">${(p.pct || 0).toFixed(2)}%</div>
           </div>`;
         }).join('');
@@ -639,7 +684,7 @@
             <span class="od-region-dot" style="background:${color.bar};"></span>
             <div class="od-region-name">合计</div>
             <div class="od-region-track"><div class="od-region-fill" style="width:100%;background:${color.bar};"></div></div>
-            <div class="od-region-val">${groupTotal.toLocaleString()}</div>
+            <div class="od-region-val oih-qty">${qty(groupTotal)}</div>
             <div class="od-region-pct">${totalPct}%</div>
           </div>
         </div>`;
@@ -647,26 +692,186 @@
       const legend = ['大偏远', '小偏远', '正常'].map((c) =>
         `<span class="od-region-legend-item"><span class="od-region-legend-dot" style="background:${CLASS_COLOR[c].bar};"></span>${groupTitle[c]}</span>`
       ).join('');
+      // ★ 2026-11-24 布局调整：正常地区（省份最多）占主栏在左，大偏远+小偏远放右侧窄栏。
+      //   scoped class oih-dist-v2 只影响本模块，不改旧订单看板的 .od-region-* 全局样式。
       $('#oihDashProvince').innerHTML = `
-        <div class="od-region-dist">
+        <div class="od-region-dist oih-dist-v2" id="oihDashDist">
           <div class="od-region-dist-head">
             <h4 class="od-region-dist-title">各地区累计分布</h4>
             <div class="od-region-legend">${legend}</div>
           </div>
           <div class="od-region-grid">
-            <div class="od-region-col left">${buildGroup('小偏远')}${buildGroup('大偏远')}</div>
-            <div class="od-region-col right">${buildGroup('正常')}</div>
+            <div class="od-region-col main">${buildGroup('正常')}</div>
+            <div class="od-region-col side">${buildGroup('小偏远')}${buildGroup('大偏远')}</div>
           </div>
         </div>`;
+
+      // ★ 需求3：统计 / 未统计平台列表
+      const ps = data.platform_stats || { counted: [], excluded: [] };
+      const scope = data.carrier_scope || { filtered: false, carriers: [] };
+      $('#oihDashPlatforms').innerHTML = `
+        <div style="${CARD_CSS};margin-bottom:0;">
+          <div style="font-size:14px;font-weight:600;color:#303133;margin-bottom:8px;">📋 平台统计口径</div>
+          <div style="font-size:12px;color:#909399;margin-bottom:12px;">
+            统计范围：${scope.filtered
+              ? '已配置偏远规则的快递公司（' + esc((scope.carriers || []).join('、') || '无') + '）'
+              : '申通快递（系统内置规则）'}
+            ；且仅统计有收件省市区的订单。
+          </div>
+          <div style="display:flex;gap:24px;flex-wrap:wrap;">
+            <div style="flex:1;min-width:260px;">
+              <div style="font-size:13px;font-weight:600;color:#67c23a;margin-bottom:6px;">✅ 参与统计（${ps.counted.length}）</div>
+              <div>${ps.counted.length
+                ? ps.counted.map((p) => `<span style="display:inline-block;margin:2px 6px 2px 0;padding:3px 10px;background:#f0f9eb;color:#67c23a;border:1px solid #c2e7b0;border-radius:4px;font-size:12px;">${esc(p)}</span>`).join('')
+                : '<span style="color:#c0c4cc;font-size:12px;">无</span>'}</div>
+            </div>
+            <div style="flex:1;min-width:260px;">
+              <div style="font-size:13px;font-weight:600;color:#909399;margin-bottom:6px;">⬜ 未参与统计（${ps.excluded.length}）</div>
+              <div>${ps.excluded.length
+                ? ps.excluded.map((x) => `<span style="display:inline-block;margin:2px 6px 2px 0;padding:3px 10px;background:#f4f4f5;color:#909399;border:1px solid #dcdfe6;border-radius:4px;font-size:12px;" title="${esc(x.reason)}">${esc(x.platform)} <span style="color:#c0c4cc;">（${esc(x.reason)}）</span></span>`).join('')
+                : '<span style="color:#c0c4cc;font-size:12px;">无</span>'}</div>
+            </div>
+          </div>
+        </div>`;
+
+      // ★ 需求4b：当前生效配置摘要 + 设置入口
+      const cs = data.config_summary || { regionCarriers: [], expressMapCount: 0 };
+      $('#oihDashConfig').innerHTML = `
+        <div style="${CARD_CSS};margin-bottom:0;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+            <div>
+              <div style="font-size:14px;font-weight:600;color:#303133;">⚙️ 当前生效配置</div>
+              <div style="font-size:12px;color:#909399;margin-top:6px;line-height:1.8;">
+                偏远地区规则（按快递公司）：${cs.regionCarriers && cs.regionCarriers.length
+                  ? cs.regionCarriers.map((c) => esc(c.carrier) + '(' + c.count + ')').join('、')
+                  : '<span style="color:#c0c4cc;">未配置（使用申通内置规则）</span>'}<br>
+                物流映射：已配置 <b>${cs.expressMapCount || 0}</b> 条（表格编码 → 快递公司，导入时自动转换）
+              </div>
+            </div>
+            <button class="oih-go-settings" style="${BTN_GHOST};border-color:#e6a23c;color:#e6a23c;">前往设置 →</button>
+          </div>
+        </div>`;
+      const goSettings = () => { if (window.ERP && ERP._go) ERP._go('settings'); };
+      $('#oihDashGoSettings').onclick = goSettings;
+      $('#oihDashConfig').querySelector('.oih-go-settings').onclick = goSettings;
     }
     $('#oihDashQuery').onclick = load;
     $('#oihDashReset').onclick = () => {
-      $('#oihDashMonth').value = thisMonth; $('#oihDashPlatform').value = '全部'; $('#oihDashShentong').checked = true; load();
+      $('#oihDashMonth').value = thisMonth; $('#oihDashPlatform').value = '全部'; load();
+    };
+    // ★ 需求2：显示/隐藏单量（占比不受影响）
+    $('#oihDashToggleQty').onclick = () => {
+      dashShowQty = !dashShowQty;
+      $('#oihDashToggleQty').textContent = dashShowQty ? '👁 隐藏单量' : '👁 显示单量';
+      if (dashCache) render(dashCache);  // 用缓存重绘，无需重新请求
     };
     $('#oihDashExport').onclick = () => {
       API.download(API_BASE + '/export?' + params().toString(), '地区分析明细.xlsx')
         .catch((e) => toast('导出失败：' + e.message, 'error'));
     };
+
+    // ★ 2026-11-22：复制地区分析为图片
+    //   表头：主标题「申通偏远地区分析」+ 右侧二级表头「周期：11月1日-11月21日」
+    // ★ 2026-11-23 Mac 修复：Safari 要求 clipboard.write() 在用户手势同步栈内发起；
+    //   异步生成图片耗尽手势 → 首次写入被拒时缓存 blob，按钮变「再点一次复制」。
+    let pendingPngBlob = null;
+    async function copyImage() {
+      const btn = $('#oihDashCopyImg');
+      if (pendingPngBlob) {
+        const blob = pendingPngBlob; pendingPngBlob = null;
+        btn.disabled = true; btn.textContent = '复制中…';
+        try {
+          if (window.ERP && window.ERP.writeImageInGesture) await window.ERP.writeImageInGesture(blob);
+          else await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+          toast('图片已复制到剪贴板，可直接粘贴发送', 'ok');
+        } catch (e) {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url; a.download = (window.ERP && ERP.stampedName ? ERP.stampedName('申通偏远地区分析_' + (dashPeriod || '全部') + '.png') : '申通偏远地区分析_' + (dashPeriod || '全部') + '.png');
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 0);
+          toast('浏览器禁止自动复制，已改为下载 PNG，请手动粘贴', 'warn');
+        } finally {
+          btn.disabled = false; btn.textContent = '📷 复制为图片';
+        }
+        return;
+      }
+      btn.disabled = true; btn.textContent = '生成中…';
+      const hideRoot = document.createElement('div');
+      // 用 z-index 藏到页面背后（不能用 left:-9999，html-to-image 会把样式克隆进 SVG 导致空白）
+      hideRoot.style.cssText = 'position:fixed;left:0;top:0;z-index:-10000;pointer-events:none;background:#fff;padding:24px;width:900px;box-sizing:border-box;';
+      try {
+        if (!dashCache) throw new Error('请先查询出地区数据再截图');
+        if (!window.htmlToImage) {
+          if (!(window.ERP && window.ERP.ensureHtmlToImage)) throw new Error('图片组件不可用，请刷新页面重试');
+          toast('正在加载图片组件…');
+          try { await window.ERP.ensureHtmlToImage(); }
+          catch (e) { throw new Error('图片组件加载失败，请检查网络后重试'); }
+        }
+        if (!window.htmlToImage) throw new Error('html-to-image 库未加载');
+
+        // 1) 主标题 + 右侧二级表头（周期）
+        const head = document.createElement('div');
+        head.style.cssText = 'display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #409eff;padding-bottom:12px;margin-bottom:18px;';
+        const mainTitle = document.createElement('div');
+        mainTitle.textContent = '申通偏远地区分析';
+        mainTitle.style.cssText = 'font-size:26px;font-weight:700;color:#303133;font-family:"PingFang SC","Microsoft YaHei",sans-serif;';
+        const subTitle = document.createElement('div');
+        subTitle.textContent = '周期：' + (dashPeriod || '全部');
+        subTitle.style.cssText = 'font-size:14px;color:#606266;font-family:"PingFang SC","Microsoft YaHei",sans-serif;';
+        head.appendChild(mainTitle); head.appendChild(subTitle);
+        hideRoot.appendChild(head);
+
+        // 2) 克隆可截图区（占比卡片 + 偏远地区合计 + 各地区累计分布 + 平台统计口径，原 DOM 不动）
+        //    ★ 2026-11-24：复制图片时把「占比模块」和「平台统计口径」一并带上；占比数值始终显示，
+        //      但单量数字按当前「显示/隐藏单量」状态呈现（隐藏单量时用 ••• 遮盖）。
+        const shot = $('#oihDashShot');
+        if (!shot) throw new Error('找不到地区分析内容，请先查询');
+        const clone = shot.cloneNode(true);
+        clone.removeAttribute('id');
+        hideRoot.appendChild(clone);
+        document.body.appendChild(hideRoot);
+
+        // 3) 生成图片
+        const blob = await window.htmlToImage.toBlob(hideRoot, {
+          pixelRatio: 2, cacheBust: true, backgroundColor: '#ffffff',
+          width: hideRoot.scrollWidth, height: hideRoot.scrollHeight,
+        });
+
+        // 4) 写剪贴板（ERP.writeImageToClipboard 兼容 Mac Safari）或降级
+        const fileName = '申通偏远地区分析_' + (dashPeriod || '全部') + '.png';
+        if (window.ERP && window.ERP.writeImageToClipboard) {
+          const r = await window.ERP.writeImageToClipboard(blob);
+          if (r.ok) { toast('图片已复制到剪贴板，可直接粘贴发送', 'ok'); }
+          else if (r.reason === 'not-allowed') {
+            pendingPngBlob = blob;
+            btn.disabled = false; btn.textContent = '再点一次复制';
+            toast('请再点一次「再点一次复制」完成粘贴（Mac 浏览器限制）', 'warn');
+          } else {
+            if (window.ERP.downloadBlob) window.ERP.downloadBlob(blob, fileName);
+            toast('已下载为 PNG（浏览器不支持自动复制图片）', 'warn');
+          }
+        } else if (navigator.clipboard && window.ClipboardItem) {
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+          toast('图片已复制到剪贴板，可直接粘贴发送', 'ok');
+        } else {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url; a.download = (window.ERP && ERP.stampedName ? ERP.stampedName(fileName) : fileName);
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 0);
+          toast('已下载为 PNG（非 HTTPS 环境无法写剪贴板）', 'warn');
+        }
+      } catch (ex) {
+        console.error(ex);
+        toast('生成图片失败：' + (ex.message || ex), 'err');
+      } finally {
+        if (hideRoot.parentNode) hideRoot.parentNode.removeChild(hideRoot);
+        btn.disabled = false;
+        btn.textContent = pendingPngBlob ? '再点一次复制' : '📷 复制为图片';
+      }
+    }
+    $('#oihDashCopyImg').onclick = copyImage;
     load();
   }
 })();

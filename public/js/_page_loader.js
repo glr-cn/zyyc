@@ -1,9 +1,9 @@
 // ---------- 重页面 JS 懒加载（性能优化）----------
 // 原理：28 个 <script> 同步阻塞首屏 → 改为核心脚本加 defer + 重页面脚本在 tabs.open() 首次调用时才注入
-// 覆盖：cloud, signoff, customers, orders, inventory, workhours(4仓),
+// 覆盖：customers, orders, inventory, workhours(4仓),
 //       charts, analytics, dashboard, users, roles, logistics-quotes,
 //       smart-quote, smart-quote-history, tools-*, permission-tree,
-//       log-center(6页), data-migration, menu-sort
+//       log-center(6页), menu-sort
 // 用法：tabs.js open() 里 await ERP.ensurePageScript(pageId)
 (function () {
   // pageId → JS 文件（相对路径，挂在 head）
@@ -22,11 +22,21 @@
     order_dashboard:  'js/orders-module.js',
     // 独立订单导入分析模块（新）
     oih_import:       'js/order-import-hub.js',
+    // 单据 · 调拨单（在线表格）
+    transfer_note:    'js/transfer-notes.js',
+    // 顶级直达主菜单：盘点单（已上线：导入清洗→A4打印→归档）/ 西玛京东单（占位）
+    stocktake:        'js/stocktake.js',
+    stocktake_wdt:    'js/stocktake.js', // 复用同一份脚本（同一文件只加载一次）
+    stocktake_archive: 'js/stocktake-archive.js', // 2026-11-26 独立归档列表页
+    stocktake_detail: 'js/stocktake.js', // 内部详情标签，与主页面共用脚本（同一文件只加载一次）
+    sima_jd:          'js/sima-jd.js',
+    ocean_crab:       'js/ocean-crab.js',
     // 工时（4 个仓 pageId 共用同一 workhours.js）
     wh_lh:          'js/workhours.js',
     wh_jx:          'js/workhours.js',
     wh_sy:          'js/workhours.js',
     wh_ky:          'js/workhours.js',
+    wh_return_wh:   'js/workhours.js', // ★ 退货仓（第5仓，仅退货工时）
     // 基础资料子页
     customers:      'js/customers.js',
     cust_wh:        'js/customers.js',
@@ -40,6 +50,7 @@
     roles:          'js/roles.js',
     // 物流报价
     logi_quotes:    'js/logistics-quotes.js',
+    shops:          'js/shops.js',
     // 智能测算（依赖 smart-quote-history.js）
     smart_quote:    'js/smart-quote.js',
     smart_quote_history: 'js/smart-quote-history.js',
@@ -54,10 +65,13 @@
     log_system:     'js/log-center.js',
     log_all:        'js/log-center.js',
     // 系统专用（仅 super_admin）
-    data_migration: 'js/data-migration.js',
     menu_sort:      'js/menu-sort.js',
     // 系统设置（物流映射配置等）
     settings:       'js/settings.js',
+    // 回收站（删除留档 / 恢复 / 彻底删除）
+    recycle_bin:    'js/recycle-bin.js',
+    // 充值记录（快递充值 + 客户充值，单页双 Tab）
+    recharge_records: 'js/recharge-records.js',
   };
 
   // 已加载的脚本文件集合（按文件路径去重，同一文件多 pageId 只加载一次）
@@ -70,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=45';  // 2026-11-21 → 流式导入（浏览器解析+分批上传），根治 FaaS 大文件崩溃掉线
+  const BUILD_VERSION = 'v=209'; // 2026-11-28 → 充值记录新页面（快递充值+客户充值+库存统计）
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {
@@ -81,7 +95,7 @@
 
     _promises[src] = new Promise((resolve, reject) => {
       const el = document.createElement('script');
-      el.src = src + '?' + (src === 'js/workhours.js' ? 'v=36' : BUILD_VERSION);       // ★ 固定版本号 → 浏览器缓存 24h
+      el.src = src + '?' + (src === 'js/workhours.js' ? 'v=45' : BUILD_VERSION);       // ★ 固定版本号 → 浏览器缓存 24h（v=45: 退货仓第5仓）
       el.dataset.pageSrc = src;
       el.async = true;  // 异步注入
       el.onload = () => { _loaded.add(src); resolve(); };

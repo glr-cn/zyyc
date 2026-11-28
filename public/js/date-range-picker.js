@@ -80,6 +80,11 @@
       this.draft = { start: '', end: '' };
       this.viewMonth = startOfMonth(parse(this.value.startDate || iso(new Date())));
       this.onChange = typeof o.onChange === 'function' ? o.onChange : null;
+      // 数据完整度标注（可选）：o.coverageProvider({startDate,endDate}) → Promise<{days:{'yyyy-MM-dd':{count,full}}}>
+      // 只有看板等页面注册了 provider，日历格才会按 淡绿(部分数据)/深绿(数据齐全) 标注。
+      this.coverageProvider = typeof o.coverageProvider === 'function' ? o.coverageProvider : null;
+      this.coverage = {};      // 缓存：{ 'yyyy-MM-dd': {count,full} }
+      this.coverageKey = '';   // 已拉取的区间，避免重复请求
       this.open = false;
       this._build();
     }
@@ -199,6 +204,9 @@
         if (hiS && ds === hiS) cls += ' drp-sel';
         if (hiE && ds === hiE) cls += ' drp-sel';
         if (hiS && hiE && ds > hiS && ds < hiE) cls += ' drp-in';
+        // 数据完整度标注：full=1 深绿；有数据但不满 淡绿；无数据不标
+        const cov = this.coverage[ds];
+        if (cov && cov.count > 0) cls += cov.full === 1 ? ' drp-cov-full' : ' drp-cov-partial';
         cells += '<button type="button" class="' + cls + '" data-date="' + ds + '">' + d + '</button>';
       }
       // 尾部 tail：用下个月开头的真实日期（淡色禁点）
@@ -214,6 +222,7 @@
 
     _renderDay() {
       const months = [this.viewMonth, addMonths(this.viewMonth, 1)];
+      this._ensureCoverage(months); // 异步拉取后重绘（无 provider 时为空操作）
       const quicks = quickRanges();
       this.panel.innerHTML =
         '<div class="drp-day">' +
@@ -275,6 +284,30 @@
         }
       }
     }
+
+    // ---------- 数据完整度标注 ----------
+    // 按当前可见两个月拉取覆盖数据；未注册 provider 时为空操作。
+    // 失败静默（标注是辅助信息，不能影响选择器本身）。
+    _ensureCoverage(months) {
+      if (!this.coverageProvider) return;
+      const start = iso(months[0]);
+      const endM = months[months.length - 1];
+      const end = iso(endOfMonth(endM));
+      const key = start + '~' + end;
+      if (this.coverageKey === key) return; // 同区间已拉过
+      this.coverageKey = key;
+      Promise.resolve(this.coverageProvider({ startDate: start, endDate: end }))
+        .then((r) => {
+          if (r && r.days) {
+            this.coverage = r.days;
+            if (this.open && this.mode === 'day') this._renderDay(); // 数据到达后重绘
+          }
+        })
+        .catch(() => { /* 静默：标注失败不影响日期选择 */ });
+    }
+
+    /** 外部数据变化（如刚归档/导入工时）后可调用，强制下次打开重拉覆盖数据 */
+    refreshCoverage() { this.coverageKey = ''; this.coverage = {}; if (this.open && this.mode === 'day') this._renderDay(); }
 
     _pickDay(s) {
       if (!this.draft.start || this.draft.end) {

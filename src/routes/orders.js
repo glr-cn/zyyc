@@ -18,8 +18,24 @@ const {
 const ordersQuery = require('../services/ordersQuery');
 const expressRegion = require('../services/expressRegion');
 const auditLog = require('../services/auditLog');
+const { sendServerError } = require('../utils/errorResponse');
+const { escLike } = require('../utils/likeEscape');
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
+// ★ 修复 M7-backend：上传加扩展名 + 魔数双重校验（xlsx=PK\x03\x04 / xls=D0CF11E0），
+//   与 threeHours/smart-quote/customerImport 口径一致，挡住伪装扩展名的任意文件。
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 100 * 1024 * 1024 },
+  fileFilter(req, file, cb) {
+    if (!/\.(xlsx|xls)$/i.test(file.originalname || '')) {
+      return cb(new Error('仅支持 .xlsx / .xls 文件'));
+    }
+    cb(null, true);
+  },
+});
+function isExcelBuffer(buf) {
+  return !!(buf && buf.length > 4 && ((buf[0] === 0x50 && buf[1] === 0x4b) || (buf[0] === 0xd0 && buf[1] === 0xcf)));
+}
 const UNITS = ['件', '箱', '托', '公斤'];
 
 // 订单查询模块：确保 to_district 列存在（幂等，先于任何查询/导入）
@@ -85,30 +101,6 @@ router.use(readonlyGate);
   }
 })();
 
-// 辅助：按方案 + 省 + 市 → 返回有效 region_class
-function effectiveClass(planId, province, city) {
-  if (!province) return '正常';
-  // 1. 方案精确覆盖（省 + 市）
-  if (planId) {
-    const ex = db.prepare(
-      'SELECT region_class FROM region_plan_overrides WHERE plan_id=? AND province=? AND city=?'
-    ).get(planId, province, city);
-    if (ex) return ex.region_class;
-    const prov = db.prepare(
-      'SELECT region_class FROM region_plan_overrides WHERE plan_id=? AND province=? AND city IS NULL'
-    ).get(planId, province);
-    if (prov) return prov.region_class;
-  }
-  // 2. shentong_region_class 精确
-  if (city) {
-    const ex = db.prepare('SELECT region_class FROM shentong_region_class WHERE province=? AND city=?').get(province, city);
-    if (ex) return ex.region_class;
-  }
-  const prov = db.prepare('SELECT region_class FROM shentong_region_class WHERE province=? AND city IS NULL').get(province);
-  if (prov) return prov.region_class;
-  return '正常';
-}
-
 // --- GET /api/orders/region-plans — 列出所有方案及其覆盖条数 ---
 router.get('/region-plans', menuGate('order_import'), (req, res) => {
   const plans = db.prepare(`
@@ -142,7 +134,10 @@ router.put('/region-plans/:id', menuGate('order_import'), (req, res) => {
   const plan = db.prepare('SELECT * FROM region_plans WHERE id=?').get(id);
   if (!plan) return res.status(404).json({ error: '方案不存在' });
 
-  const tx = db.transaction(() => {
+  // ★ 修复 F1：db 是 src/db/index.js:259 的包装对象，没有 .transaction 方法。
+  //   改用与 migrateCustomersRemoveUnique.js 相同的手写 BEGIN/COMMIT/ROLLBACK 事务。
+  try {
+    db.exec('BEGIN');
     // 方案基本信息
     const name = String(req.body.name || plan.name).trim();
     const description = req.body.description != null
@@ -165,11 +160,10 @@ router.put('/region-plans/:id', menuGate('order_import'), (req, res) => {
         ins.run(id, prov, o.city ? String(o.city).trim() : null, cls);
       }
     }
-  });
-  try {
-    tx();
+    db.exec('COMMIT');
     res.json({ ok: true });
   } catch (e) {
+    try { db.exec('ROLLBACK'); } catch (_) { /* 事务可能未开启 */ }
     res.status(400).json({ error: '更新失败：' + e.message });
   }
 });
@@ -180,12 +174,17 @@ router.post('/region-plans/:id/default', menuGate('order_import'), (req, res) =>
   if (!id) return res.status(400).json({ error: '无效方案 ID' });
   const plan = db.prepare('SELECT * FROM region_plans WHERE id=?').get(id);
   if (!plan) return res.status(404).json({ error: '方案不存在' });
-  const tx = db.transaction(() => {
+  // ★ 修复 F1：同上，改手写事务并补 try/catch（原来抛 TypeError 冒泡成 500）
+  try {
+    db.exec('BEGIN');
     db.prepare('UPDATE region_plans SET is_default=0').run();
     db.prepare('UPDATE region_plans SET is_default=1 WHERE id=?').run(id);
-  });
-  tx();
-  res.json({ ok: true });
+    db.exec('COMMIT');
+    res.json({ ok: true });
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch (_) { /* 事务可能未开启 */ }
+    res.status(400).json({ error: '设置默认方案失败：' + e.message });
+  }
 });
 
 // --- DELETE /api/orders/region-plans/:id — 删除方案（默认方案不可删）---
@@ -248,7 +247,7 @@ router.get('/import-history', auth, menuGate('order_import'), (req, res) => {
     res.json({ limit: IMPORT_HISTORY_LIMIT, list });
   } catch (e) {
     console.error('[orders/import-history] 异常:', e);
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e);
   }
 });
 
@@ -262,8 +261,8 @@ router.get('/', menuGate('order_dashboard'), (req, res) => {
   const scope = ownerScope(req);
   if (scope.sql) { where.push(scope.sql); params.push(...scope.params); }
   if (q) {
-    where.push('(order_no LIKE ? OR owner_name LIKE ?)');
-    const like = `%${q}%`;
+    where.push('(order_no LIKE ? ESCAPE char(92) OR owner_name LIKE ? ESCAPE char(92))');
+    const like = `%${escLike(q)}%`;
     params.push(like, like);
   }
   const w = where.length ? 'WHERE ' + where.join(' AND ') : '';
@@ -303,7 +302,7 @@ router.get('/query', auth, menuGate('order_dashboard'), (req, res) => {
     const result = ordersQuery.queryPage(db, filters, page, pageSize, ownerScope(req));
     res.json({ ...result, date_ignored: !!(filters.q && (filters.start || filters.end)) });
   } catch (e) {
-    res.status(500).json({ error: '查询失败：' + e.message });
+    sendServerError(res, e);
   }
 });
 
@@ -323,7 +322,7 @@ router.get('/query/facets', auth, menuGate('order_dashboard'), (req, res) => {
       waybill_types: ordersQuery.facetWaybillTypes(db),
     });
   } catch (e) {
-    res.status(500).json({ error: '获取下拉数据失败：' + e.message });
+    sendServerError(res, e);
   }
 });
 
@@ -366,7 +365,7 @@ router.get('/query/export', auth, menuGate('order_dashboard'), (req, res) => {
     res.send(buf);
   } catch (e) {
     console.error('[orders-query] 导出失败:', e);
-    res.status(500).json({ error: '导出失败：' + e.message });
+    sendServerError(res, e);
   }
 });
 
@@ -452,7 +451,7 @@ router.get('/template', menuGate('order_import'), (req, res) => {
     res.send(buf);
   } catch (e) {
     console.error('[orders] 模板生成失败:', e);
-    res.status(500).json({ error: '模板生成失败：' + e.message });
+    sendServerError(res, e);
   }
 });
 
@@ -513,7 +512,7 @@ router.get('/stats/waybill', auth, menuGate('order_dashboard'), (req, res) => {
     res.json({ filters: f, rows, ...buildMatrix(rows) });
   } catch (e) {
     console.error('[orders/stats-waybill] 异常:', e);
-    res.status(500).json({ error: '统计失败：' + e.message });
+    sendServerError(res, e);
   }
 });
 
@@ -545,7 +544,7 @@ router.get('/stats/waybill/export', auth, menuGate('order_dashboard'), (req, res
     res.send(buf);
   } catch (e) {
     console.error('[orders/stats-waybill-export] 异常:', e);
-    res.status(500).json({ error: '导出失败：' + e.message });
+    sendServerError(res, e);
   }
 });
 
@@ -561,6 +560,10 @@ router.get('/platforms', auth, menuGate('order_import'), (req, res) => {
 // multipart fields: file(必填), platform(必填，WMS_PLATFORMS 之一)
 router.post('/import', auth, menuGate('order_import'), upload.single('file'), (req, res) => {
   if (!req.file) return res.status(400).json({ error: '请上传 Excel 文件' });
+  // ★ 修复 M7-backend：魔数校验（fileFilter 只挡扩展名，这里挡仅改后缀的文本/CSV）
+  if (!isExcelBuffer(req.file.buffer)) {
+    return res.status(400).json({ error: '文件格式不对：请上传真正的 .xlsx / .xls Excel 文件' });
+  }
   const platform = String(req.body.platform || '').trim();
   if (!platform) return res.status(400).json({ error: '请选择来源平台' });
   if (!WMS_PLATFORMS.includes(platform))
@@ -575,7 +578,7 @@ router.post('/import', auth, menuGate('order_import'), upload.single('file'), (r
     res.json(result);
   } catch (e) {
     console.error('[orders/import] 异常:', e);
-    res.status(500).json({ error: '导入失败：' + e.message });
+    sendServerError(res, e);
   }
 });
 
@@ -614,7 +617,7 @@ router.post('/region-recalc', auth, menuGate('order_import'), (req, res) => {
     res.json({ ok: true, start, end, total: r.total, updated: r.updated });
   } catch (e) {
     console.error('[orders/region-recalc] 异常:', e);
-    res.status(500).json({ error: e.message || '更新失败，请稍后重试' });
+    sendServerError(res, e);
   }
 });
 
@@ -685,6 +688,9 @@ router.get('/dashboard', auth, menuGate('order_import'), (req, res) => {
   if (cls && ['大偏远', '小偏远', '正常'].includes(cls)) sqlParams.push(cls);
 
   try {
+    // ★ 2026-11-23 代码优化：三处查询统一复用 effectiveSQL（原来 effective CTE + 4 个 LEFT JOIN
+    //   复制三遍，改一处漏两处的风险高）。province 列由 effectiveSQL 的 o.to_province AS province 提供；
+    //   明细所需的 customer_name 通过外层 LEFT JOIN customers 补上，避免重复整段 CTE。
     // 地区分类 × 平台聚合（effectiveSQL 内层返回明细，此处显式 COUNT 聚合）
     const agg = db.prepare(`
       SELECT effective_class, wms_platform, COUNT(*) AS cnt
@@ -695,44 +701,18 @@ router.get('/dashboard', auth, menuGate('order_import'), (req, res) => {
     // 省份 × 地区分类聚合（用于 3 个省占比区块）
     const provinceAgg = db.prepare(`
       SELECT effective_class, province, COUNT(*) AS cnt
-      FROM (
-        WITH effective AS (
-          SELECT o.*, o.to_province AS province,
-            COALESCE(plan_exact.region_class, plan_prov.region_class,
-              CASE WHEN o.region_class IN ('大偏远','小偏远','正常','其他') THEN o.region_class END,
-              st_exact.region_class, st_prov.region_class, '正常') AS effective_class
-          FROM orders o
-          ${planExactJoin}
-          ${planProvJoin}
-          LEFT JOIN shentong_region_class st_exact ON st_exact.province = o.to_province AND st_exact.city = o.to_city
-          LEFT JOIN shentong_region_class st_prov  ON st_prov.province  = o.to_province AND st_prov.city IS NULL
-          ${w}
-        )
-        SELECT * FROM effective
-        ${cls && ['大偏远', '小偏远', '正常'].includes(cls) ? 'WHERE effective_class = ?' : ''}
-      )
+      FROM (${effectiveSQL})
       GROUP BY effective_class, province
     `).all(...sqlParams);
 
-    // 明细（limit 500，后端带 effective_class）
+    // 明细（limit 500，后端带 effective_class；customer_name 在外层 JOIN 补）
     const details = db.prepare(`
-      WITH effective AS (
-        SELECT o.order_id, o.order_no, o.owner_name, o.ship_quantity, o.unit,
-               o.order_date, o.payment_status, o.wms_platform,
-               o.to_province, o.to_city, c.company_name AS customer_name,
-               COALESCE(plan_exact.region_class, plan_prov.region_class,
-                 CASE WHEN o.region_class IN ('大偏远','小偏远','正常','其他') THEN o.region_class END,
-                 st_exact.region_class, st_prov.region_class, '正常') AS effective_class
-        FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id
-        ${planExactJoin}
-        ${planProvJoin}
-        LEFT JOIN shentong_region_class st_exact ON st_exact.province = o.to_province AND st_exact.city = o.to_city
-        LEFT JOIN shentong_region_class st_prov  ON st_prov.province  = o.to_province AND st_prov.city IS NULL
-        ${w}
-      )
-      SELECT * FROM effective
-      ${cls && ['大偏远', '小偏远', '正常'].includes(cls) ? 'WHERE effective_class = ?' : ''}
-      ORDER BY order_date DESC, order_id DESC
+      SELECT e.order_id, e.order_no, e.owner_name, e.ship_quantity, e.unit,
+             e.order_date, e.payment_status, e.wms_platform,
+             e.to_province, e.to_city, c.company_name AS customer_name, e.effective_class
+      FROM (${effectiveSQL}) e
+      LEFT JOIN customers c ON e.customer_id = c.customer_id
+      ORDER BY e.order_date DESC, e.order_id DESC
       LIMIT 500
     `).all(...sqlParams);
 
@@ -772,7 +752,7 @@ router.get('/dashboard', auth, menuGate('order_import'), (req, res) => {
     });
   } catch (e) {
     console.error('[orders/dashboard] 异常:', e);
-    res.status(500).json({ error: '看板查询失败：' + e.message });
+    sendServerError(res, e);
   }
 });
 

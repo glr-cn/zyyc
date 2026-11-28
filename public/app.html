@@ -7,7 +7,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%231b2a4a'/%3E%3Ctext x='32' y='45' font-size='36' font-family='Microsoft YaHei,sans-serif' font-weight='700' fill='%23ffffff' text-anchor='middle'%3E%E4%BD%90%3C/text%3E%3C/svg%3E">
   <!-- 统一版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable -->
   <!-- 版本升级时改 ?v=N → URL 变化 → 浏览器自动下载新版本（完美 cache-busting） -->
-  <link rel="stylesheet" href="css/style.css?v=11">
+  <link rel="stylesheet" href="css/style.css?v=35">
 </head>
 <body>
   <div id="app" class="layout" style="display:none">
@@ -23,35 +23,35 @@
       <!-- 单行顶部 Header：左 Tab 标签栏 | 右 用户信息 + 退出（品牌区已移除，避免与首个 Tab 混淆） -->
       <header class="app-header">
         <div class="tabbar" id="tabbar"></div>
-        <div class="user"><span id="cloudState" class="cloud-state" title="云空间状态">云空间检测中…</span><button id="uname" class="uname-btn" type="button" title="点击修改密码"></button><button id="logout">退出</button></div>
+        <div class="user"><button id="uname" class="uname-btn" type="button" title="点击修改密码"></button><button id="logout">退出</button></div>
       </header>
       <section class="content" id="content"></section>
     </div>
   </div>
-  <!-- 云服务 SDK（CDN 全局 WorkBuddyCloud；必须先加载） -->
-  <script src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-cloud-sdk@dev/lib/index.global.js"></script>
-
   <!-- ============================================================ -->
   <!-- 【核心脚本】首屏必须的——加 defer 让浏览器并行下载 + 不阻塞 HTML 解析 -->
   <!-- defer 脚本保证按 DOM 出现顺序执行，async 不保证，故核心脚本用 defer -->
   <!-- 统一 ?v=8：版本不变 → 浏览器 24h disk cache → 首屏 ~100ms；版本变 → 强制下载 -->
   <!-- ============================================================ -->
-  <script defer src="js/api.js?v=9"></script>              <!-- v9 关键操作保护期：导入中禁止 401 强制跳登录/版本强制刷新 -->
-  <script defer src="js/date-range-picker.js?v=7"></script>
+  <script defer src="js/core.js?v=15"></script>            <!-- ★ C层：ERP.esc/fmt/today + promptPassword + stampedName导出时间戳 + 图片剪贴板 -->
+  <script defer src="js/api.js?v=11"></script>             <!-- v11：upload 支持 opts.method=PUT（充值记录编辑换图） -->
+  <script defer src="js/date-range-picker.js?v=8"></script>
   <script defer src="js/auth.js?v=7"></script>           <!-- 认证逻辑（tabs/app 都依赖） -->
-  <script defer src="js/menu.js?v=9"></script>           <!-- 菜单渲染（sidebar/nav）· v9 新增 oih_import -->
+  <script defer src="js/menu.js?v=17"></script>          <!-- 菜单渲染 · v17 新增充值记录顶级直达菜单 -->
   <script defer src="js/_lib-lazy.js?v=7"></script>      <!-- 第三方库懒加载（xlsx/html-to-image） -->
-  <script defer src="js/_page_loader.js?v=11"></script>   <!-- 重页面脚本懒加载（新增 oih_import → js/order-import-hub.js） -->
-  <script defer src="js/tabs.js?v=9"></script>           <!-- PAGE_META 定义 + tabs 实例 · v9 新增 oih_import -->
-  <script defer src="js/app.js?v=8"></script>             <!-- 入口（登录态检查 + 初始化 tabs + 渲染菜单） -->
+  <script defer src="js/_page_loader.js?v=37"></script>   <!-- 重页面脚本懒加载（版本随 BUILD_VERSION 一起升，避免 loader 本身被 24h immutable 缓存） -->
+  <script defer src="js/tabs.js?v=18"></script>          <!-- PAGE_META 定义 + tabs 实例 · v18 新增充值记录标签 -->
+
+
+  <script defer src="js/app.js?v=10"></script>            <!-- 入口（登录态检查 + 初始化 tabs + 渲染菜单）· v10 继承 stocktake_detail 权限 -->
 
   <!-- ============================================================ -->
   <!-- 【重页面脚本】首次点开对应页面时才由 _page_loader.js 动态注入 -->
   <!-- 以下脚本已移至 _page_loader.js 的 MAP 中，由 tabs.open() 按需加载 -->
-  <!-- cloud.js / signoff.js / customers.js / orders.js / inventory.js / workhours.js / -->
+  <!-- customers.js / orders.js / inventory.js / workhours.js / -->
   <!-- analytics.js / dashboard.js / users.js / roles.js / logistics-quotes.js / smart-quote.js / -->
   <!-- tools-split-no.js / tools-barcode-embed.js / permission-tree.js / log-center.js / -->
-  <!-- data-migration.js / menu-sort.js -->
+  <!-- menu-sort.js -->
   <!-- 动态注入时也带 ?v=7，浏览器对它也用 24h disk cache（首次加载后下次瞬开） -->
   <!-- ============================================================ -->
 

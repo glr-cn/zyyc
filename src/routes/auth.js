@@ -37,7 +37,7 @@ function authPayload(u) {
     role_id: u.role_id,
     menus: menuService.getMenuTree(role),
     permissions: menuService.permissionsOf(role),
-    menu_version: 9,   // 与 public/js/menu.js 的 ERP.MENU_SCHEMA_VERSION 保持一致（新增 oih_import 菜单 → +1）
+    menu_version: 19, // ★ v19 = 充值记录顶级直达菜单；v18 = 盘点单管理分组加独立子菜单「归档记录」
   };
 }
 
@@ -50,6 +50,12 @@ router.post('/login', rules.login, validate(400), (req, res) => {
   if (!u || !bcrypt.compareSync(password, u.password_hash)) {
     logger.warn('登录失败', { username, ip: req.ip });
     return res.status(401).json({ error: '用户名或密码错误' });
+  }
+  // ★ 记录最后登录时间（本地时间，与 created_at 同口径）；失败不阻断登录
+  try {
+    db.prepare("UPDATE users SET last_login_at = datetime('now','localtime') WHERE user_id=?").run(u.user_id);
+  } catch (e) {
+    logger.warn('写入最后登录时间失败（不阻断登录）', { userId: u.user_id, error: e.message });
   }
   logger.info('用户登录', { userId: u.user_id, username: u.username, ip: req.ip });
   res.json(authPayload(u));
@@ -76,6 +82,11 @@ router.post('/register', (req, res) => {
     user: { user_id: info.lastInsertRowid, username, display_name: display_name || username },
     after: { user_id: Number(info.lastInsertRowid), username, display_name: display_name || username, role: '超级管理员' },
   });
+  // 首个超管注册后即进入系统，视作首次登录；写入失败不阻断
+  try {
+    db.prepare("UPDATE users SET last_login_at = datetime('now','localtime') WHERE user_id=?").run(info.lastInsertRowid);
+    u.last_login_at = db.prepare('SELECT last_login_at FROM users WHERE user_id=?').get(info.lastInsertRowid).last_login_at;
+  } catch (e) { /* ignore */ }
   res.json(authPayload(u));
 });
 

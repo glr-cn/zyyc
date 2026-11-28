@@ -133,10 +133,11 @@ assert(workCat.groups.length === 2, '工时菜单含「录入/汇总」两个分
 const luru = workCat.groups[0], huizong = workCat.groups[1];
 assert(luru.title === '录入' && huizong.title === '汇总', '分组标题为 录入/汇总');
 const whPages = luru.items.map((it) => it.page);
-assert(JSON.stringify(whPages) === JSON.stringify(['wh_lh', 'wh_jx', 'wh_sy', 'wh_ky']),
-  '录入组按仓库拆分为 4 个子菜单（wh_lh/wh_jx/wh_sy/wh_ky）');
-assert(luru.items[0].label === '龙湖仓工时管理' && luru.items[3].label === '开元仓工时管理',
-  '子菜单标题带仓库名（如「龙湖仓工时管理」）');
+assert(JSON.stringify(whPages) === JSON.stringify(['wh_lh', 'wh_jx', 'wh_sy', 'wh_ky', 'wh_return_wh']),
+  '录入组按仓库拆分为 5 个子菜单（含退货仓 wh_return_wh）');
+assert(luru.items[0].label === '龙湖仓工时管理' && luru.items[3].label === '开元仓工时管理'
+  && luru.items[4].label === '退货仓工时管理',
+  '子菜单标题带仓库名（如「退货仓工时管理」）');
 assert(huizong.items.length === 1 && huizong.items[0].page === 'analytics', '汇总组保留「工时汇总」');
 assert(!ERP.MENU.some((c) => c.groups.some((g) => g.items.some((it) => it.page === 'workhours'))),
   '旧的统一「工时管理」入口已从菜单移除');
@@ -166,6 +167,7 @@ const TREE_FULL = [
     node(502, 'wh_jx', '佳新仓工时管理', 'wh_jx', '录入'),
     node(503, 'wh_sy', '速远仓工时管理', 'wh_sy', '录入'),
     node(504, 'wh_ky', '开元仓工时管理', 'wh_ky', '录入'),
+    node(507, 'wh_return_wh', '退货仓工时管理', 'wh_return_wh', '录入'),
     node(505, 'analytics', '工时汇总', 'analytics', '汇总'),
   ]}),
 ];

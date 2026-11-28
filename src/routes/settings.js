@@ -25,6 +25,7 @@ const { roleGate } = require('../middleware/rbac');
 const expressMap = require('../services/expressMap');
 const expressRegion = require('../services/expressRegion');
 const auditLog = require('../services/auditLog');
+const { sendServerError } = require('../utils/errorResponse');
 
 router.use(auth);
 // ★ 修复 S4：'settings' 菜单由迁移动态插入，部分库未授权会导致整页 403。
@@ -39,8 +40,8 @@ function fail(res, e) {
   const msg = e && e.message ? e.message : '操作失败';
   const isBiz = /不能为空|已存在|不存在|只能包含|不能超过|最多只能/.test(msg);
   if (isBiz) return res.status(400).json({ error: msg });
-  console.error('[settings/express-map] 异常:', e);
-  return res.status(500).json({ error: msg });
+  // ★ 修复 B5：非业务异常统一脱敏，不回显 e.message
+  return sendServerError(res, e);
 }
 
 function payload(res, items) {
@@ -51,12 +52,18 @@ function payload(res, items) {
   });
 }
 
+// ★ 2026-11-24：偏远地区规则/物流映射变更后，使「订单导入（新）」地区分析缓存失效，
+//   否则重算后的分类在看板上要等缓存自然过期才可见。
+function invalidateOihDashCache() {
+  try { db.prepare('DELETE FROM oih_dash_cache').run(); } catch (e) { /* 表不存在时忽略 */ }
+}
+
 // GET 映射列表
 router.get('/express-map', (req, res) => {
   try {
     payload(res, expressMap.getItems(db));
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e);
   }
 });
 
@@ -161,6 +168,7 @@ router.put('/region-rules/:carrier', writeGate, (req, res) => {
       '小偏远': body['小偏远'],
       '正常': body['正常'],
     });
+    invalidateOihDashCache();
     auditLog.writeLog(req, {
       table: 'express_region_rules', module: '系统设置', action: 'update',
       targetId: carrier,
@@ -173,6 +181,7 @@ router.put('/region-rules/:carrier', writeGate, (req, res) => {
           '正常': result.groups['正常'].length,
         },
         recalced: result.recalced,
+        oihRecalced: result.oihRecalced,
       },
     });
     res.json(result);
@@ -185,10 +194,11 @@ router.put('/region-rules/:carrier', writeGate, (req, res) => {
 router.delete('/region-rules/:carrier', writeGate, (req, res) => {
   try {
     const result = expressRegion.clearRules(db, req.params.carrier);
+    invalidateOihDashCache();
     auditLog.writeLog(req, {
       table: 'express_region_rules', module: '系统设置', action: 'delete',
       targetId: req.params.carrier,
-      content: { op: 'region_rules_clear', carrier: req.params.carrier, recalced: result.recalced },
+      content: { op: 'region_rules_clear', carrier: req.params.carrier, recalced: result.recalced, oihRecalced: result.oihRecalced },
     });
     res.json(result);
   } catch (e) {

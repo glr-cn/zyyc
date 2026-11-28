@@ -132,6 +132,8 @@ body { margin: 0; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", Ari
 .mega-item.active { background: #eaf1fe; color: var(--primary-d); border-left: 2px solid var(--primary); font-weight: 600; }
 .mega-item.disabled { color: #aab2bf; cursor: not-allowed; }
 .mega-item.disabled:hover { background: none; color: #aab2bf; }
+/* 飞面板菜单项下方小字描述（供"盘点单管理"这类短描述） */
+.mega-item-desc { font-size: 11px; color: #aab2bf; padding: 0 9px 4px 9px; line-height: 1.4; }
 
 /* 轻提示：层级需高于 .modal-overlay(130) —— 弹窗内操作（如保存成功）仍要能看到 toast，
    保持修复前「toast 高于弹窗」的相对关系，不因遮罩提层而倒退 */
@@ -974,6 +976,12 @@ select option:disabled { color: #aab2bf; background: #f4f6f9; font-style: italic
 .drp-cell.drp-other { color:#bbb !important; cursor:default !important; pointer-events:none !important; font-size:11px; opacity:.7; }
 .drp-cell.drp-in { background:#eaf1fe; border-radius:0; }
 .drp-cell.drp-sel { background:var(--primary); color:#fff; font-weight:600; }
+/* 数据完整度标注：淡绿=当天已有部分归档工时；深绿=四类工时全部归档齐全。优先级低于选中态。 */
+.drp-cell.drp-cov-partial { background:#d9f2dc; }
+.drp-cell.drp-cov-partial:hover { background:#c8ebcf; }
+.drp-cell.drp-cov-full { background:#8fd694; }
+.drp-cell.drp-cov-full:hover { background:#7cc985; }
+.drp-cell.drp-sel.drp-cov-partial, .drp-cell.drp-sel.drp-cov-full { background:var(--primary); color:#fff; }
 /* 底部操作条：margin-top:auto 吸附在右下角，按钮靠右 */
 .drp-foot { display:flex; align-items:center; gap:8px; margin-top:auto; padding-top:8px; border-top:1px solid var(--line); justify-content:flex-end; }
 .drp-foot button { padding:5px 14px; border:1px solid var(--line); border-radius:5px; background:var(--panel); color:var(--text); font-size:13px; cursor:pointer; }
@@ -1062,6 +1070,20 @@ select option:disabled { color: #aab2bf; background: #f4f6f9; font-style: italic
 .sn-batch-partial { border-color:#f0d9a8; background:#fffdf6; }
 .sn-batch-copied { border-color:var(--ok); box-shadow:0 0 0 3px rgba(31,157,87,.15); }
 .sn-empty { padding:36px 0; text-align:center; color:var(--muted); font-size:13px; grid-column:1/-1; border:1px dashed var(--line); border-radius:8px; }
+/* 选中批次卡片高亮 */
+.sn-batch-selected { border-color:var(--primary); box-shadow:0 0 0 2px rgba(47,111,237,.18); }
+/* 批次单号明细区（点批次卡后展示该批全部单号） */
+.sn-detail { margin-top:16px; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+.sn-detail-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:8px; }
+.sn-detail-title { font-size:13px; font-weight:600; color:var(--text); }
+.sn-detail-title b { color:var(--primary); }
+.sn-detail-meta { margin-left:8px; font-weight:400; font-size:12px; color:var(--muted); }
+.sn-detail-ops { display:flex; gap:8px; }
+.sn-detail-list { max-height:calc(10 * 1.9em); overflow-y:auto; font:13px/1.9 Consolas,Menlo,"Courier New",monospace; color:var(--text); border:1px solid var(--line); border-radius:6px; background:var(--bg, #fff); padding:4px 12px; }
+.sn-detail-list-limited { max-height:calc(10 * 1.9em + 8px); }
+.sn-detail-list:not(.sn-detail-list-limited) { max-height:none; }
+.sn-detail-row { white-space:pre; }
+.sn-detail-toggle { margin-top:8px; font-size:12px; }
 /* ========== 快捷工具 · 条码设计（内置 ZPLab iframe） ========== */
 .zplab-wrap { height:calc(100vh - 132px); min-height:640px; background:#fff; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
 .zplab-frame { display:block; width:100%; height:100%; border:0; background:#fff; }
@@ -1453,3 +1475,365 @@ button.ghost:hover { background: #f5f7fa; }
   .od-region-legend { gap: 10px; }
 }
 
+/* ============================================================================
+   ★ 订单导入（新）· 地区分布 v2 布局（2026-11-24）
+   正常地区（省份多）占主栏宽区在左；大偏远+小偏远放右侧窄栏。
+   用 .oih-dist-v2 scope，绝不影响旧订单看板的 .od-region-* 全局样式。
+   ============================================================================ */
+.oih-dist-v2 .od-region-grid { gap: 32px; }
+.oih-dist-v2 .od-region-col.main {
+  flex: 1 1 auto; min-width: 0;
+}
+.oih-dist-v2 .od-region-col.side {
+  flex: 0 0 32%; min-width: 260px;
+  display: flex; flex-direction: column; gap: 24px;
+}
+/* 侧栏省份名收窄（偏远省份多为全称，如「内蒙古自治区」），保证进度条仍有空间 */
+.oih-dist-v2 .od-region-col.side .od-region-name { flex: 0 0 96px; font-size: 12px; }
+.oih-dist-v2 .od-region-col.side .od-region-val { flex: 0 0 52px; font-size: 12px; }
+.oih-dist-v2 .od-region-col.side .od-region-pct { flex: 0 0 44px; font-size: 11px; }
+.oih-dist-v2 .od-region-col.side .od-region-group-title { font-size: 14px; margin-bottom: 10px; }
+/* 主栏正常地区保持宽进度条 */
+.oih-dist-v2 .od-region-col.main .od-region-name { flex: 0 0 96px; }
+@media (max-width: 1180px) {
+  .oih-dist-v2 .od-region-grid { gap: 20px; }
+  .oih-dist-v2 .od-region-col.side { flex-basis: 34%; min-width: 230px; }
+}
+@media (max-width: 900px) {
+  .oih-dist-v2 .od-region-grid { flex-direction: column; gap: 26px; }
+  .oih-dist-v2 .od-region-col.main, .oih-dist-v2 .od-region-col.side { flex: 1 1 auto; width: 100%; }
+  .oih-dist-v2 .od-region-col.side { gap: 20px; }
+}
+/* ========== 占位页（盘点单 / 西玛京东单） ========== */
+.placeholder-page { display:flex; align-items:center; justify-content:center; min-height:60vh; padding:24px; }
+.placeholder-card { max-width:560px; background:#fff; border:1px solid #e5e7eb; border-radius:12px; padding:40px 48px; text-align:center; box-shadow:0 4px 20px rgba(0,0,0,.04); }
+.placeholder-icon { font-size:56px; line-height:1; margin-bottom:16px; }
+.placeholder-card h2 { margin:0 0 6px; font-size:24px; color:#1f2937; }
+.placeholder-lead { margin:0 0 20px; color:#b45309; font-weight:600; font-size:15px; }
+.placeholder-desc { color:#4b5563; font-size:14px; line-height:1.7; }
+.placeholder-list { text-align:left; display:inline-block; margin:8px 0 16px; padding-left:22px; color:#374151; font-size:14px; line-height:2; }
+.placeholder-note { color:#9ca3af; font-size:12px; margin-top:8px; }
+
+/* ========== 单据 · 调拨单（在线表格） ========== */
+.tn-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:10px; flex-wrap:wrap; }
+.tn-desc { color:#6b7280; font-size:13px; }
+.tn-actions { display:flex; gap:8px; }
+.tn-table-wrap { overflow-x:auto; }
+.tn-table { table-layout:fixed; width:100%; min-width:950px; }
+.tn-table th, .tn-table td { border:1px solid #e3e8ef; text-align:center; vertical-align:middle; padding:6px 4px; font-size:13px; word-break:break-all; }
+.tn-table th { background:#f4f6fa; font-weight:600; color:#374151; }
+.tn-input { width:100%; border:1px solid transparent; background:transparent; text-align:center; font:inherit; padding:4px; border-radius:3px; }
+.tn-input:hover { border-color:#d1d5db; }
+.tn-input:focus { border-color:#2f6fed; background:#fff; outline:none; }
+.tn-input[type=date] { font-size:12px; }
+.tn-ro { display:inline-block; min-width:30px; }
+.tn-table .ops { white-space:nowrap; }
+.tn-del { color:#dc2626; border:1px solid #fecaca; background:#fff; border-radius:4px; padding:3px 8px; cursor:pointer; font-size:12px; }
+.tn-del:hover { background:#fef2f2; }
+.tn-pending { background:#fff7e6; border:1px solid #ffd591; color:#ad6800; padding:6px 12px; border-radius:4px; margin-bottom:8px; font-size:13px; }
+.tn-toolbar { gap:10px; align-items:center; flex-wrap:wrap; }
+.tn-status-label { color:#374151; font-size:13px; }
+.tn-status-label select { margin-left:4px; padding:3px 6px; border:1px solid #d1d5db; border-radius:4px; }
+.tn-owner { color:#1d4ed8; }
+.tn-save, .tn-edit { border:1px solid #86efac; background:#f0fdf4; color:#15803d; border-radius:4px; padding:3px 8px; cursor:pointer; font-size:12px; margin-right:4px; }
+.tn-save:hover, .tn-edit:hover { background:#dcfce7; }
+.tn-st-arch { color:#15803d; font-weight:600; font-size:12px; }
+.tn-st-pend { color:#b45309; font-size:12px; }
+.tn-st-by { font-size:11px; line-height:1.2; display:inline-block; margin-top:2px; }
+.tn-req { color:#dc2626; font-weight:700; }
+
+/* ========== 盘点单（导入清洗分析→A4打印→归档） ========== */
+.st-page { padding:4px 0; }
+.st-toolbar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px; }
+.st-file-btn { position:relative; display:inline-block; padding:7px 14px; background:#409eff; color:#fff; border-radius:4px; font-size:13px; cursor:pointer; }
+.st-file-btn:hover { background:#337ecc; }
+.st-btn { padding:7px 13px; border:1px solid #d1d5db; background:#fff; color:#374151; border-radius:4px; font-size:13px; cursor:pointer; }
+.st-btn:hover { background:#f3f4f6; }
+.st-btn.primary { background:#67c23a; border-color:#67c23a; color:#fff; }
+.st-btn.primary:hover { background:#5daf34; }
+.st-btn.ghost { color:#6b7280; }
+.st-btn.small { padding:4px 10px; font-size:12px; }
+.st-sep { width:1px; height:20px; background:#e5e7eb; margin:0 2px; }
+/* ★ 2026-11-27：库位编码规则缩略图（工具栏右侧框选区域，常驻显示） */
+.st-loc-rule-wrap { margin-left:auto; display:flex; flex-direction:column; align-items:center; gap:2px; cursor:zoom-in; }
+.st-loc-rule-thumb { height:56px; width:auto; border:1px solid #d1d5db; border-radius:4px; display:block; object-fit:contain; background:#fff; }
+.st-loc-rule-thumb:hover { border-color:#409eff; box-shadow:0 0 0 2px rgba(64,158,255,.15); }
+.st-loc-rule-cap { font-size:11px; color:#6b7280; }
+/* 库位编码规则大图查看器：全屏遮罩 + 等比适配（contain）+ 滚轮缩放 + 拖拽 */
+.st-lrv-overlay { position:fixed; inset:0; z-index:3000; background:rgba(15,23,42,.92); display:flex; flex-direction:column; }
+.st-lrv-bar { flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; padding:10px 16px; background:rgba(15,23,42,.9); }
+.st-lrv-title { color:#e2e8f0; font-size:13px; }
+.st-lrv-close { border:none; background:none; color:#e2e8f0; font-size:22px; line-height:1; cursor:pointer; padding:0 6px; }
+.st-lrv-close:hover { color:#fff; }
+.st-lrv-stage { flex:1 1 auto; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+.st-lrv-img { max-width:100%; max-height:100%; width:auto; height:auto; object-fit:contain; transform-origin:center center; cursor:grab; user-select:none; -webkit-user-drag:none; }
+.st-label { font-size:13px; color:#374151; display:inline-flex; align-items:center; gap:4px; }
+.st-radio { font-size:13px; color:#374151; cursor:pointer; display:inline-flex; align-items:center; gap:3px; }
+.st-only-loc { display:inline; }  /* 已废弃：st-mode-gone 接管 */
+.st-mode-gone { display:none !important; }  /* ★ 货品盘点时隐藏库位相关行（来回切换不丢勾选） */
+.st-ck { font-size:13px; color:#374151; cursor:pointer; display:inline-flex; align-items:center; gap:3px; }
+.st-num { width:64px; padding:4px 6px; border:1px solid #d1d5db; border-radius:4px; font-size:13px; }
+/* 导入进度条：0→100%，100% 才算导入成功（未满时「分析」按钮禁用） */
+.st-progress { position:relative; display:inline-flex; align-items:center; justify-content:center; width:110px; height:22px; background:#e5e7eb; border-radius:11px; overflow:hidden; font-size:12px; color:#374151; }
+.st-progress-bar { position:absolute; left:0; top:0; height:100%; width:0; background:#67c23a; transition:width .25s ease; }
+.st-progress.running .st-progress-bar { background:#409eff; }
+.st-progress-txt { position:relative; z-index:1; font-weight:600; }
+.st-btn[disabled] { opacity:.55; cursor:not-allowed; }
+.st-btn[disabled]:hover { background:#fff; }
+/* 通道打印「反选」小按钮 */
+.st-invert { padding:2px 8px; border:1px solid #c0c4cc; background:#fff; color:#606266; border-radius:3px; font-size:12px; cursor:pointer; }
+.st-invert:hover { background:#f3f4f6; color:#409eff; border-color:#409eff; }
+/* 不属于当前所选库位类型的通道/层高：置灰不可选 */
+.st-ck-dis { color:#c0c4cc !important; cursor:not-allowed; }
+.st-ck-dis input[type="checkbox"] { cursor:not-allowed; opacity:.5; }
+.st-ck-dis:hover { color:#c0c4cc !important; }
+/* 汇总行的可用数量合计 */
+.st-sum-qty { margin-left:10px; padding:1px 8px; background:#ecf5ff; border:1px solid #b3d8ff; border-radius:10px; color:#1d4ed8; }
+.st-sum-qty b { font-size:14px; color:#c2410c; }
+.st-warn { background:#fff7e6; border:1px solid #ffd591; color:#ad6800; padding:8px 12px; border-radius:4px; font-size:12px; line-height:1.7; margin-bottom:10px; }
+.st-summary { color:#4b5563; font-size:13px; margin-bottom:8px; }
+/* 打印方式条件栏（通道/单双分打/层高） */
+/* ★ 2026-11-25：打印方式/通道打印/层高打印 各占一行 */
+.st-pmode { display:flex; flex-direction:column; gap:6px; background:#f8fafc; border:1px solid #e5e7eb; border-radius:6px; padding:8px 10px; margin-bottom:10px; }
+.st-pmode-row { display:flex; align-items:center; gap:9px; flex-wrap:wrap; min-height:22px; }
+.st-pmode-row .st-label { min-width:76px; }
+.st-pm-empty { color:#9ca3af; font-size:12px; }
+.st-pm-tip { color:#9ca3af; font-size:11px; }
+/* 打印次数提醒色（仅分析界面，不影响打印）：1次淡绿 / 2次深绿 / 3次及以上红 */
+.st-table tr.st-row-p1 td { background:#d9f2dc; }
+.st-table tr.st-row-p2 td { background:#8fd694; }
+.st-table tr.st-row-p3 td { background:#ff0000; color:#fff; }
+.st-table td.st-pc { font-weight:600; color:#374151; }
+.st-preview { overflow-x:auto; border:1px solid #e5e7eb; border-radius:6px; }
+.st-table { width:100%; min-width:980px; border-collapse:collapse; font-size:12px; }
+.st-table th, .st-table td { border:1px solid #e3e8ef; padding:6px 6px; text-align:center; word-break:break-all; }
+.st-table th { background:#f4f6fa; font-weight:600; color:#374151; position:sticky; top:0; }
+.st-table td:nth-child(3) { text-align:left; }
+.st-empty { color:#9ca3af; text-align:center; padding:30px 0; font-size:13px; }
+.st-more { color:#9ca3af; font-size:12px; text-align:center; padding:8px; }
+.st-archives { margin-top:22px; border-top:1px solid #e5e7eb; padding-top:14px; }
+.st-archives h3 { font-size:15px; color:#374151; margin:0 0 10px; }
+/* ★ 2026-11-28：从详情「返回录入」时高亮定位到的归档行 */
+.st-table tbody tr.st-focus-row td { background:#dbeafe !important; box-shadow:inset 0 0 0 1px #3b82f6; }
+/* 归档筛选栏 + 备注列（2026-11-25） */
+.st-arch-filter { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:0 0 12px; padding:10px 12px; background:#f8fafc; border:1px solid #e5e7eb; border-radius:6px; }
+.st-arch-filter label { font-size:12px; color:#4b5563; display:flex; align-items:center; gap:6px; }
+.st-arch-filter input[type=date], .st-arch-filter input[type=text] { padding:4px 8px; border:1px solid #d1d5db; border-radius:4px; font-size:12px; }
+.st-table td.st-remark-cell { text-align:left; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.st-link.st-remark { color:#059669; }
+.st-link { color:#1d4ed8; background:none; border:none; cursor:pointer; font-size:12px; padding:2px 4px; }
+.st-link:hover { text-decoration:underline; }
+.st-link.st-del { color:#dc2626; }
+/* ★ 2026-11-28：无录入权限时，录入按钮显示为禁用态（仅提示，不可点） */
+.st-link-disabled { color:#9ca3af; font-size:12px; padding:2px 4px; cursor:not-allowed; text-decoration:line-through; }
+/* ★ 2026-11-28：手工补录（盘盈）行——置顶 + 标签标识 + 可编辑字段 */
+.st-table tbody tr.st-manual-row td { background:#fff7ed; }
+.st-manual-badge { display:inline-block; padding:1px 6px; font-size:11px; color:#fff; background:#ea580c; border-radius:8px; white-space:nowrap; }
+.st-manual-del { border:none; background:none; color:#dc2626; cursor:pointer; font-size:12px; padding:0 2px; }
+.st-manual-input, .st-manual-avail { border:1px dashed #ea580c; border-radius:3px; padding:3px 4px; font-size:12px; text-align:center; background:#fff; }
+.st-manual-input:focus, .st-manual-avail:focus { outline:none; border:1px solid #ea580c; background:#fff7ed; }
+/* ★ 2026-11-28：盘盈行「选填」提示——统一放在输入框正下方，三项样式/位置完全一致 */
+.st-manual-field { display:inline-flex; flex-direction:column; align-items:center; vertical-align:top; }
+.st-manual-field .st-manual-input { width:96px; box-sizing:border-box; }
+.st-manual-field .st-opt-hint { display:block; width:100%; text-align:center; color:#9ca3af; font-size:10px; line-height:12px; margin-top:2px; white-space:nowrap; }
+/* ★ 2026-11-28：数量校验失败标红 */
+.st-actual.st-qty-invalid, .st-manual-avail.st-qty-invalid { border:1px solid #dc2626 !important; background:#fee2e2 !important; color:#b91c1c; }
+/* ========== 西玛京东单：货品资料 / 归档记录 弹窗 ========== */
+/* JS 里用的是 st-mdl-*（modal 太长），这里给全套样式 */
+.st-mdl-overlay { position: fixed; inset: 0; z-index: 1500; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; }
+.st-mdl-dialog { background: #fff; border-radius: 10px; box-shadow: 0 16px 48px rgba(0,0,0,.25); overflow: hidden; display: flex; flex-direction: column; max-height: 92vh; }
+.st-mdl-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid #e5e7eb; font-weight: 600; font-size: 14px; color: #1f2937; flex: 0 0 auto; }
+.st-mdl-close { border: none; background: none; font-size: 20px; line-height: 1; color: #6b7280; cursor: pointer; padding: 0 4px; }
+.st-mdl-close:hover { color: #1f2937; }
+.st-mdl-body { padding: 14px 18px; overflow: auto; flex: 1 1 auto; }
+.st-mdl-foot { padding: 10px 18px; border-top: 1px solid #e5e7eb; flex: 0 0 auto; }
+/* 保留旧别名（可能其他模块也在用） */
+.st-modal { position: fixed; inset: 0; z-index: 1500; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; }
+.st-modal-dialog { background: #fff; border-radius: 10px; box-shadow: 0 16px 48px rgba(0,0,0,.25); overflow: hidden; }
+.st-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid #e5e7eb; font-weight: 600; font-size: 14px; color: #1f2937; flex: 0 0 auto; }
+.st-modal-close { border: none; background: none; font-size: 20px; line-height: 1; color: #6b7280; cursor: pointer; padding: 0 4px; }
+.st-modal-close:hover { color: #1f2937; }
+.st-detail { margin-top:22px; border-top:2px solid #409eff; padding-top:14px; }
+.st-detail-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:8px; }
+.st-detail-head h3 { font-size:16px; color:#1f2937; margin:0; }
+.st-detail-ops { display:flex; gap:8px; }
+.st-desc { color:#6b7280; font-size:12px; margin:0 0 8px; }
+.st-detail .st-table td:nth-child(4) { text-align:left; }
+.st-diff-row { background:#fff9c4; }
+/* ★ 2026-11-25：录入盘点结果——点击/聚焦输入单元格时高亮整行（淡绿色）
+   ★ 2026-11-25 修复：原选择器写成 .st-detail 前缀，但详情页实际包裹层是 .st-page，
+   规则从不命中 → 高亮无效。改为不依赖任何祖先类，只认 .st-table + 聚焦/行类。 */
+.st-table tbody tr:has(.st-actual:focus) td,
+.st-table tbody tr.st-row-focused td { background:#d9f2dc; }
+.st-table tbody tr:has(.st-actual:focus) td.st-diff-row,
+.st-table tbody tr.st-row-focused.st-diff-row td { background:#fff9c4; }
+/* ★ 2026-11-27：盘点结果录入——去掉数字输入框的上下增减按钮，避免误点 */
+.st-actual::-webkit-outer-spin-button,
+.st-actual::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.st-actual { -moz-appearance: textfield; appearance: textfield; }
+/* ★ 2026-11-28：录入可编辑的日期/保质期单元格 */
+.st-date-cell { position:relative; white-space:nowrap; }
+.st-date-edit { border:1px dashed #9ca3af; border-radius:3px; padding:3px 4px; font-size:12px; text-align:center; background:#fff; }
+.st-date-edit:focus { outline:none; border:1px solid #2563eb; background:#eff6ff; }
+.st-table td.st-date-edited,
+.st-table tbody tr:has(.st-date-edit:focus) td.st-date-edited { background:#fef3c7; }
+.st-date-flag { position:absolute; top:-1px; right:-1px; font-size:10px; color:#b45309; line-height:1; }
+.st-table td.st-remark-cell[data-role="note"] { color:#b45309; font-size:11px; text-align:left; }
+.st-reports { margin-top:16px; }
+.st-reports h4 { font-size:14px; color:#374151; margin:0 0 8px; }
+.st-report { display:inline-block; margin:0 14px 6px 0; font-size:13px; }
+.st-view-report, .st-export-report { color:#1d4ed8; text-decoration:none; }
+.st-view-report:hover, .st-export-report:hover { text-decoration:underline; }
+/* 打印批次筛选（录入盘点结果） */
+.st-batch-bar { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin:0 0 10px; padding:8px 10px; background:#f3f4f6; border:1px solid #e5e7eb; border-radius:4px; }
+.st-batch-bar label { font-size:13px; color:#374151; font-weight:600; }
+.st-sel { padding:4px 8px; font-size:13px; border:1px solid #d1d5db; border-radius:4px; max-width:360px; }
+.st-batch-tip { font-size:12px; color:#9ca3af; }
+/* 未提交批次提醒弹窗 */
+.st-us-list { display:flex; flex-direction:column; gap:8px; max-height:320px; overflow-y:auto; }
+.st-us-item { display:flex; justify-content:space-between; align-items:center; width:100%; padding:9px 12px; font-size:13px; text-align:left; border:1px solid #fcd34d; background:#fffbeb; border-radius:4px; cursor:pointer; color:#92400e; }
+.st-us-item:hover { background:#fef3c7; }
+.st-us-item span { color:#b45309; font-weight:600; font-size:12px; }
+/* ★ 2026-11-27：盘点归档「状态」列徽标（红=未录入 / 黄=部分 / 绿=全部） */
+.st-status { display:inline-block; padding:2px 10px; font-size:12px; border-radius:10px; line-height:1.5; font-weight:500; white-space:nowrap; }
+.st-status-err  { color:#b91c1c; background:#fee2e2; border:1px solid #fecaca; }   /* 未录入 */
+.st-status-warn { color:#92400e; background:#fef3c7; border:1px solid #fde68a; }   /* 部分录入 */
+.st-status-ok   { color:#166534; background:#dcfce7; border:1px solid #bbf7d0; }   /* 全部录入 */
+
+/* ========== 盘点表头筛选下拉 (2026-11-27) ========== */
+.st-filterable { cursor: pointer; user-select: none; position: relative; padding-right: 4px; }
+.st-filterable:hover { background: #e0edff; }
+.st-filter-active { background: #bfdbfe !important; color: #1d4ed8; }
+.st-filter-icon { font-size: 11px; margin-left: 2px; opacity: 0.6; }
+.st-filter-active .st-filter-icon { opacity: 1; color: #1d4ed8; }
+.st-col-filter {
+  position: fixed; z-index: 9999; background: #fff; border: 1px solid #cbd5e1;
+  border-radius: 6px; box-shadow: 0 10px 25px rgba(0,0,0,.15); overflow: hidden; font-size: 13px;
+  max-height: 480px; display: flex; flex-direction: column;
+}
+.st-col-filter-search {
+  width: 100%; padding: 7px 10px; border: none; border-bottom: 1px solid #e2e8f0;
+  outline: none; font-size: 13px; box-sizing: border-box;
+}
+.st-col-filter-list { overflow-y: auto; padding: 4px 0; flex: 1; }
+.st-col-filter-item {
+  display: flex; align-items: center; gap: 8px; padding: 5px 10px; cursor: pointer; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.st-col-filter-item:hover { background: #f1f5f9; }
+.st-col-filter-all { font-weight: 600; color: #1d4ed8; border-bottom: 1px dashed #e2e8f0; padding-bottom: 7px; margin-bottom: 4px; }
+.st-col-filter-foot {
+  display: flex; justify-content: space-between; gap: 6px; padding: 8px 10px; border-top: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.st-col-filter-foot button {
+  flex: 1; padding: 5px 0; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff;
+  cursor: pointer; font-size: 12px;
+}
+.st-col-filter-foot button:hover { background: #f1f5f9; }
+.st-col-filter-foot button.ok { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
+.st-col-filter-foot button.ok:hover { background: #1e40af; }
+
+/* ========== 基础资料 · 店铺管理 ========== */
+/* 完整网格线（覆盖 .grid 仅 bottom border 的默认），表头固定、单元格换行可控 */
+.shop-grid { border: 1px solid #cbd5e1; }
+.shop-grid th, .shop-grid td { border: 1px solid #cbd5e1; vertical-align: middle; }
+.shop-grid th { background: #eef2f7; white-space: nowrap; }
+.shop-grid td { word-break: break-all; }
+.shop-grid .shop-pwd { letter-spacing: 1px; color: #8a93a5; }
+.shop-link-cell { max-width: 260px; }
+.shop-link-txt { color: var(--primary); text-decoration: none; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shop-enter-btn { padding: 5px 12px; white-space: nowrap; }
+/* 进入店铺·凭证面板 */
+.shop-cred label { display: block; margin-bottom: 12px; font-size: 13px; color: #344054; }
+.shop-cred label input { margin-top: 4px; width: 100%; }
+.shop-cred-line { display: flex; gap: 6px; align-items: center; }
+.shop-cred-line input { flex: 1; }
+.shop-cred-line button { white-space: nowrap; padding: 6px 12px; }
+.shop-cred-tip { font-size: 12px; color: var(--muted); line-height: 1.6; padding: 8px 10px; background: #f5f8ff; border-radius: 6px; }
+.shop-cred-warn { font-size: 13px; color: var(--warn); margin-bottom: 10px; }
+.shop-form label { display: block; margin-bottom: 10px; font-size: 13px; color: #344054; }
+.shop-form label input { display: block; margin-top: 4px; width: 100%; }
+/* 店铺内嵌面板（ERP 系统内打开，覆盖全内容区） */
+.shop-embed { position: fixed; inset: 0; z-index: 900; background: #fff; display: flex; flex-direction: column; }
+.shop-embed-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 8px 14px; background: #1b2a4a; color: #fff; }
+.shop-embed-title { font-size: 14px; font-weight: 700; white-space: nowrap; }
+.shop-embed-hint { font-size: 12px; color: #ffd591; }
+.shop-embed-hint-dim { opacity: .45; }
+.shop-embed-ops { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+.shop-embed-ops button { white-space: nowrap; padding: 5px 10px; font-size: 12px; }
+.shop-embed-frame { flex: 1 1 auto; width: 100%; border: 0; background: #fff; }
+
+
+/* 蟹卡模块：表格列宽随内容自适应 */
+.crab-table { min-width:0 !important; width:max-content !important; }
+.crab-table th, .crab-table td { white-space:nowrap; }
+.crab-table td.notes-cell { white-space:normal; max-width:260px; }
+
+/* ============================================================
+   回收站（recycle_bin）：工具栏 / 统计 / 表格
+   ============================================================ */
+.rb-toolbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; margin-bottom: 10px;
+}
+.rb-stats { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.rb-stat b { color: var(--text); font-size: 15px; }
+.rb-warn { color: var(--warn) !important; font-weight: 600; }
+.rb-ok { color: var(--ok); }
+.rb-pending { color: var(--muted); }
+.rb-filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rb-check { font-size: 13px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
+.rb-note {
+  font-size: 12px; color: var(--muted); background: #f8fafc; border: 1px solid var(--line);
+  border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; line-height: 1.6;
+}
+.rb-grid { width: 100%; }
+.rb-grid td { vertical-align: middle; }
+.rb-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.rb-actions { white-space: nowrap; }
+.rb-btn {
+  border: 1px solid var(--line); background: #fff; border-radius: 4px;
+  padding: 4px 10px; font-size: 12px; cursor: pointer; margin-right: 6px;
+}
+.rb-btn:hover { border-color: var(--primary); color: var(--primary); }
+.rb-restore { color: var(--primary); }
+.rb-purge { color: var(--danger); }
+.rb-purge:hover { border-color: var(--danger); color: var(--danger); }
+
+/* 蟹卡模块：表格列宽随内容自适应 */
+.crab-table { min-width:0 !important; width:max-content !important; }
+.crab-table th, .crab-table td { white-space:nowrap; }
+.crab-table td.notes-cell { white-space:normal; max-width:260px; }
+
+/* ============================================================
+   回收站（recycle_bin）：工具栏 / 统计 / 表格
+   ============================================================ */
+.rb-toolbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; margin-bottom: 10px;
+}
+.rb-stats { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.rb-stat b { color: var(--text); font-size: 15px; }
+.rb-warn { color: var(--warn) !important; font-weight: 600; }
+.rb-ok { color: var(--ok); }
+.rb-pending { color: var(--muted); }
+.rb-filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rb-check { font-size: 13px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
+.rb-note {
+  font-size: 12px; color: var(--muted); background: #f8fafc; border: 1px solid var(--line);
+  border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; line-height: 1.6;
+}
+.rb-grid { width: 100%; }
+.rb-grid td { vertical-align: middle; }
+.rb-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.rb-actions { white-space: nowrap; }
+.rb-btn {
+  border: 1px solid var(--line); background: #fff; border-radius: 4px;
+  padding: 4px 10px; font-size: 12px; cursor: pointer; margin-right: 6px;
+}
+.rb-btn:hover { border-color: var(--primary); color: var(--primary); }
+.rb-restore { color: var(--primary); }
+.rb-purge { color: var(--danger); }
+.rb-purge:hover { border-color: var(--danger); color: var(--danger); }

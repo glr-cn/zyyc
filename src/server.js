@@ -28,6 +28,14 @@ const smartQuoteRouter = require('./routes/smart-quote');
 const logsRouter = require('./routes/logs');
 const adminRouter = require('./routes/admin');
 const orderImportHubRouter = require('./routes/order-import-hub');
+const shopsRouter = require('./routes/shops');
+const transferNotesRouter = require('./routes/transfer-notes');
+const stocktakesRouter = require('./routes/stocktakes');
+const simaJdRouter = require('./routes/sima-jd');           // 西玛京东单（货品资料 + 拣货归档）
+const oceanCrabRouter = require('./routes/ocean-crab');      // 海洋演义蟹卡（订单导入→卡号分配→归档）
+const labelTemplatesRouter = require('./routes/label-templates'); // 标签设计模板存取（条码设计页）
+const recycleBinRouter = require('./routes/recycle-bin');        // 回收站（删除留档 / 恢复 / 30天自动清理）
+const rechargeRouter = require('./routes/recharge');             // 充值记录（快递充值 + 客户充值）
 // ★ C层：移除未使用的 injectToJson 导入（版本注入已在下方 39-49 行内联实现）
 const { getBuildInfo, getBuildVersion } = require('./version');
 
@@ -57,7 +65,7 @@ app.get('/api/version', (req, res) => {
 
 // ===========================================================
 // 环境检测：NODE_ENV=development → 开发模式（nodemon 自动重启 + 前端热刷新 + 禁用强缓存）
-// 否则 → 生产模式（WorkBuddy 部署，强缓存 + gzip）
+// 否则 → 生产模式（强缓存 + gzip）
 // ===========================================================
 const IS_DEV = process.env.NODE_ENV === 'development';
 const START_TIME = Date.now();
@@ -99,17 +107,17 @@ app.use(helmet({
 app.use(cors(IS_DEV
   ? { origin: true, credentials: true }  // dev: 允许任何 localhost 端口
   : {
-      // ★ 修复 M35：cors 包把 'https://*.xxx' 当字面字符串匹配，通配符从不生效，
-      //   导致所有真实子域（如 zyyc26.traesite.cn）拿不到 ACAO 头。改用正则动态校验。
-      //   允许任意级子域；非白名单来源返回 false（不设 CORS 头，由浏览器拦截），
+      // ★ 2026-11-23 迁移阿里云后清理：移除 WorkBuddy/TraeSite 旧域白名单。
+      //   生产前端与 API 同源（http://120.53.25.43/），默认无需跨域；
+      //   如需跨域（如独立域名前端），用 ERP_ALLOWED_ORIGINS 逗号分隔显式配置。
+      //   ★ 修复 M35：cors 包把 'https://*.xxx' 当字面字符串匹配，通配符从不生效，故用精确白名单。
+      //   非白名单来源返回 false（不设 CORS 头，由浏览器拦截），
       //   不用 Error 以免把健康检查等同域/无来源请求误伤成 500。
       origin: (origin, cb) => {
         if (!origin) return cb(null, true); // 同域 / curl / 健康检查等无 Origin 请求
-        const allowed =
-          origin === 'https://wbapp-asi4jzhsb1qg5dmqbgcruy.app.workbuddy.host' ||
-          /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workbuddy\.host$/i.test(origin) ||
-          /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.traesite\.cn$/i.test(origin);
-        return cb(null, allowed);
+        const allowList = (process.env.ERP_ALLOWED_ORIGINS || '')
+          .split(',').map((s) => s.trim()).filter(Boolean);
+        return cb(null, allowList.includes(origin));
       },
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
@@ -165,7 +173,7 @@ app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 
 // ===========================================================
 // 【性能优化 2】静态资源缓存策略（开发环境 vs 生产环境）
-// ── 生产环境（WorkBuddy 部署）─────────────────────────────────
+// ── 生产环境（强缓存）────────────────────────────────────────
 //   maxAge=24h + immutable → 浏览器 disk cache 24h，版本号 ?v=N 变更时强制刷新
 // ── 开发环境（nodemon）──────────────────────────────────────
 //   maxAge=0 + no-cache → 每次都向服务器验证，改完前端代码刷新浏览器就能看到
@@ -333,6 +341,14 @@ app.use('/api/smart-quote', smartQuoteRouter);
 app.use('/api/logs', logsRouter);
 app.use('/api/admin', adminRouter);
 app.use('/api/order-import-hub', orderImportHubRouter);   // 独立订单导入分析模块（与其他业务数据隔离）
+app.use('/api/shops', shopsRouter);                        // 店铺管理（基础资料 → 店铺）
+app.use('/api/transfer-notes', transferNotesRouter);      // 调拨单（单据 → 调拨单，在线表格+行级权限）
+app.use('/api/stocktakes', stocktakesRouter);              // 盘点单（导入清洗分析→A4打印→归档）
+app.use('/api/sima-jd', simaJdRouter);                     // 西玛京东单（货品资料 CRUD + Excel 导入 + 拣货归档）
+app.use('/api/ocean-crab', oceanCrabRouter);               // 海洋演义蟹卡（订单导入→卡号分配→归档）
+app.use('/api/label-templates', labelTemplatesRouter);    // 标签设计模板（条码设计页存档/复用）
+app.use('/api/recycle-bin', recycleBinRouter);            // 回收站（删除留档 / 恢复 / 彻底删除）
+app.use('/api/recharge', rechargeRouter);                 // 充值记录（快递充值 + 客户充值 + 库存统计）
 
 // 数据库运行诊断（供 /api/health 返回）
 // 用途：一眼看出「当前实例连的是哪个库、有没有业务数据、有没有可回滚的快照」，
@@ -346,7 +362,11 @@ function dbDiag() {
   } catch (e) { out.dbSize = -1; }
   try {
     const counts = {};
-    for (const t of ['customers', 'work_hours', 'orders', 'logistics_quotes', 'audit_logs']) {
+    // ★ 2026-11-23 补齐所有业务表行数（deploy.js 发布前指纹比对不再需要下载整库）
+    for (const t of ['customers', 'work_hours', 'orders', 'inventory_transactions',
+                     'logistics_quotes', 'smart_quote_batches', 'smart_quote_records',
+                     'warehouse_sort_config', 'audit_logs', 'transfer_notes', 'stocktake_archives', 'stocktake_reports', 'stocktake_print_batches',
+                     'rc_express_companies', 'rc_customer_carriers', 'rc_recharge_records', 'rc_label_issues']) {
       try { counts[t] = db.prepare(`SELECT COUNT(*) c FROM ${t}`).get().c; } catch (e) { counts[t] = -1; }
     }
     out.counts = counts;
@@ -434,7 +454,16 @@ function diskDiag() {
   return out;
 }
 
-app.get('/api/health', (req, res) => {
+// ★ 2026-11-23 性能优化：健康诊断里的 9 表 COUNT + sqlite_master + diskDiag(execSync df/powershell)
+//   每次请求都要跑，磁盘探测最长阻塞事件循环 3s。发布脚本/监控会频繁轮询，
+//   故把昂贵部分缓存 30s（uptime 等动态字段每次实时算）。可用 ERP_HEALTH_CACHE_MS 调整，设 0 关闭。
+const HEALTH_CACHE_MS = Number(process.env.ERP_HEALTH_CACHE_MS || 30_000);
+let _healthCache = { at: 0, data: null };
+function healthSnapshot() {
+  const now = Date.now();
+  if (_healthCache.data && HEALTH_CACHE_MS > 0 && now - _healthCache.at < HEALTH_CACHE_MS) {
+    return _healthCache.data;
+  }
   const tables = db
     .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
     .all()
@@ -446,14 +475,31 @@ app.get('/api/health', (req, res) => {
       ? db.prepare('SELECT COUNT(*) c FROM menus WHERE parent_id=?').get(parent.menu_id).c
       : 0;
   } catch (e) { /* 表不存在时保持 -1 */ }
+  const snap = {
+    tables, menuLogs,
+    menuVersion: 19,  // ★ v19 = 充值记录顶级直达菜单；v18 = 盘点归档子菜单；v17 = 回收站顶级直达菜单
+    ...dbDiag(),
+    disk: diskDiag(),
+  };
+  _healthCache = { at: now, data: snap };
+  return snap;
+}
+
+app.get('/api/health', (req, res) => {
+  // ★ 2026-11-23 安全加固：健康诊断含 dbPath/行数/磁盘/密钥来源等敏感信息，
+  //   仅对服务器本机回环开放（发布脚本、运维诊断都走 127.0.0.1）；
+  //   公网访问只返回精简状态，避免泄露库路径、业务规模、磁盘容量。
+  //   Express 默认不信任 X-Forwarded-For，req.ip 取真实 TCP 对等端，无法伪造。
+  const localProbe = /^(::1|127\.|::ffff:127\.)/.test(req.ip || req.socket.remoteAddress || '');
+  if (!localProbe) {
+    return res.json({ status: 'ok', env: IS_DEV ? 'development' : 'production' });
+  }
   res.json({
     status: 'ok',
     db: 'connected',
     env: IS_DEV ? 'development' : 'production',
     uptime: Date.now() - START_TIME,
-    tables, menuLogs, menuVersion: 9,  // ★ 修复 A2：与 auth.js:40 / menu.js:127 的 MENU_SCHEMA_VERSION 保持一致（原陈旧值 3）
-    ...dbDiag(),
-    disk: diskDiag(),
+    ...healthSnapshot(),
   });
 });
 
@@ -498,7 +544,7 @@ app.use((req, res, next) => {
 // SQLite / bcrypt / multer native 模块偶发 SIGSEGV 或 uncaughtException 会直接 kill 进程
 // → 浏览器看起来"页面打不开、服务挂了"。
 // 加兜底：uncaughtException / unhandledRejection 先打日志 + 尝试关 server 让端口释放，
-// 然后 process.exit(1) 让上层（PM2 / WorkBuddy / systemd / nodemon）自动重启。
+// 然后 process.exit(1) 让上层（systemd / PM2 / nodemon）自动重启。
 // ===========================================================
 process.on('uncaughtException', (err) => {
   logger.error('[fatal] uncaughtException', { message: err.message, stack: err.stack });
@@ -568,9 +614,27 @@ if (require.main === module) {
       const t0 = Date.now();
       db.runMigrations();
       console.log(`[db-migrate] ✅ 后台迁移完成（耗时 ${Date.now() - t0}ms）`);
+
+      // ★ 回收站：启动时立即清理一次超过 30 天的过期快照，之后每 6 小时清理一次
+      try {
+        const recycleSvc = require('./services/recycleService');
+        recycleSvc.purgeExpired();
+        const cleanupTimer = setInterval(() => {
+          try { recycleSvc.purgeExpired(); } catch (e) { console.warn('[recycle-bin] 定时清理异常：', e.message); }
+        }, 6 * 60 * 60 * 1000);
+        cleanupTimer.unref();
+      } catch (e) { console.warn('[recycle-bin] 启动清理异常（不阻断启动）：', e.message); }
     });
 
     require('./services/backupScheduler').startBackupScheduler(db._path);
+
+    // ★ 线上数据保险库：⚠️ 流量事故后默认【永不启动】。
+    //   db-export 每次从线上拉 ~1GB，反复调用会爆站点流量（11/23 单日 14.31GB 教训）。
+    //   必须同时显式设置 ERP_VAULT_ENABLED=1 和 ERP_VAULT_ALLOW_TRAFFIC=1 才启动；
+    //   日常发布/运行一律不要开。需要归档时用 CLI 手动拉一次。
+    if (process.env.ERP_VAULT_ENABLED === '1' && process.env.ERP_VAULT_ALLOW_TRAFFIC === '1') {
+      require('./services/vaultScheduler').startVaultScheduler();
+    }
   });
 }
 

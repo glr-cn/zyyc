@@ -1,6 +1,7 @@
 // 工时管理页（按仓库拆分）：每个仓库一个独立页面实例
 // - 仓库不再由页内 Tabs 切换，而是由左侧菜单「工时 → 录入 → 各仓工时管理」路由锁定
 // - 页面内保留 发货/收货/库内/后勤 四个业务类型 Tabs
+// - ★ 2026-11-25：退货仓（第5个仓库）仅显示「退货」类型 tab（项目退货整理/单位包裹）
 // - 新增一律为表格行内直编（无新增弹窗）；弹窗仅用于已归档记录修改/查看；归属仓库由页面路由锁定
 window.ERP_PAGES = window.ERP_PAGES || {};
 
@@ -11,18 +12,30 @@ const WH_PAGE_CONFIG = {
   wh_sy: '速远仓',
   wh_ky: '开元仓',
 };
+// ★ 退货仓（第5个仓库）：只显示「退货」类型，项目仅退货整理、单位包裹
+const RETURN_WH_PAGE = { pageId: 'wh_return_wh', warehouse: '退货仓', workType: '退货' };
 
-function createWorkhoursPage(warehouse) {
+// opts: { onlyTypes:[...], defaultType:'xx', warehouse }
+// ★ 四个普通仓保留 发货/收货/库内/后勤；退货仓通过 onlyTypes=['退货'] 只显示退货 tab。
+function createWorkhoursPage(warehouse, opts) {
+  const o = opts || {};
+  const onlyTypes = Array.isArray(o.onlyTypes) && o.onlyTypes.length ? o.onlyTypes : null;
+  const defaultType = o.defaultType || (onlyTypes ? onlyTypes[0] : '发货');
   return function (host) {
     const c = host;
     const $ = (id) => c.querySelector("#" + id);
 
-    const WORK_TYPES = ['发货', '收货', '库内', '后勤'];
-    const UNITS = ['单', '件', '箱']; // 标准单位（与后端 svc.UNITS 一致；历史托/公斤仅校验放行不再出现在下拉）
+    // ★ 退货仓 onlyTypes=['退货'] 只显示退货 tab；普通仓四类不含退货
+    const WORK_TYPES = onlyTypes || ['发货', '收货', '库内', '后勤'];
+    const UNITS = ['单', '件', '箱', '行', '包裹']; // 标准单位（与后端 svc.UNITS 一致）
     const PROJECT_OPTIONS = {
-      库内: ['上架', '补货', '调拨', '退件', '盘点', '理货', '油叉', '转运', '卫生', '顶班'],
+      // ★2026-11-23：上架+补货并轨为「上架补货」；历史旧值仍可编辑（后端放行），但不进新下拉/模板
+      库内: ['上架补货', '调拨', '退件', '盘点', '理货', '油叉', '转运', '卫生', '顶班', '其他'],
       后勤: ['制单人员', '管理人员', '其他'],
+      退货: ['退货整理'], // ★ 退货仓
     };
+    // 历史项目值：并轨前存量的「上架」「补货」——编辑弹窗/行内下拉补一项选中以保留旧值，不丢数据
+    const LEGACY_PROJECT_OPTIONS = { 库内: ['上架', '补货'], 后勤: [], 退货: [] };
 
     // 列配置（与后端 TYPE_CONFIG.columns 对应）
     const COLUMNS = {
@@ -58,6 +71,14 @@ function createWorkhoursPage(warehouse) {
         { key: 'remark', label: '备注' }, { key: 'total_hours', label: '总工时', num: true },
         { key: 'submitter', label: '提交人' },
       ],
+      // ★ 退货仓：退货工时与库内一致（项目/单位/作业量）
+      退货: [
+        { key: 'date', label: '日期' }, { key: 'project', label: '项目', left: true },
+        { key: 'workload', label: '作业量', num: true }, { key: 'unit', label: '单位' },
+        { key: 'main_hours', label: '主工时', num: true }, { key: 'other_hours', label: '其他工时', num: true },
+        { key: 'remark', label: '备注' },
+        { key: 'submitter', label: '提交人' },
+      ],
     };
 
     // 仓库由路由（页面配置）锁定，页内不可切换
@@ -77,7 +98,7 @@ function createWorkhoursPage(warehouse) {
       week:  { start: _fmt(_weekStart),           end: _fmt(_weekEnd) },
       month: { start: _fmt(new Date(_todayDate.getFullYear(), _todayDate.getMonth(), 1)), end: _fmt(_monthEnd) },
     };
-    const state = { warehouse: warehouse, workType: '发货', status: 'pending', page: 1, pageSize: 20, q: '', dateFrom: RANGE_BY_MODE.day.start, dateTo: RANGE_BY_MODE.day.end, dateMode: 'day', checked: new Set(), lastRows: [], lastTotal: 0, isSuper: false, isAdmin: false, meName: '', customers: [] };
+    const state = { warehouse: warehouse, workType: defaultType, status: 'pending', page: 1, pageSize: 20, q: '', dateFrom: RANGE_BY_MODE.day.start, dateTo: RANGE_BY_MODE.day.end, dateMode: 'day', checked: new Set(), lastRows: [], lastTotal: 0, isSuper: false, isAdmin: false, meName: '', customers: [] };
 
     // ---------- 草稿持久化（localStorage） ----------
     // 需求：用户新增工时草稿后，关闭 banner tab / 切换页面再回来，草稿不应丢失。
@@ -348,6 +369,14 @@ function createWorkhoursPage(warehouse) {
         mode: state.dateMode,
         startDate: state.dateFrom,
         endDate: state.dateTo,
+        // ★ 需求：日历格数据完整度标注（淡绿=当天有归档但四类不全、深绿=四类全齐）
+        // 复用看板 day-coverage 接口（按仓 + 区间返回归档工时的 date/work_type 分组）。
+        // 注意：工时页用户必有本仓 wh_* 菜单权限（页面本身就在本仓菜单下），可放心调 dashboard 路由。
+        coverageProvider: (range) => API.get('/dashboard/day-coverage', {
+          warehouse: state.warehouse,
+          startDate: range.startDate,
+          endDate: range.endDate,
+        }),
         onChange: (v) => {
           state.dateFrom = v.startDate;
           state.dateTo = v.endDate;
@@ -393,6 +422,7 @@ function createWorkhoursPage(warehouse) {
       bindToolbar();
       initDateRange();
       $('whBody').addEventListener('click', onBodyClick);
+      // 切工时类型后覆盖数据不变（day-coverage 只按仓聚合，与类型无关）——无需重拉
       // 点「提交」时 pointerdown 先于 blur：打标记让 blur 不再触发一次自动保存，
       // 由提交逻辑统一读取当前输入值保存并归档（避免重复写入 / 旧值覆盖）。
       $('whBody').addEventListener('pointerdown', (e) => {
@@ -494,13 +524,14 @@ function createWorkhoursPage(warehouse) {
     let threeBusy = false;
     function syncImportTools() {
       const slot = $('importTools');
-      const mode = state.workType === '发货' ? 'ship' : verifiedSuper ? 'three' : 'none';
+      // ★ 2026-11-23：四类工时统一「独立模板 + 导入工时」；三类工时不再走共用三表模板。
+      const mode = 'ship';
       if (!slot || slot.dataset.mode === mode) return;
       slot.dataset.mode = mode;
       slot.replaceChildren();
       $('threeResultSlot').replaceChildren();
-      if (mode === 'ship') {
-        slot.innerHTML = `<span id="shipTools"><button id="templateBtn" title="下载带本仓货主的 Excel 模板">下载模板</button>
+      {
+        slot.innerHTML = `<span id="shipTools"><button id="templateBtn" title="下载本模块独立 Excel 模板">下载模板</button>
           <button id="importBtn" title="导入工时（重复项可确认覆盖/跳过）">导入工时</button></span>
           <input type="file" id="importFile" accept=".xlsx,.xls" hidden>`;
         $('templateBtn').onclick = onDownloadTemplate;
@@ -597,10 +628,11 @@ function createWorkhoursPage(warehouse) {
       }
     }
 
-    // 下载发货模板（带本仓货主）
+    // 下载当前工时模块的独立模板（四类同构：后端按 work_type 生成）
     function onDownloadTemplate() {
-      API.download('/workhours/template?warehouse=' + encodeURIComponent(state.warehouse) + '&work_type=' + encodeURIComponent('发货'),
-        '发货工时导入模板_' + state.warehouse + '.xlsx')
+      const t = state.workType;
+      API.download('/workhours/template?warehouse=' + encodeURIComponent(state.warehouse) + '&work_type=' + encodeURIComponent(t),
+        t + '工时导入模板_' + state.warehouse + '.xlsx')
         .catch((ex) => errAlert('下载模板失败', ex.message));
     }
 
@@ -622,7 +654,8 @@ function createWorkhoursPage(warehouse) {
         if (type === '收货') { base.cartons = ''; base.tons = ''; base.cubic = ''; base.pallets = ''; }
       } else {
         base.project = '';
-        if (type === '库内') base.unit = '';
+        if (type === '库内') base.unit = '行';   // ★2026-11-23：库内虚拟行默认单位「行」
+        if (type === '退货') base.unit = '包裹'; // ★退货仓：退货虚拟行默认单位「包裹」
       }
       // ★ Bug#3 修复：每次展开全新独立对象，绝不用共用引用
       state.lastRows.unshift({ ...base });
@@ -644,7 +677,7 @@ function createWorkhoursPage(warehouse) {
       fd.append('file', file);
       let preview;
       try {
-        preview = await API.upload('/workhours/import/preview?warehouse=' + encodeURIComponent(state.warehouse), fd);
+        preview = await API.upload('/workhours/import/preview?warehouse=' + encodeURIComponent(state.warehouse) + '&work_type=' + encodeURIComponent(state.workType), fd);
       } catch (ex) { errAlert('导入预览失败', ex.message); return; }
       const rows = preview.data || [];
       const errors = preview.errors || [];
@@ -670,7 +703,7 @@ function createWorkhoursPage(warehouse) {
           const c = Number(v('cartons')) || 0, t = Number(v('tons')) || 0, cu = Number(v('cubic')) || 0, p = Number(v('pallets')) || 0;
           return (c > 0) || (t > 0) || (cu > 0) || (p > 0) || (main > 0) || !!remark;
         }
-        if (type === '库内' || type === '后勤') {
+        if (type === '库内' || type === '后勤' || type === '退货') {
           const proj = v('project');
           return !!proj || (main > 0) || (other > 0) || !!remark;
         }
@@ -684,13 +717,15 @@ function createWorkhoursPage(warehouse) {
 
     // ★ 问题一：重复数据校验 —— 同一「日期 + 客户」（库内/后勤为「日期 + 项目」）出现 ≥2 行即重复
     // 只统计已填写且已选客户/项目的行；key 带 work_type 防跨类型误判
+    // ★ 2026-11-23：收货允许「同货主 + 同日」多条（每次到货一条），不参与判重，
+    //   否则同日第二批被拦→无法提交→数据汇总少累加。
     function dupKeyOf(idx) {
       const row = state.lastRows[idx] || {};
       const tr = $('whBody').querySelector('tr[data-row-idx="' + idx + '"]');
       const dateEl = tr ? tr.querySelector('[data-if="date"]') : null;
       const date = (dateEl && dateEl.value) || row.date || row.suggest_date || '';
       let who = '';
-      if (state.workType === '库内' || state.workType === '后勤') {
+      if (state.workType === '库内' || state.workType === '后勤' || state.workType === '退货') {
         const projEl = tr ? tr.querySelector('[data-if="project"]') : null;
         who = 'p:' + ((projEl && projEl.value) || row.project || '');
       } else {
@@ -700,6 +735,8 @@ function createWorkhoursPage(warehouse) {
       return state.workType + '|' + date + '|' + who;
     }
     function findDupGroups() {
+      // 收货：同货主同日多条是正常业务（分批到货），一律不判重
+      if (state.workType === '收货') return [];
       const map = new Map();
       state.lastRows.forEach((row, idx) => {
         const tr = $('whBody').querySelector('tr[data-row-idx="' + idx + '"]');
@@ -735,7 +772,7 @@ function createWorkhoursPage(warehouse) {
     }
     function dupToastMsg(key) {
       const parts = key.split('|');
-      const whoLabel = (state.workType === '库内' || state.workType === '后勤') ? '该项目' : '该客户';
+      const whoLabel = (state.workType === '库内' || state.workType === '后勤' || state.workType === '退货') ? '该项目' : '该客户';
       return whoLabel + '在 [' + (parts[1] || '') + '] 已有工时记录，请勿重复录入！';
     }
 
@@ -751,12 +788,18 @@ function createWorkhoursPage(warehouse) {
         `确认删除勾选的 ${ids.length} 条工时记录？此操作不可恢复，将物理删除数据库中的对应行。`
       );
       if (!ok) return;
+      // ★ 高危批量删除：任何人（含超管）须输入确认口令，后端会再次强校验
+      const pwd = window.ERP && ERP.promptPassword
+        ? await ERP.promptPassword('批量删除工时 · 口令确认')
+        : prompt('请输入确认口令：');
+      if (!pwd) return;
       try {
-        const res = await API.del('/workhours/batch', { ids, warehouse: state.warehouse });
+        const res = await API.del('/workhours/batch', { ids, warehouse: state.warehouse, opPassword: pwd });
         const deleted = res.deleted || 0;
         const nf = res.notFound || 0;
         state.checked.clear();
         toast(`已删除 ${deleted} 条记录` + (nf ? `，跳过 ${nf} 条不存在/跨仓的记录` : ''));
+        if (drp && drp.refreshCoverage) drp.refreshCoverage(); // 删除归档数据 → 日历标注重拉
         state.page = 1; load();
       } catch (ex) {
         errAlert('批量删除失败', friendlyErrMsg(ex));
@@ -798,6 +841,7 @@ function createWorkhoursPage(warehouse) {
         const y = skipped + (Number(r.skipped) || 0);
         state.checked.clear();
         toast(`成功批量提交 ${n} 条记录，已自动跳过 ${y} 条未填写记录`);
+        if (drp && drp.refreshCoverage) drp.refreshCoverage(); // 归档数据变化 → 日历标注重拉
         load();
       } catch (ex) { errAlert('批量提交失败', friendlyErrMsg(ex)); }
     }
@@ -808,6 +852,13 @@ function createWorkhoursPage(warehouse) {
     function openImportConfirm(ctx) {
       const { rows, errors, preview } = ctx;
       const stats = preview.stats || { create: 0, skip_exact: 0, overwrite: 0 };
+      // ★ 2026-11-23：预览列按工时类型切换（发货/收货=客户维度，库内/后勤/退货=项目维度）
+      const type = state.workType;
+      const dimLabel = (type === '库内' || type === '后勤' || type === '退货') ? '项目' : '客户名称';
+      const dimKey = dimLabel === '项目' ? 'project' : 'customer_name';
+      const qtyLabel = { 发货: '发货单量', 收货: '箱数', 库内: '作业量', 后勤: '主工时', 退货: '作业量' }[type];
+      const qtyKey = { 发货: 'ship_orders', 收货: 'cartons', 库内: 'workload', 后勤: 'main_hours', 退货: 'workload' }[type];
+      const qtyText = (v) => v == null || v === '' ? '-' : (type === '发货' ? Math.round(Number(v)) : v);
 
       const rowsHtml = rows.map((r) => {
         const act = r.action; // 'create' | 'promote_pending' | 'skip_exact' | 'overwrite'
@@ -819,15 +870,13 @@ function createWorkhoursPage(warehouse) {
         else if (act === 'promote_pending') { tag = '提交草稿'; cls = 'imp-create'; }
         else { tag = '新增'; cls = 'imp-create'; }
         const exTxt = ex
-          ? (act === 'promote_pending'
-            ? `已有未归档草稿：${ex.ship_orders || 0} 单 / ${ex.main_hours || 0}h`
-            : `已有：${ex.ship_orders || 0} 单 / ${ex.main_hours || 0}h（已归档）`)
+          ? (act === 'promote_pending' ? '已有未归档草稿：' : '已有：') + `${qtyLabel} ${qtyText(ex[qtyKey])} / 主工时 ${ex.main_hours || 0}h` + (act === 'promote_pending' ? '' : '（已归档）')
           : '';
         return `<tr class="imp-${act}">
           <td>${r.line}</td>
           <td>${escapeHtml(r.date)}</td>
-          <td>${escapeHtml(r.customer_name)}</td>
-          <td>${r.ship_orders == null || r.ship_orders === '' ? '-' : Math.round(Number(r.ship_orders))}</td>
+          <td>${escapeHtml(r[dimKey])}</td>
+          <td>${qtyText(r[qtyKey])}</td>
           <td>${r.main_hours}</td>
           <td>${exTxt ? '<span class="cust-tag cust-tag-warn">' + (act === 'promote_pending' ? '未归档' : '归档') + '</span> ' + escapeHtml(exTxt) : '—'}</td>
           <td><span class="imp-action-tag ${cls}">${tag}</span></td>
@@ -863,8 +912,8 @@ function createWorkhoursPage(warehouse) {
                 <thead><tr>
                   <th style="width:52px">行号</th>
                   <th style="width:100px">日期</th>
-                  <th>客户名称</th>
-                  <th style="width:90px">发货单量</th>
+                  <th>${dimLabel}</th>
+                  <th style="width:90px">${qtyLabel}</th>
                   <th style="width:90px">主工时</th>
                   <th>归档记录</th>
                   <th style="width:140px">处理方式</th>
@@ -952,7 +1001,7 @@ function createWorkhoursPage(warehouse) {
         try {
           const fd = new FormData();
           fd.append('file', ctx.file);
-          const res = await API.upload('/workhours/import?warehouse=' + encodeURIComponent(state.warehouse), fd);
+          const res = await API.upload('/workhours/import?warehouse=' + encodeURIComponent(state.warehouse) + '&work_type=' + encodeURIComponent(state.workType), fd);
           const dates = Array.isArray(res.dates) ? res.dates : [];
           // 后端幂等分支（并发/重试导致 preview 与 import 判定不一致时的兜底）
           if (res.noop) {
@@ -968,6 +1017,7 @@ function createWorkhoursPage(warehouse) {
           if (dates.length) msg += `（日期 ${dates.join('、')}）`;
           if (res.errors && res.errors.length) msg += `，忽略 ${res.errors.length} 行格式不匹配`;
           toast(msg);
+          if (drp && drp.refreshCoverage) drp.refreshCoverage(); // 导入产生归档数据 → 日历标注重拉
           await gotoArchived(dates);
         } catch (ex) {
           errAlert('导入失败', friendlyErrMsg(ex));
@@ -1032,7 +1082,9 @@ function createWorkhoursPage(warehouse) {
       // ★ 非核心接口：下拉框数据 idle 时加载（不阻塞核心表格渲染）
       const _loadCustomers = async () => {
         try {
-          const cResp = await API.get('/customers/options?warehouse=' + encodeURIComponent(state.warehouse));
+          // ★ 已删除货主不参与新录入关联（excludeDeleted=1）；历史归档数据的展示走后端
+          //   LEFT JOIN customers 保留原名，与本下拉无关，不受影响。
+          const cResp = await API.get('/customers/options?warehouse=' + encodeURIComponent(state.warehouse) + '&excludeDeleted=1');
           state.customers = cResp.data || [];
           // 下拉框 options 异步刷新（重渲染整个表格太浪费，只更新 select option）
           const selects = document.querySelectorAll('#whBody select[data-if="customer_name"], #whBody select[data-if="customer"]');
@@ -1099,6 +1151,8 @@ function createWorkhoursPage(warehouse) {
       库内: [170, 190, 62, 46, 62, 62, 100, 46, 132],
       // 日期170 项目190 主工时62 其他62 备注100 总工时62 提交人46 操作132
       后勤: [170, 190, 62, 62, 100, 62, 46, 132],
+      // 日期170 项目190 作业量62 单位46 主工时62 其他62 备注100 提交人46 操作132
+      退货: [170, 190, 62, 46, 62, 62, 100, 46, 132],
     };
 
     function renderHead() {
@@ -1128,11 +1182,12 @@ function createWorkhoursPage(warehouse) {
           cg.innerHTML = '';
         }
       }
-      // ★ 必填项星号（三个类型各自的必填列）
+      // ★ 必填项星号（各类型各自的必填列）
       const REQ_MAP = {
         收货: new Set(['date', 'customer_name', 'cartons', 'main_hours']),
         库内: new Set(['date', 'project', 'main_hours']),
         后勤: new Set(['date', 'project', 'main_hours']),
+        退货: new Set(['date', 'project', 'main_hours']),
       };
       // 生成表头勾选列（超管在所有视图 / 批量提交在发货pending → 都有勾选）
       const ck = showCkCol
@@ -1190,19 +1245,23 @@ function createWorkhoursPage(warehouse) {
       return Number.isFinite(n) ? String(Math.round(n)) : '-';
     }
 
-    // 缺口行单/件/箱单位下拉（行内编辑用）：sel 为空时给一个「—」占位，保持真正未选状态
+    // 单位下拉（行内编辑用）：sel 为空时给一个「—」占位，保持真正未选状态
+    // ★ 退货仓退货工时单位仅「包裹」
     function unitOptions(sel) {
+      const list = WORK_TYPES.length === 1 && WORK_TYPES[0] === '退货' ? ['包裹'] : UNITS;
       const ph = `<option value="" ${!sel ? 'selected' : ''}>—</option>`;
-      return ph + ['单', '件', '箱'].map((u) => `<option value="${u}" ${u === sel ? 'selected' : ''}>${u}</option>`).join('');
+      return ph + list.map((u) => `<option value="${u}" ${u === sel ? 'selected' : ''}>${u}</option>`).join('');
     }
 
     function projectOptions(type, sel, placeholder) {
       const ph = placeholder || '—';
       const list = PROJECT_OPTIONS[type] || [];
-      // ★ 需求二：占位项 disabled + hidden —— 下拉列表只显示实际可选项（上架/补货…），
+      // 历史并轨项目值（上架/补货）：若当前行持有旧值，补进下拉以保留显示、不丢数据
+      const legacy = (LEGACY_PROJECT_OPTIONS[type] || []).filter((v) => v === sel && !list.includes(v));
+      // ★ 占位项 disabled + hidden —— 下拉列表只显示实际可选项（上架补货/调拨…），
       //   占位文字不可点击选中；未选择时闭合框显示占位文字（配合 required + :invalid 呈灰色）
       return `<option value="" disabled${!sel ? ' selected' : ''} hidden>${escapeHtml(ph)}</option>`
-        + list.map((p) => `<option value="${escapeAttr(p)}" ${p === sel ? 'selected' : ''}>${escapeHtml(p)}</option>`).join('');
+        + list.concat(legacy).map((p) => `<option value="${escapeAttr(p)}" ${p === sel ? 'selected' : ''}>${escapeHtml(p)}</option>`).join('');
     }
 
     function rowHtml(r, idx) {
@@ -1266,7 +1325,10 @@ function createWorkhoursPage(warehouse) {
                 known.add(base);
                 known.add(base + (o.status === '已删除' ? ' (已删除)' : o.status === '停用' ? ' (已停用)' : ''));
               });
-              const nameInvalid = !!curName && !known.has(curName);
+              // ★ 历史行若关联的客户已删除（customer_status=已删除），保留其原名且不算非法——
+              //   已删除货主不再出现在下拉（excludeDeleted=1），但历史/归档数据必须照常展示。
+              const histDeleted = !!curCid && r.customer_status === '已删除';
+              const nameInvalid = !!curName && !known.has(curName) && !histDeleted;
               return `<td class="wh-name-cell">
                 <datalist id="${dlId}">${opts}</datalist>
                 <input list="${dlId}" data-if="customer_name_cid" class="wh-cell-txt wh-cust-sel${nameInvalid ? ' wh-cell-invalid' : ''}"
@@ -1285,13 +1347,16 @@ function createWorkhoursPage(warehouse) {
           // —— 项目（库内/后勤）：下拉框；必填项用占位提示（占位项 disabled+hidden 不可选中）
           if (col.key === 'project') {
             const type = state.workType;
-            const ph = (type === '库内' || type === '后勤') ? '请选择项目（必填）' : '—';
+            const needProject = (type === '库内' || type === '后勤' || type === '退货');
+            const ph = needProject ? '请选择项目（必填）' : '—';
             // 名称列（项目）内容靠左对齐（表头仍居中）
-            return `<td class="wh-name-cell"><select data-if="project" class="wh-cell-sel"${(type === '库内' || type === '后勤') ? ' required' : ''}>${projectOptions(type, r.project || '', ph)}</select></td>`;
+            return `<td class="wh-name-cell"><select data-if="project" class="wh-cell-sel"${needProject ? ' required' : ''}>${projectOptions(type, r.project || '', ph)}</select></td>`;
           }
-          // —— 单位（发货/收货/库内）：下拉；后勤没有此列
+          // —— 单位（发货/收货/库内/退货）：下拉；后勤没有此列
           if (col.key === 'unit') {
-            const defUnit = state.workType === '发货' ? (r.unit || r.default_unit || '单') : (r.unit || '单');
+            // ★库内默认「行」；退货固定「包裹」；发货按客户 default_unit；收货兜底单
+            const fallback = state.workType === '库内' ? '行' : (state.workType === '退货' ? '包裹' : '单');
+            const defUnit = state.workType === '发货' ? (r.unit || r.default_unit || '单') : (r.unit || fallback);
             return `<td class="wh-input-cell"><select data-if="unit" class="wh-cell-sel">${unitOptions(defUnit)}</select></td>`;
           }
           // —— 库内「作业量」：数字输入（可空；填了必须 >= 0，后端同步校验）
@@ -1394,7 +1459,8 @@ function createWorkhoursPage(warehouse) {
     }
 
     // 表格行操作（事件委托）：按钮操作 + 勾选态维护
-    function onBodyClick(e) {
+    // ★ 改为 async：永久删除分支需 await 口令弹窗（ERP.promptPassword）
+    async function onBodyClick(e) {
       // 勾选框：维护 state.checked（归档用）
       if (e.target.classList && e.target.classList.contains('wh-row-ck')) {
         const id = Number(e.target.dataset.id);
@@ -1431,7 +1497,7 @@ function createWorkhoursPage(warehouse) {
         if (!confirm('确定要提交归档吗？归档后不可直接修改。')) return;
         const btn = e.target; btn.disabled = true;
         API.post('/workhours/' + id + '/submit', { warehouse: state.warehouse, work_type: state.workType })
-          .then(() => { alert('已提交归档'); load(); })
+          .then(() => { alert('已提交归档'); if (drp && drp.refreshCoverage) drp.refreshCoverage(); load(); })
           .catch((ex) => { btn.disabled = false; errAlert('提交失败', friendlyErrMsg(ex)); });
         return;
       }
@@ -1440,7 +1506,7 @@ function createWorkhoursPage(warehouse) {
         if (!confirm('确定要撤回该条记录吗？撤回后可重新编辑。')) return;
         const btn = e.target; btn.disabled = true;
         API.post('/workhours/' + id + '/withdraw', { warehouse: state.warehouse, work_type: state.workType })
-          .then(() => { alert('已撤回，可在「未归档」中继续编辑'); load(); })
+          .then(() => { alert('已撤回，可在「未归档」中继续编辑'); if (drp && drp.refreshCoverage) drp.refreshCoverage(); load(); })
           .catch((ex) => { btn.disabled = false; errAlert('撤回失败', ex.message); });
         return;
       }
@@ -1480,9 +1546,14 @@ function createWorkhoursPage(warehouse) {
           ? '确定要永久删除该条归档记录吗？此操作不可恢复！'
           : '确定要彻底删除这条记录吗？';
         if (!confirm(prompt)) return;
+        // ★ 高危永久删除：任何人（含超管）须输入确认口令，后端会再次强校验
+        const pwd = window.ERP && ERP.promptPassword
+          ? await ERP.promptPassword('永久删除工时 · 口令确认')
+          : prompt('请输入确认口令：');
+        if (!pwd) return;
         const btn = e.target;
         btn.disabled = true;
-        API.req('DELETE', '/workhours/' + id + '/force')
+        API.req('DELETE', '/workhours/' + id + '/force', { opPassword: pwd })
           .then(() => {
             const tr = btn.closest('tr');
             if (tr) tr.remove();
@@ -1541,11 +1612,11 @@ function createWorkhoursPage(warehouse) {
         base.cubic = Number(val('cubic')) || 0;
         base.pallets = Number(val('pallets')) || 0;
       }
-      if (type === '库内' || type === '后勤') {
+      if (type === '库内' || type === '后勤' || type === '退货') {
         base.project = val('project') || null;
       }
-      if (type === '库内') {
-        base.unit = val('unit') || '单';
+      if (type === '库内' || type === '退货') {
+        base.unit = val('unit') || (type === '库内' ? '行' : '包裹'); // ★库内默认行；退货固定包裹
         // 作业量：空 → null（后端可空），否则数值
         const wlRaw = val('workload');
         base.workload = String(wlRaw).trim() === '' ? null : Number(wlRaw);
@@ -1650,8 +1721,8 @@ function createWorkhoursPage(warehouse) {
           if (!(cartons > 0)) missing.push('箱数');
           if (!(main > 0)) missing.push('主工时');
           if (missing.length) { ok = false; hint = '请填写完整的必填项（日期、客户、箱数、主工时）'; }
-        } else if (type === '库内' || type === '后勤') {
-          // ★ 库内/后勤与收货同一口径：严格必填日期 + 项目 + 主工时
+        } else if (type === '库内' || type === '后勤' || type === '退货') {
+          // ★ 库内/后勤/退货与收货同一口径：严格必填日期 + 项目 + 主工时
           const date = tr.dataset.rowDate || val('date') || '';
           const proj = val('project');
           const missing = [];
@@ -1659,8 +1730,8 @@ function createWorkhoursPage(warehouse) {
           if (!proj) missing.push('项目');
           if (!(main > 0)) missing.push('主工时');
           if (missing.length) { ok = false; hint = '请填写完整的必填项（日期、项目、主工时）'; }
-          // 作业量（仅库内，可空）：只允许不小于 0 的数字
-          if (ok && type === '库内') {
+          // 作业量（库内/退货，可空）：只允许不小于 0 的数字
+          if (ok && (type === '库内' || type === '退货')) {
             const wlRaw = String(val('workload')).trim();
             if (wlRaw !== '') {
               const wl = Number(wlRaw);
@@ -1740,6 +1811,7 @@ function createWorkhoursPage(warehouse) {
           tr.__saving = null;
         }
         if (archive) toast('✅ 已保存并提交归档', 'success');
+        if (archive && drp && drp.refreshCoverage) drp.refreshCoverage(); // 单行归档 → 日历标注重拉
         // ★ Bug#2 核心修复：成功后 **不 load() 全量刷新**，只做局部数组更新。
         // 这样用户正在填写的其他 wid=0 虚拟行不会被冲刷掉。
         if (archive) {
@@ -1858,8 +1930,8 @@ function createWorkhoursPage(warehouse) {
       try { cur = (await API.get('/workhours/' + id)).data || {}; } catch (ex) { alert(ex.message); return; }
       const workType = cur.work_type;
       // 客户下拉：按当前仓库过滤（warehouse 参数），只显示本仓货主，杜绝跨仓越权。
-      // /options 返回含已删除/停用的全部客户；已删除/停用加后缀并置灰，不允许新录入。
-      const owners = (await API.get('/customers/options?warehouse=' + encodeURIComponent(state.warehouse))).data || [];
+      // ★ excludeDeleted=1：已删除货主不参与关联选择；历史归档仍保留（下方占位项兜底）。
+      const owners = (await API.get('/customers/options?warehouse=' + encodeURIComponent(state.warehouse) + '&excludeDeleted=1')).data || [];
       // 兜底：编辑历史工时（或缺口预选）若关联客户不在本仓下拉中（跨仓历史/纯文本），补只读占位项保留原值，绝不丢历史。
       const presetName = cur.customer_name;
       const hit = presetName && owners.some((o) =>
@@ -1880,16 +1952,21 @@ function createWorkhoursPage(warehouse) {
       // 历史工时的旧单位（托/公斤）若不在标准下拉中，补一项选中以保留原值，编辑不丢数据
       const unitList = (cur.unit && !UNITS.includes(cur.unit)) ? ['', ...UNITS, cur.unit] : ['', ...UNITS];
       const unitOpts = unitList.map((u) => `<option value="${u}" ${u === (cur.unit || '') ? 'selected' : ''}>${u || '（空）'}</option>`).join('');
-      const projOpts = (PROJECT_OPTIONS[workType] || []).map((p) => `<option value="${p}" ${p === cur.project ? 'selected' : ''}>${p}</option>`).join('');
+      // 历史并轨项目值（上架/补货）：若该记录持有旧值，补入下拉以保留显示、编辑不丢数据
+      const projList = (PROJECT_OPTIONS[workType] || []).slice();
+      (LEGACY_PROJECT_OPTIONS[workType] || []).forEach((p) => {
+        if (cur.project === p && !projList.includes(p)) projList.push(p);
+      });
+      const projOpts = projList.map((p) => `<option value="${p}" ${p === cur.project ? 'selected' : ''}>${p}</option>`).join('');
 
       const fields = [];
       if (workType === '发货' || workType === '收货') {
         fields.push(`<label>客户名称*<select id="f_customer">${ownerOpts}</select></label>`);
         fields.push(`<label>单位<select id="f_unit">${unitOpts}</select></label>`);
       }
-      if (workType === '库内' || workType === '后勤') {
+      if (workType === '库内' || workType === '后勤' || workType === '退货') {
         fields.push(`<label>项目*<select id="f_project">${projOpts}</select></label>`);
-        if (workType === '库内') {
+        if (workType === '库内' || workType === '退货') {
           fields.push(`<label>作业量<input id="f_workload" type="number" step="0.001" min="0" value="${cur.workload != null ? cur.workload : ''}"></label>`);
           fields.push(`<label>单位<select id="f_unit">${unitOpts}</select></label>`);
         }
@@ -2014,10 +2091,12 @@ function createWorkhoursPage(warehouse) {
           // 提交客户名去掉展示用后缀，后端按 id/名解析最新值
           payload.customer_name = opt ? opt.textContent.replace(/ \((已删除|已停用)\)$/, '') : sel.value;
         }
-        if (workType === '库内' || workType === '后勤') payload.project = modal.querySelector('#f_project').value;
-        if (workType === '库内') {
+        if (workType === '库内' || workType === '后勤' || workType === '退货') payload.project = modal.querySelector('#f_project').value;
+        if (workType === '库内' || workType === '退货') {
           const wlEl = modal.querySelector('#f_workload');
           payload.workload = wlEl && String(wlEl.value).trim() !== '' ? Number(wlEl.value) : null;
+          const unitEl = modal.querySelector('#f_unit');
+          payload.unit = unitEl ? unitEl.value : (workType === '退货' ? '包裹' : '行');
         }
         if (workType === '发货') {
           const shipMsg = shipErrMsg();
@@ -2086,7 +2165,9 @@ function createWorkhoursPage(warehouse) {
       };
     }
 
+    // ★ C层：委托 core.js 的 ERP.esc（单一来源），保留等价 fallback
     function escapeHtml(s) {
+      if (typeof window !== 'undefined' && window.ERP && window.ERP.esc) return window.ERP.esc(s);
       return String(s == null ? '' : s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
     }
     function escapeAttr(s) { return escapeHtml(s); }
@@ -2099,4 +2180,8 @@ function createWorkhoursPage(warehouse) {
 // 按仓库注册独立页面实例（顶部 Tab 标题在 PAGE_META 中按页面 id 区分）
 Object.keys(WH_PAGE_CONFIG).forEach(function (pageId) {
   window.ERP_PAGES[pageId] = createWorkhoursPage(WH_PAGE_CONFIG[pageId]);
+});
+// ★ 2026-11-25：退货仓（第5仓）独立页面，只显示「退货」tab（项目退货整理/单位包裹）
+window.ERP_PAGES[RETURN_WH_PAGE.pageId] = createWorkhoursPage(RETURN_WH_PAGE.warehouse, {
+  onlyTypes: [RETURN_WH_PAGE.workType], defaultType: RETURN_WH_PAGE.workType,
 });

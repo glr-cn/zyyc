@@ -165,6 +165,60 @@ test('processImport: 无单号行不互相误伤（两条无单号均可导入�
   db.close();
 });
 
+// ---------- 2.5 店管家真实表头（2026-11-22 修复回归） ----------
+// 背景：店管家导出表头为「使用单号店铺/备注/获取时间/运单号/平台/订单编号/收件人/省市区/使用状态」，
+//   旧映射找「客户名称/店铺名称」全落空 → 每行判「客户名称为空」全被拒（success=0），
+//   多 Sheet 合并工作簿还会把其他平台行混进来。
+function xlsxMultiSheet(sheets) {
+  const wb = xlsx.utils.book_new();
+  for (const s of sheets) {
+    xlsx.utils.book_append_sheet(wb, xlsx.utils.aoa_to_sheet([s.header, ...s.rows]), s.name);
+  }
+  return xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' });
+}
+
+test('店管家ERP: 真实表头 → 备注映射为客户/货主，获取时间为日期，省市区拆分', () => {
+  const r = normalizeRow('店管家ERP', {
+    '使用单号店铺': '15762979291', '备注': '石顺-密肆钰4',
+    '获取时间': '2026-11-20 10:00:39', '运单号': '770360759487780',
+    '平台': '订单分发', '订单编号': '40000722719312',
+    '收件人': '周**', '省市区': '黑龙江省大庆市龙凤区', '使用状态': '已打印',
+  });
+  assert.equal(r.customer_name, '石顺-密肆钰4', '客户取自备注');
+  assert.equal(r.owner_name, '石顺-密肆钰4', '货主取自备注');
+  assert.equal(r.order_date, '2026-11-20 10:00:39', '日期取自获取时间');
+  assert.equal(r.order_no, '770360759487780', '单号取运单号（优先于订单编号）');
+  assert.ok(r.to_province.includes('黑龙江') || r.to_province.includes('省'), '省市区合并列被拆出省份');
+});
+
+test('processImport: 多 Sheet 工作簿选店管家 → 只导入店管家 Sheet，不混入其他平台', () => {
+  const db = setupDb();
+  const buf = xlsxMultiSheet([
+    {
+      name: '百世', header: ['客户', '快递单号', '发货件数', '出库日期'],
+      rows: [['百世客户', '111111', 1, '2026-11-19']],
+    },
+    {
+      name: '店管家',
+      header: ['使用单号店铺', '备注', '获取时间', '运单号', '平台', '订单编号', '收件人', '省市区', '使用状态'],
+      rows: [
+        ['15762979291', '石顺-密肆钰4', '2026-11-20 10:00:39', '770360759487780', '订单分发', '40000722719312', '周**', '黑龙江省大庆市龙凤区', '已打印'],
+        ['15762979291', '石顺-密肆钰4', '2026-11-20 09:56:00', '770360759002874', '订单分发', '40000724006579', '杨**', '山东省临沂市兰山区', '已打印'],
+      ],
+    },
+  ]);
+  const r = processImport({ db, req: REQ, fileBuf: buf, platform: '店管家ERP' });
+  assert.equal(r.success, 2, '只导入店管家 2 行');
+  assert.equal(r.failed, 0, '无失败');
+  const nos = db.prepare('SELECT order_no FROM orders ORDER BY order_no').all().map(x => x.order_no);
+  assert.deepEqual(nos, ['770360759002874', '770360759487780']);
+  assert.equal(db.prepare('SELECT customer_id FROM customers WHERE company_name=?').get('石顺-密肆钰4') != null, true, '自动建客户=备注');
+  const row = db.prepare('SELECT order_date,to_province FROM orders WHERE order_no=?').get('770360759487780');
+  assert.equal(row.order_date, '2026-11-20', '落真实日期而非导入当天');
+  assert.ok(row.to_province && row.to_province.includes('黑龙江'), '省份已拆分入库');
+  db.close();
+});
+
 // ---------- 3. 端到端：导入 → 查询 ----------
 test('端到端：申通式文件导入 → 订单查询按快递单号立即检索命中（忽略日期）', () => {
   const db = setupDb();

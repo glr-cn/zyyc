@@ -71,10 +71,32 @@ function runSeed(db) {
     db.prepare('UPDATE users SET role_id=? WHERE user_id=?').run(superRole.role_id, admin.user_id);
   }
 
-  // 数据迁移 / 菜单排序菜单 仅对 super_admin 可见，普通 admin 角色撤销授权
-  // 安全理由：两者涉及批量调整系统配置（客户排序号 / 菜单结构），仅限最高权限角色
+  // 菜单排序仅对 super_admin 可见，普通 admin 角色撤销授权
+  // 安全理由：涉及批量调整系统菜单结构，仅限最高权限角色
+  // （原 data_migration 菜单已于 2026-11-24 移除）
   db.exec(`DELETE FROM role_menus WHERE role_id=(SELECT role_id FROM roles WHERE role_code='admin')
-           AND menu_id IN (SELECT menu_id FROM menus WHERE menu_code IN ('data_migration','menu_sort'))`);
+           AND menu_id IN (SELECT menu_id FROM menus WHERE menu_code IN ('menu_sort'))`);
+
+  // ---- 调拨单：所有「非只读」角色默认可访问（在线表格，人人可填写；
+  //      行级改删权限在后端 API 按 filled_by_id 判定，仅填写人本人 + 超管）。
+  //      使用 INSERT OR IGNORE，不覆盖管理员已有的自定义授权。 ----
+  db.exec(`INSERT OR IGNORE INTO role_menus (role_id, menu_id)
+    SELECT r.role_id, m.menu_id FROM roles r, menus m
+    WHERE r.is_readonly=0 AND m.menu_code='transfer_note'`);
+
+  // ---- 盘点单：所有「非只读」角色默认可访问（导入清洗分析→A4打印→归档）。
+  //      归档删除权限在后端 API 按 created_by_id 判定，仅归档人本人 + 超管。 ----
+  db.exec(`INSERT OR IGNORE INTO role_menus (role_id, menu_id)
+    SELECT r.role_id, m.menu_id FROM roles r, menus m
+    WHERE r.is_readonly=0 AND m.menu_code='stocktake'`);
+
+  // ---- 回收站：所有「非只读」角色默认可访问（只能恢复/清理自己删除的数据；
+  //      超管/admin 由上面的全量授权覆盖，后端 API 按 deleted_by 行级隔离）。
+  db.exec(`INSERT OR IGNORE INTO role_menus (role_id, menu_id)
+    SELECT r.role_id, m.menu_id FROM roles r, menus m
+    WHERE r.is_readonly=0 AND m.menu_code='recycle_bin'`);
+  // ★ 2026-11-25：退货仓作为第 5 个仓库加入（wh_return_wh/507），与其他四仓同样由
+  //   super_admin/admin 全量菜单授权自动覆盖，无需为普通角色单独授权（口径与其他仓一致）。
 }
 
 module.exports = { runSeed };

@@ -3,7 +3,8 @@
 //  ----------------------------------------------------------------------------
 //  路由挂载点：/api/admin
 //  所有子路由先过 roleGate('super_admin')，非超管返回 403 + 明确提示。
-//  当前包含：customers.sort_order 手动迁移（刷新 + 回滚 + 状态查询）
+//  当前包含：菜单排序、业务数据清理、历史订单回填等超管工具
+//  （原 customers.sort_order 手动迁移工具已于 2026-11-24 移除——一次性历史工具，数据已固化）
 // ============================================================================
 const express = require('express');
 const router = express.Router();
@@ -11,213 +12,56 @@ const db = require('../db');
 const { auth } = require('../middleware/auth');
 const { roleGate } = require('../middleware/rbac');
 const audit = require('../services/auditLog');
+// ★ 修复 F15：数据清理接口遵守数据安全铁律——破坏前先整库备份
+const { backupWholeDb } = require('../db/safety');
 
 // 统一先做登录 + 角色拦截（超管才能进这个路由组）
 router.use(auth);
 router.use(roleGate('super_admin'));
 
-// 排序迁移快照表：迁移前保存 customers.sort_order，回滚时从此恢复
-const SNAPSHOT_TABLE = '_sort_order_snapshot';
-const SORT_MIGRATION = require('../db/migrateCustomersSortOrder');
-
-function ensureSnapshotTable() {
-  db.exec(`CREATE TABLE IF NOT EXISTS ${SNAPSHOT_TABLE} (
-    customer_id INTEGER PRIMARY KEY,
-    company_name TEXT NOT NULL,
-    sort_order INTEGER NOT NULL
-  )`);
-}
-
-// ---------- 快照：保存 / 恢复 当前排序号 ----------
-function saveSnapshot() {
-  ensureSnapshotTable();
-  db.exec(`DELETE FROM ${SNAPSHOT_TABLE}`);
-  db.exec(`INSERT INTO ${SNAPSHOT_TABLE} (customer_id, company_name, sort_order)
-           SELECT customer_id, company_name, sort_order FROM customers`);
-  const count = db.prepare(`SELECT COUNT(*) c FROM ${SNAPSHOT_TABLE}`).get().c;
-  return count;
-}
-
-function restoreFromSnapshot() {
-  ensureSnapshotTable();
-  const snapCount = db.prepare(`SELECT COUNT(*) c FROM ${SNAPSHOT_TABLE}`).get().c;
-  if (snapCount === 0) throw new Error('快照为空，无法回滚（未执行过迁移或快照已被清空）');
-
-  db.exec('BEGIN');
-  try {
-    db.exec(`UPDATE customers SET sort_order=9999 WHERE sort_order IS NULL OR sort_order=9999`);
-    const info = db.prepare(`
-      UPDATE customers SET sort_order=(SELECT s.sort_order FROM ${SNAPSHOT_TABLE} s WHERE s.customer_id=customers.customer_id)
-      WHERE customer_id IN (SELECT customer_id FROM ${SNAPSHOT_TABLE})
-    `).run();
-    db.exec('COMMIT');
-    return info.changes || 0;
-  } catch (e) {
-    try { db.exec('ROLLBACK'); } catch (_) { /* ignore */ }
-    throw e;
-  }
-}
-
-function clearSnapshot() {
-  ensureSnapshotTable();
-  db.exec(`DELETE FROM ${SNAPSHOT_TABLE}`);
-}
-
-// ---------- GET /api/admin/migrate-sort/status ----------
-// 当前状态：名单数量、已刷行数、未匹配列表、快照行数、指纹是否存在
-router.get('/migrate-sort/status', (req, res) => {
-  try {
-    const all = db.prepare('SELECT customer_id, company_name, sort_order FROM customers ORDER BY customer_id').all();
-    const sortList = SORT_MIGRATION.SORT_LIST;
-    const fingerprintExists = !!db.prepare(
-      `SELECT 1 FROM _erp_migrations WHERE name=?`
-    ).get(SORT_MIGRATION.FINGERPRINT);
-
-    const lowCount = db.prepare('SELECT COUNT(*) c FROM customers WHERE sort_order < 9999').get().c;
-
-    let snapCount = 0;
-    try {
-      ensureSnapshotTable();
-      snapCount = db.prepare(`SELECT COUNT(*) c FROM ${SNAPSHOT_TABLE}`).get().c;
-    } catch (_) { /* 表不存在 */ }
-
-    // 计算名单覆盖情况（不做实际写入，仅 dry-run 语义的统计）
-    const nameMap = new Map();
-    for (const row of all) {
-      if (!nameMap.has(row.company_name)) nameMap.set(row.company_name, []);
-      nameMap.get(row.company_name).push(row);
-    }
-    const unmatched = [];
-    let expectedMatched = 0;
-    for (let i = 0; i < sortList.length; i++) {
-      const rows = nameMap.get(sortList[i]);
-      if (!rows || !rows.length) unmatched.push({ seq: i + 1, name: sortList[i] });
-      else expectedMatched += rows.length;
-    }
-
-    res.json({
-      ok: true,
-      fingerprintExists,
-      totalCustomers: all.length,
-      sortListSize: sortList.length,
-      alreadyMatched: lowCount,
-      expectedMatchedOnRun: expectedMatched,
-      unmatched,
-      snapshotRows: snapCount,
-      sortList: sortList.map((name, idx) => ({ seq: idx + 1, name })),
-    });
-  } catch (e) {
-    res.status(500).json({ ok: false, error: e.message });
-  }
-});
-
-// ---------- POST /api/admin/migrate-sort ----------
-// 执行手动刷新：保存快照 → 强制执行迁移 → 写审计日志 → 返回报告
-router.post('/migrate-sort', (req, res) => {
-  const operator = req.user;
-  let snapshotBefore = 0;
-  let report = null;
-
-  try {
-    // 1) 保存迁移前快照（供回滚）
-    snapshotBefore = saveSnapshot();
-
-    // 2) 强制执行迁移（force=true 跳过指纹检查，每次都刷）
-    report = SORT_MIGRATION.run(db, { force: true, verbose: true });
-
-    // 3) 写审计日志（完整的 content 包含报告详情，便于追溯）
-    audit.writeLog(req, {
-      table: 'customers',
-      module: '系统/权限',
-      action: 'import',
-      targetId: 'sort_order_migration',
-      content: {
-        op: 'migrate_sort_order',
-        operator: operator.username,
-        timestamp: new Date().toISOString(),
-        snapshotRows: snapshotBefore,
-        sortListSize: SORT_MIGRATION.SORT_LIST.length,
-        matched: report.matched,
-        unmatched: report.unmatched,
-        touchedCustomers: report.touchedCustomers,
-        addedColumns: report.addedColumns,
-      },
-    });
-
-    res.json({
-      ok: true,
-      report,
-      snapshotRows: snapshotBefore,
-      message: `排序迁移完成：名单 ${SORT_MIGRATION.SORT_LIST.length} 条，匹配 ${report.matched} 行，未匹配 ${report.unmatched.length} 条；快照已保存 ${snapshotBefore} 行`,
-    });
-  } catch (e) {
-    // 迁移失败时自动回滚（如果迁移过程中已有部分写入）
-    let rollbackResult = null;
-    try {
-      rollbackResult = restoreFromSnapshot();
-    } catch (rb) {
-      rollbackResult = { error: rb.message };
-    }
-
-    // 错误审计
-    audit.writeLog(req, {
-      table: 'customers',
-      module: '系统/权限',
-      action: 'delete',
-      targetId: 'sort_order_migration_failed',
-      content: {
-        op: 'migrate_sort_order_failed',
-        operator: operator.username,
-        error: e.message,
-        snapshotRows: snapshotBefore,
-        autoRollback: rollbackResult,
-      },
-    });
-
-    res.status(500).json({
-      ok: false,
-      error: e.message,
-      snapshotRows: snapshotBefore,
-      autoRollback: rollbackResult,
-    });
-  }
-});
-
-// ---------- POST /api/admin/migrate-sort/rollback ----------
-// 从快照手动回滚（管理员主动触发回滚，或迁移失败后想手动恢复）
-router.post('/migrate-sort/rollback', (req, res) => {
-  const operator = req.user;
-  try {
-    const changes = restoreFromSnapshot();
-
-    audit.writeLog(req, {
-      table: 'customers',
-      module: '系统/权限',
-      action: 'update',
-      targetId: 'sort_order_rollback',
-      content: {
-        op: 'rollback_sort_order',
-        operator: operator.username,
-        timestamp: new Date().toISOString(),
-        restoredRows: changes,
-      },
-    });
-
-    res.json({
-      ok: true,
-      restoredRows: changes,
-      message: `已从快照回滚排序号，恢复 ${changes} 行`,
-    });
-  } catch (e) {
-    res.status(500).json({ ok: false, error: e.message });
-  }
-});
+const { sendServerError } = require('../utils/errorResponse');
+// ★ 高危批量清空：任何人（含超管）须在请求体带 opPassword 才允许执行（前端弹窗只是体验层）
+const { checkOpPasscode } = require('../services/opPasscode');
 
 // ---------- 导出整库（部署前数据快照） ----------
 // GET /api/admin/db-export
 // 用 VACUUM INTO 生成一致性快照后以附件返回，供发布前备份线上数据。
-// 平台每次发布都是全新临时存储，靠「发布前导出 + 打包进新版本」实现数据不丢。
+//
+// ★ 频率限制（2026-11-23 11/21 事件后）：
+//   每 IP 每小时最多 10 次。每次下载约 1GB 整库，滥用会瞬间吃爆服务器带宽/流量，
+//   之前 debug 时 97 次调用直接把 TraeSite 单日流量额度顶爆。
+//   ★ 2026-11-23 加固：① IP 改用 req.ip（x-forwarded-for 可任意伪造，不采信）；
+//   ② 限流 Map 每次写入时按窗口过滤并回写，过期 key 立即删除，杜绝无界增长。
+const _dbExportHits = new Map(); // ip → [timestamp, ...]
+const DB_EXPORT_WINDOW_MS = 3600_000; // 1 hour
+const DB_EXPORT_MAX_PER_WINDOW = 10;
+
 router.get('/db-export', (req, res) => {
+  // --- 频率限制检查 ---
+  // 不用 x-forwarded-for：客户端可任意伪造该头绕过限流；req.ip 仅在 server.js
+  // 显式配置 trust proxy 时才按可信代理链解析，否则取真实 TCP 对等端。
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const recent = (_dbExportHits.get(ip) || []).filter((t) => now - t < DB_EXPORT_WINDOW_MS);
+  if (recent.length >= DB_EXPORT_MAX_PER_WINDOW) {
+    const retryAfterSec = Math.ceil((recent[0] + DB_EXPORT_WINDOW_MS - now) / 1000);
+    console.warn(`[db-export] ⚠️ 频率限制触发：ip=${ip} count=${recent.length}, retry-after=${retryAfterSec}s`);
+    res.set('Retry-After', String(retryAfterSec));
+    return res.status(429).json({
+      ok: false,
+      error: `导出过于频繁（最近 1h 已导出 ${recent.length} 次，上限 ${DB_EXPORT_MAX_PER_WINDOW}），请等待 ${retryAfterSec}s 后重试`,
+    });
+  }
+  recent.push(now);
+  _dbExportHits.set(ip, recent);
+  // 每次写入顺带清理所有过期 key（避免 Map 无限增长；原逻辑只在 length===0 时删，永不触发）
+  if (_dbExportHits.size > 1000) {
+    for (const [k, v] of _dbExportHits) {
+      const alive = v.filter((t) => now - t < DB_EXPORT_WINDOW_MS);
+      if (alive.length) _dbExportHits.set(k, alive); else _dbExportHits.delete(k);
+    }
+  }
+
   const fs = require('fs');
   const os = require('os');
   const path = require('path');
@@ -237,25 +81,7 @@ router.get('/db-export', (req, res) => {
     });
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch (_) {}
-    res.status(500).json({ ok: false, error: '导出失败：' + e.message });
-  }
-});
-
-// ---------- DELETE /api/admin/migrate-sort/snapshot ----------
-// 清除快照（迁移确认无误后管理员手动清理）
-router.delete('/migrate-sort/snapshot', (req, res) => {
-  try {
-    clearSnapshot();
-    audit.writeLog(req, {
-      table: 'customers',
-      module: '系统/权限',
-      action: 'delete',
-      targetId: 'sort_order_snapshot_cleared',
-      content: { op: 'clear_sort_snapshot', operator: req.user.username },
-    });
-    res.json({ ok: true, message: '快照已清除' });
-  } catch (e) {
-    res.status(500).json({ ok: false, error: e.message });
+    sendServerError(res, e, { ok: false });
   }
 });
 
@@ -282,7 +108,7 @@ router.get('/menus/tree', (req, res) => {
     }));
     res.json({ ok: true, data: parents });
   } catch (e) {
-    res.status(500).json({ ok: false, error: e.message });
+    sendServerError(res, e, { ok: false });
   }
 });
 
@@ -353,7 +179,7 @@ router.put('/menus/reorder', (req, res) => {
     });
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch (_) {}
-    res.status(500).json({ ok: false, error: e.message });
+    sendServerError(res, e, { ok: false });
   }
 });
 
@@ -362,24 +188,46 @@ router.put('/menus/reorder', (req, res) => {
 // 仅限 super_admin，操作写审计日志。
 // body: { confirm: 'YES' }
 router.delete('/business-data', (req, res) => {
+  // ★ 高危批量清空：口令校验优先于 confirm，任何人（含超管）都必须输入正确口令
+  if (!checkOpPasscode((req.body || {}).opPassword)) {
+    return res.status(403).json({ ok: false, error: '清空业务数据需要输入正确的确认口令' });
+  }
   if ((req.body || {}).confirm !== 'YES') {
     return res.status(400).json({ ok: false, error: '必须传 { confirm: "YES" }' });
   }
+  // ★ 修复 F15：清空前先整库备份 + 事务包裹（原来三条 DELETE 无备份无事务，中途失败留半套状态）
+  const preDropBackup = backupWholeDb(db.DB_PATH);
   const before = {
     customers: db.prepare('SELECT COUNT(*) c FROM customers').get().c,
     work_hours: db.prepare('SELECT COUNT(*) c FROM work_hours').get().c,
     warehouse_sort_config: db.prepare('SELECT COUNT(*) c FROM warehouse_sort_config').get().c,
   };
-  db._raw.exec('DELETE FROM work_hours');
-  db._raw.exec('DELETE FROM warehouse_sort_config');
-  db._raw.exec('DELETE FROM customers');
+  // ★ 回收站留档（仅摘要）：全表清空数据量不可控，不做逐行快照；整库备份路径随快照保存，
+  //   tables 为空 → 恢复会提示需从 preDropBackup 整库备份恢复。
+  require('../services/recycleService').archiveRows({
+    req, module: '系统/数据清理', table: 'customers', recordId: 'business-data',
+    label: '清空业务数据',
+    tables: [],
+    extras: { counts: before, preDropBackup, summaryOnly: true },
+    note: '清空业务数据（全库已备份，快照仅保留摘要，请用 preDropBackup 恢复）',
+  });
+  db._raw.exec('BEGIN');
+  try {
+    db._raw.exec('DELETE FROM work_hours');
+    db._raw.exec('DELETE FROM warehouse_sort_config');
+    db._raw.exec('DELETE FROM customers');
+    db._raw.exec('COMMIT');
+  } catch (e) {
+    try { db._raw.exec('ROLLBACK'); } catch (_) { /* ignore */ }
+    return sendServerError(res, e, { ok: false, preDropBackup });
+  }
   const after = {
     customers: db.prepare('SELECT COUNT(*) c FROM customers').get().c,
     work_hours: db.prepare('SELECT COUNT(*) c FROM work_hours').get().c,
   };
   // ★ 修复 M18：writeLog 只认 action/content，原 operation/details 被忽略 → 日志显示"历史未知操作"且无内容。
-  audit.writeLog(req, { table: 'customers,work_hours', module: '系统/数据清理', action: 'delete', content: { before, after } });
-  res.json({ ok: true, before, after });
+  audit.writeLog(req, { table: 'customers,work_hours', module: '系统/数据清理', action: 'delete', content: { before, after, preDropBackup } });
+  res.json({ ok: true, before, after, preDropBackup });
 });
 
 // ---------- POST /api/admin/backfill-waybill ----------
@@ -398,7 +246,7 @@ router.post('/backfill-waybill', (req, res) => {
       "UPDATE orders SET waybill_type=? WHERE order_no=? AND (waybill_type IS NULL OR TRIM(waybill_type)='')"
     );
   } catch (e) {
-    return res.status(500).json({ error: e.message });
+    return sendServerError(res, e);
   }
 
   let updated = 0, skipped = 0, invalid = 0;
@@ -414,7 +262,7 @@ router.post('/backfill-waybill', (req, res) => {
     db.exec('COMMIT');
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch (_) { /* ignore */ }
-    return res.status(500).json({ error: e.message });
+    return sendServerError(res, e);
   }
 
   audit.writeLog(req, {
@@ -431,13 +279,28 @@ router.post('/backfill-waybill', (req, res) => {
 //    （2026-11-20 发货时间修复配套：清掉日期错为导入当天的旧导入数据，供原文件重新导入）
 // 仅限 super_admin，操作写审计日志。body: { confirm: 'YES' }
 router.delete('/imported-orders', (req, res) => {
+  // ★ 高危批量清空：口令校验优先于 confirm，任何人（含超管）都必须输入正确口令
+  if (!checkOpPasscode((req.body || {}).opPassword)) {
+    return res.status(403).json({ ok: false, error: '清空导入订单需要输入正确的确认口令' });
+  }
   if ((req.body || {}).confirm !== 'YES') {
     return res.status(400).json({ ok: false, error: '必须传 { confirm: "YES" }' });
   }
+  // ★ 修复 F15：清空订单前先整库备份
+  const preDropBackup = backupWholeDb(db.DB_PATH);
   const before = {
     orders: db.prepare('SELECT COUNT(*) c FROM orders').get().c,
     inventory_transactions: db.prepare('SELECT COUNT(*) c FROM inventory_transactions').get().c,
   };
+  // ★ 回收站留档（仅摘要）：全表清空数据量不可控，不做逐行快照；整库备份路径随快照保存，
+  //   tables 为空 → 恢复会提示需从 preDropBackup 整库备份恢复。
+  require('../services/recycleService').archiveRows({
+    req, module: '系统/数据清理', table: 'orders', recordId: 'imported-orders',
+    label: '清空导入订单',
+    tables: [],
+    extras: { counts: before, preDropBackup, summaryOnly: true },
+    note: '清空导入订单（全库已备份，快照仅保留摘要，请用 preDropBackup 恢复）',
+  });
   db._raw.exec('BEGIN');
   try {
     db._raw.exec('DELETE FROM inventory_transactions WHERE order_id IN (SELECT order_id FROM orders)');
@@ -445,15 +308,15 @@ router.delete('/imported-orders', (req, res) => {
     db._raw.exec('COMMIT');
   } catch (e) {
     try { db._raw.exec('ROLLBACK'); } catch (_) { /* ignore */ }
-    return res.status(500).json({ ok: false, error: e.message });
+    return sendServerError(res, e, { ok: false, preDropBackup });
   }
   const after = {
     orders: db.prepare('SELECT COUNT(*) c FROM orders').get().c,
     inventory_transactions: db.prepare('SELECT COUNT(*) c FROM inventory_transactions').get().c,
   };
   // ★ 修复 M18：改 action/content（原 operation/details 被忽略，日志失真）。
-  audit.writeLog(req, { table: 'orders,inventory_transactions', module: '系统/数据清理', action: 'delete', content: { before, after } });
-  res.json({ ok: true, before, after });
+  audit.writeLog(req, { table: 'orders,inventory_transactions', module: '系统/数据清理', action: 'delete', content: { before, after, preDropBackup } });
+  res.json({ ok: true, before, after, preDropBackup });
 });
 
 // ---------- DELETE /api/admin/backups ----------
@@ -461,6 +324,10 @@ router.delete('/imported-orders', (req, res) => {
 router.delete('/backups', (req, res) => {
   const fs = require('fs');
   const path = require('path');
+  // ★ 高危批量清空：口令校验优先于 confirm，任何人（含超管）都必须输入正确口令
+  if (!checkOpPasscode((req.body || {}).opPassword)) {
+    return res.status(403).json({ ok: false, error: '清空备份快照需要输入正确的确认口令' });
+  }
   if ((req.body || {}).confirm !== 'YES') {
     return res.status(400).json({ ok: false, error: '必须传 { confirm: "YES" }' });
   }
@@ -468,14 +335,19 @@ router.delete('/backups', (req, res) => {
   if (!fs.existsSync(bakDir)) {
     return res.json({ ok: true, cleared: 0, dir: bakDir, note: '目录不存在' });
   }
-  const files = fs.readdirSync(bakDir).filter((f) => f.endsWith('.db'));
+  // ★ 修复 F15：快照是空库自愈的唯一来源，绝不删光——按 mtime 保留最新 1 份有效快照。
+  const files = fs.readdirSync(bakDir)
+    .filter((f) => f.endsWith('.db'))
+    .map((f) => ({ f, mtime: fs.statSync(path.join(bakDir, f)).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime);
+  const kept = files.length ? files[0].f : null;
   let cleared = 0;
-  for (const f of files) {
+  for (const { f } of files.slice(1)) {
     try { fs.unlinkSync(path.join(bakDir, f)); cleared++; } catch (e) {}
   }
   // ★ 修复 M18：改 action/content（原 operation/details 被忽略，日志失真）。
-  audit.writeLog(req, { table: 'backups', module: '系统/数据清理', action: 'delete', content: { cleared, dir: bakDir } });
-  res.json({ ok: true, cleared, dir: bakDir });
+  audit.writeLog(req, { table: 'backups', module: '系统/数据清理', action: 'delete', content: { cleared, dir: bakDir, kept } });
+  res.json({ ok: true, cleared, dir: bakDir, kept, note: '已保留最新 1 份快照用于空库自愈' });
 });
 
 module.exports = router;

@@ -104,7 +104,8 @@ function saveRules(db, carrier, groups) {
   }
 
   const recalced = recalcOrders(db, name);
-  return { ...listRules(db, name), recalced };
+  const oihRecalced = recalcOihRows(db, name);
+  return { ...listRules(db, name), recalced, oihRecalced };
 }
 
 // 清空某快递公司配置（清空后该公司的判定回退到系统内置规则）
@@ -114,7 +115,8 @@ function clearRules(db, carrier) {
   ensureTable(db);
   db.prepare('DELETE FROM express_region_rules WHERE carrier=?').run(name);
   const recalced = recalcOrders(db, name);
-  return { carrier: name, ...listRules(db, name), recalced };
+  const oihRecalced = recalcOihRows(db, name);
+  return { carrier: name, ...listRules(db, name), recalced, oihRecalced };
 }
 
 // 快递公司列表：已配置规则的公司 + 物流映射里的公司（供下拉选择）
@@ -273,6 +275,42 @@ function recalcOrders(db, carrier) {
   return n;
 }
 
+// 配置变更后重算「订单导入（新）」模块 oih_rows 中该快递公司的地区分类。
+// 与 recalcOrders 区别：oih_rows 独立隔离，不参与旧订单业务；carrier 列为规范化后的公司名。
+// 只更新发生变化的 region_class，避免无谓写入大表；清缓存由路由层负责。
+function recalcOihRows(db, carrier) {
+  const name = norm(carrier);
+  if (!name) return 0;
+  let rows;
+  try {
+    rows = db.prepare(`
+      SELECT row_id, to_province, to_city, to_district, region_class
+      FROM oih_rows WHERE carrier=?
+    `).all(name);
+  } catch (e) {
+    return 0; // oih_rows 不存在（未初始化）时静默跳过
+  }
+  if (!rows.length) return 0;
+
+  const resolve = createResolver(db);
+  const legacy = makeLegacy(db);
+  const upd = db.prepare('UPDATE oih_rows SET region_class=? WHERE row_id=?');
+  let n = 0;
+  db.exec('BEGIN');
+  try {
+    for (const r of rows) {
+      const cls = resolve(name, r.to_province, r.to_city, r.to_district)
+        || legacy(r.to_province, r.to_city);
+      if (cls !== r.region_class) { upd.run(cls, r.row_id); n++; }
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch (e2) { /* ignore */ }
+    return 0;
+  }
+  return n;
+}
+
 // 系统内置规则判定（与导入时兜底完全一致）
 function makeLegacy(db) {
   let stmtExact = null;
@@ -345,5 +383,6 @@ module.exports = {
   resolveClass,
   createResolver,
   recalcOrders,
+  recalcOihRows,
   recalcOrdersByRange,
 };

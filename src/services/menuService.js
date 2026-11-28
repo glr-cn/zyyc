@@ -38,6 +38,7 @@ function getMenuTree(role) {
       menu_name: p.menu_name,
       icon: p.icon,
       path: p.path,
+      desc: p.desc,
       virtual: !grant.has(p.menu_id),   // 仅作容器（半选），自身路由不放行
       children: kids(p.menu_id)
         .filter((c) => grant.has(c.menu_id))
@@ -45,6 +46,7 @@ function getMenuTree(role) {
           menu_id: c.menu_id,
           menu_code: c.menu_code,
           menu_name: c.menu_name,
+          desc: c.desc,
           path: c.path,
           group_name: c.group_name,
           is_built: c.is_built,

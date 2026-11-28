@@ -352,7 +352,8 @@
       // 用 for...of 顺序提交，便于显示进度
       for (let i = 0; i < _selectedFiles.length; i++) {
         const f = _selectedFiles[i];
-        prog.innerHTML = `<div style="padding:14px;background:#fdf6ec;border-radius:4px;border-left:3px solid #e6a23c;color:#e6a23c;font-size:14px;">⏳ 正在导入（${i + 1}/${total}）<b>${f.name}</b>（平台: ${platform}）</div>`;
+        // ★ 修复 S-M2：文件名来自本地文件，直接拼 innerHTML 可注入脚本（如 <img onerror>）。统一转义。
+        prog.innerHTML = `<div style="padding:14px;background:#fdf6ec;border-radius:4px;border-left:3px solid #e6a23c;color:#e6a23c;font-size:14px;">⏳ 正在导入（${i + 1}/${total}）<b>${escapeHtml(f.name)}</b>（平台: ${escapeHtml(platform)}）</div>`;
         try {
           const fd = new FormData(); fd.append('file', f); fd.append('platform', platform);
           const data = await API.upload('/orders/import', fd);
@@ -451,7 +452,9 @@
       <div style="margin-top:8px;font-size:12px;color:#909399;text-align:right;">共 ${list.length} 条（固定保留最近 ${limit} 条，超出自动覆盖）</div>
     `;
   }
+  // ★ C层：委托 core.js 的 ERP.esc（单一来源），保留等价 fallback
   function escapeHtml(s) {
+    if (typeof window !== 'undefined' && window.ERP && window.ERP.esc) return window.ERP.esc(s);
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   }
 
@@ -1056,7 +1059,8 @@
     const buf = xlsx.write(wb, { type: 'array', bookType: 'xlsx' });
     const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     const url = URL.createObjectURL(blob); const a = document.createElement('a');
-    a.href = url; a.download = `地区看板-${document.querySelector('#dashMonth')?.value || ''}.xlsx`; a.click();
+    const _st = (window.ERP && ERP.stampedName) ? ERP.stampedName(`地区看板-${document.querySelector('#dashMonth')?.value || ''}.xlsx`) : `地区看板-${document.querySelector('#dashMonth')?.value || ''}.xlsx`;
+    a.href = url; a.download = _st; a.click();
     URL.revokeObjectURL(url);
   }
 

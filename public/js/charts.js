@@ -2,7 +2,11 @@
 const Charts = (function () {
   const COLORS = { main: '#2f6fed', other: '#f0a020', shared: '#16a34a', line: '#2f6fed', grid: '#e3e8ef', text: '#6b7785' };
 
-  function esc(s) { return String(s == null ? '' : s); }
+  // ★ C层/S-M2：charts.js 原 esc 不转义（形同虚设），现在委托 core.js 的 ERP.esc 真正防 XSS
+  function esc(s) {
+    if (typeof window !== 'undefined' && window.ERP && window.ERP.esc) return window.ERP.esc(s);
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
 
   // 折线图：labels[], values[]（数值）；host 为当前页签容器（keep-alive 作用域）
   function line(elId, labels, values, host) {

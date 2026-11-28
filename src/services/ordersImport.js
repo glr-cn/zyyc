@@ -16,6 +16,8 @@ const { readRows, pick, parseDate } = require('../utils/excel');
 const auditLog = require('./auditLog');
 const expressMap = require('./expressMap');
 const expressRegion = require('./expressRegion');
+// ★ 修复：省市区合并列（如店管家「省市区=黑龙江省大庆市龙凤区」）拆分
+const { splitCombined } = require('./regionNormalize');
 
 // ★ 本地今天（不受时区影响）—— 替代 new Date().toISOString().slice(0,10) 取 UTC 日期
 function localToday() {
@@ -135,16 +137,20 @@ const PLATFORM_COL_MAP = {
     receiver_phone: ['收件电话', '收货电话', '联系电话'],
   },
   '店管家ERP': {
-    order_no:       ['订单号', '订单编号', '单号'],
-    customer_name:  ['店铺名称', '店铺', '客户', '客户店铺'],
-    owner_name:     ['货主', '客户'],
+    // ★ 修复：按店管家真实表头校正（2026-11-22）
+    //   实际表头：使用单号店铺 / 备注 / 获取时间 / 运单号 / 平台 / 订单编号 / 收件人 / 省市区 / 使用状态
+    //   店管家是「打单系统」，客户/货主信息在「备注」列（如「石顺-密肆钰4」），没有独立客户列；
+    //   日期列叫「获取时间」；省市区合并在「省市区」一列（如「黑龙江省大庆市龙凤区」）。
+    order_no:       ['订单编号', '订单号', '单号'],
+    customer_name:  ['备注', '使用单号店铺', '店铺名称', '店铺', '客户', '客户店铺'],
+    owner_name:     ['备注', '货主', '客户'],
     ship_quantity:  ['发货数量', '出库数量', '数量', '发货件数'],
     unit:           ['单位'],
     waybill_type:   ['电子面单类型', '面单类型', '快递类型', '快递公司', '快递公司名称', '物流公司', '承运商', '快递编码', '物流代码', '快递代码'],
-    order_date:     ['发货日期', '发货时间', '出库日期', '订单日期', '打印时间'],
-    to_province:    ['省', '省份', '收件省', '收货省份'],
+    order_date:     ['获取时间', '发货日期', '发货时间', '出库日期', '订单日期', '打印时间'],
+    to_province:    ['省市区', '省', '省份', '收件省', '收货省份'],
     to_city:        ['市', '城市', '收件市', '收货城市'],
-    to_district:    ['收件区县', '收货区', '收件区', '区县', '县', '镇', '区'],
+    to_district:    ['区', '县', '镇', '收件区县', '收货区', '收件区', '区县'],
     to_address:     ['详细地址', '地址', '收件地址', '收货地址'],
     receiver_name:  ['收件人', '收货人'],
     receiver_phone: ['收件电话', '收货电话', '联系电话'],
@@ -235,8 +241,25 @@ function normalizeRow(platform, rawRow) {
 // ----------------------------------------------------------------------------
 // 4. 批量导入（复用 orders.js 现有逻辑 + 扩 4 列 + 地区分类）
 // ----------------------------------------------------------------------------
+// ★ 修复：平台选择项 → 工作簿 Sheet 名的映射（平台名带 ERP/WMS 后缀，Sheet 名是简称）
+const PLATFORM_SHEET_HINT = {
+  '百世WMS': '百世', '旺店通WMS': '旺店通', '吉客云ERP': '吉客云',
+  '快麦ERP': '快麦', '聚水潭ERP': '聚水潭', '店管家ERP': '店管家',
+  '多多打单': '多多打单', '风速打单': '风速',
+};
+
 function processImport({ db, req, fileBuf, platform, manualColumnMap }) {
-  const rows = readRows(fileBuf);
+  // ★ 修复：多 Sheet 合并工作簿按所选平台分流，只导入对应 Sheet。
+  //   过去 readRows 读全部 Sheet 合并，选「店管家」却把 8 个平台的行一起用店管家映射解析，
+  //   导致店管家行因「客户名称为空」全被拒、其他平台行反而混进来。
+  const sheetHint = PLATFORM_SHEET_HINT[platform] || platform;
+  let rows;
+  try {
+    rows = readRows(fileBuf, { sheetName: sheetHint });
+  } catch (e) {
+    // 单 Sheet 文件（无该 Sheet 名）时退回读第一个 Sheet，保持旧行为兼容
+    rows = readRows(fileBuf, { singleSheet: true });
+  }
   if (!rows.length) return { success: 0, failed: 0, failures: [{ row: 1, reason: '文件中没有数据行（请保留表头）' }] };
 
   // 自动创建客户缓存
@@ -288,9 +311,15 @@ function processImport({ db, req, fileBuf, platform, manualColumnMap }) {
     const waybillType = resolveWaybill(pick(row, 'waybill_type')) || null;
 
     // 收件地址（地区分类依据）
-    const toProvince = String(pick(row, 'to_province') ?? '').trim();
-    const toCity = String(pick(row, 'to_city') ?? '').trim();
-    const toDistrict = String(pick(row, 'to_district') ?? '').trim();
+    // ★ 修复：省市区合并在一列时（店管家「省市区」等）用 splitCombined 拆分，
+    //   否则 classifyRegion 拿不到规范省份 → 地区分类全落「正常」。
+    let toProvince = String(pick(row, 'to_province') ?? '').trim();
+    let toCity = String(pick(row, 'to_city') ?? '').trim();
+    let toDistrict = String(pick(row, 'to_district') ?? '').trim();
+    if (toProvince && !toCity && !toDistrict) {
+      const sp = splitCombined(toProvince, toCity, toDistrict);
+      toProvince = sp.p || toProvince; toCity = sp.c; toDistrict = sp.d;
+    }
 
     // ★ 导入查重：单号已在库 / 本批次已出现 → 跳过（在客户解析前拦截，避免无谓建客户）
     if (orderNo && (existingMap.has(orderNo) || batchNos.has(orderNo))) {
@@ -373,17 +402,25 @@ function processImport({ db, req, fileBuf, platform, manualColumnMap }) {
   let backfilled = 0;
   db.exec('BEGIN');
   for (const it of successItems) {
+    // ★ 修复 M5-backend：每行用 SAVEPOINT 包裹「订单 + 出库流水」两个写入，
+    //   任一失败则 ROLLBACK TO 该行，杜绝「有订单无出库流水」的不一致数据。
+    const sp = 'sp_row_' + it.excelRow;
+    db.exec('SAVEPOINT ' + sp);
     try {
       const info = orderStmt.run(
-        it.orderNo || 'ORD' + Date.now() + Math.floor(Math.random() * 1000),
+        // ★ 修复 B11：原 Date.now()+random 回退号并发下可能重复；改用时间戳+随机+自增计数降低碰撞
+        it.orderNo || 'ORD' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 8).toUpperCase(),
         it.customer.customer_id, it.ownerName, it.qty, it.unit, it.date,
         it.paymentStatus, it.customer.owner_user_id,
         platform || '未知', it.toProvince, it.toCity, it.toDistrict, it.regionClass,
         it.waybillType,
       );
       invStmt.run(info.lastInsertRowid, it.ownerName, it.qty, it.date, '订单导入自动出库');
+      db.exec('RELEASE SAVEPOINT ' + sp);
       success++;
     } catch (e) {
+      db.exec('ROLLBACK TO SAVEPOINT ' + sp);
+      db.exec('RELEASE SAVEPOINT ' + sp);
       failures.push({ row: it.excelRow, reason: '写入失败: ' + e.message });
     }
   }

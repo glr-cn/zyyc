@@ -173,9 +173,14 @@ window.ERP_PAGES.roles = function (host) {
 
   async function savePerms() {
     if (!tree || !currentRole) { $('permErr').textContent = '请先在左侧选择一个角色'; return; }
+    // ★ 高危操作：任何人（含超管）须输入确认口令（BEST），后端会再次强校验
+    const pwd = window.ERP && ERP.promptPassword
+      ? await ERP.promptPassword('保存权限 · 口令确认')
+      : prompt('请输入确认口令：');
+    if (!pwd) return; // 取消
     const menuIds = tree.collect();
     try {
-      const r = await API.put('/roles/' + currentRole.role_id + '/menus', { menuIds });
+      const r = await API.put('/roles/' + currentRole.role_id + '/menus', { menuIds, opPassword: pwd });
       $('permErr').textContent = '';
       ERP.toast('权限已保存（已授权 ' + r.granted + ' 项菜单）');
       load();
@@ -214,6 +219,15 @@ window.ERP_PAGES.roles = function (host) {
     modal.querySelectorAll('.close').forEach((b) => (b.onclick = () => modal.remove()));
     modal.querySelector('#r_save').onclick = async () => {
       const errEl = modal.querySelector('#r_err');
+      // ★ 新增角色为高危操作：任何人（含超管）须输入确认口令（BEST），后端强校验。
+      //   编辑角色（仅改名称/描述）不需要口令。
+      let opPassword;
+      if (!isEdit) {
+        opPassword = window.ERP && ERP.promptPassword
+          ? await ERP.promptPassword('新增角色 · 口令确认')
+          : prompt('请输入确认口令：');
+        if (!opPassword) return; // 取消
+      }
       try {
         if (isEdit) {
           // ★ 修复 S9：编辑只提交名称/描述时，带上原 data_scope/is_readonly，
@@ -230,6 +244,7 @@ window.ERP_PAGES.roles = function (host) {
             description: modal.querySelector('#r_desc').value.trim(),
             data_scope: modal.querySelector('#r_scope').value,
             is_readonly: modal.querySelector('#r_ro').checked ? 1 : 0,
+            opPassword,
           });
         }
         modal.remove();
@@ -244,8 +259,13 @@ window.ERP_PAGES.roles = function (host) {
 
   async function delRole(role) {
     if (!confirm('确定删除角色「' + role.role_name + '」？')) return;
+    // ★ 高危操作：任何人（含超管）须输入确认口令（BEST），后端强校验
+    const pwd = window.ERP && ERP.promptPassword
+      ? await ERP.promptPassword('删除角色 · 口令确认')
+      : prompt('请输入确认口令：');
+    if (!pwd) return; // 取消
     try {
-      await API.req('DELETE', '/roles/' + role.role_id);
+      await API.req('DELETE', '/roles/' + role.role_id, { opPassword: pwd });
       if (currentRole && currentRole.role_id === role.role_id) {
         currentRole = null;
         tree = null;
@@ -256,7 +276,9 @@ window.ERP_PAGES.roles = function (host) {
     } catch (e) { alert(e.message); }
   }
 
+  // ★ C层：委托 core.js 的 ERP.esc（单一来源），保留等价 fallback
   function escapeHtml(s) {
+    if (typeof window !== 'undefined' && window.ERP && window.ERP.esc) return window.ERP.esc(s);
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 };

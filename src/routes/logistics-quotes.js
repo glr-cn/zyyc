@@ -83,8 +83,8 @@ router.get('/', (req, res) => {
   const where = [];
   const params = [];
   if (q) {
-    where.push('(network_name LIKE ? OR express_code LIKE ?)');
-    const like = '%' + q + '%';
+    where.push('(network_name LIKE ? ESCAPE char(92) OR express_code LIKE ? ESCAPE char(92))');
+    const like = '%' + escLike(q) + '%';
     params.push(like, like);
   }
   const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
@@ -169,7 +169,7 @@ router.put('/region', roleGate('管理员', '超级管理员'), (req, res) => {
         WHERE id=?`
     ).run(province, city, district, Number(ratio), JSON.stringify(nr.out), before.id);
   } catch (e) {
-    return res.status(500).json({ error: '保存失败：' + e.message });
+    return sendServerError(res, e);
   }
   const after = db.prepare('SELECT * FROM logistics_quotes WHERE id=?').get(before.id);
   // ★ 修复 M20：action 改用标准枚举 'update'，细粒度语义「修改区域报价」放入 note
@@ -217,7 +217,7 @@ router.put('/by-code', roleGate('管理员', '超级管理员'), (req, res) => {
     db.exec('COMMIT;');
   } catch (e) {
     db.exec('ROLLBACK;');
-    return res.status(500).json({ error: '保存失败：' + e.message });
+    return sendServerError(res, e);
   }
   const after = db.prepare('SELECT * FROM logistics_quotes WHERE express_code=?').all(code);
   // ★ 修复 M20：action 改用标准枚举 'update'，细粒度语义「按编码整编码批量替换」放入 note
@@ -231,6 +231,13 @@ router.delete('/by-code', roleGate('管理员', '超级管理员'), (req, res) =
   if (!code) return res.status(400).json({ error: '缺少快递编码' });
   const before = db.prepare('SELECT * FROM logistics_quotes WHERE express_code=?').all(code);
   if (!before.length) return res.status(404).json({ error: '该编码下无报价数据' });
+  // ★ 回收站留档：整编码全部区域报价行
+  require('../services/recycleService').archiveRows({
+    req, module: '物流报价', table: 'logistics_quotes', recordId: code,
+    label: `${code}（${before.length} 个区域）`,
+    tables: [{ table: 'logistics_quotes', pk: 'id', rows: before }],
+    note: '按快递编码批量删除报价',
+  });
   db.prepare('DELETE FROM logistics_quotes WHERE express_code=?').run(code);
   // ★ 修复 M20：action 改用标准枚举 'delete'，细粒度语义「按编码批量删除全部区域报价」放入 note
   writeAudit(req, 'delete', code, before, { deleted: before.length }, '按编码批量删除全部区域报价');
@@ -256,8 +263,8 @@ router.get('/export', (req, res) => {
   const q = (req.query.q || '').trim();
   const where = [], params = [];
   if (q) {
-    where.push('(network_name LIKE ? OR express_code LIKE ?)');
-    const like = '%' + q + '%';
+    where.push('(network_name LIKE ? ESCAPE char(92) OR express_code LIKE ? ESCAPE char(92))');
+    const like = '%' + escLike(q) + '%';
     params.push(like, like); // 与列表搜索口径完全一致
   }
   const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
@@ -360,7 +367,7 @@ router.post('/import', roleGate('管理员', '超级管理员'), upload.single('
     db.exec('COMMIT;');
   } catch (e) {
     db.exec('ROLLBACK;');
-    return res.status(500).json({ error: '导入写库失败：' + e.message });
+    return sendServerError(res, e);
   }
   // 报价 Excel 导入审计（原先遗漏）：一条批次日志，含逐行修改前后对比
   require('../services/auditLog').writeLog(req, {
@@ -425,6 +432,13 @@ router.put('/:id', roleGate('管理员', '超级管理员'), (req, res) => {
 router.delete('/:id', roleGate('管理员', '超级管理员'), (req, res) => {
   const old = db.prepare('SELECT * FROM logistics_quotes WHERE id=?').get(req.params.id);
   if (!old) return res.status(404).json({ error: '报价记录不存在' });
+  // ★ 回收站留档：单条报价行
+  require('../services/recycleService').archiveRows({
+    req, module: '物流报价', table: 'logistics_quotes', recordId: old.id,
+    label: `${old.express_code} ${old.province}${old.city}${old.district}`.trim(),
+    tables: [{ table: 'logistics_quotes', pk: 'id', rows: [old] }],
+    note: '删除报价记录',
+  });
   db.prepare('DELETE FROM logistics_quotes WHERE id=?').run(old.id);
   writeAudit(req, 'delete', old.id, old, { deleted: true });
   res.json({ data: { id: old.id, deleted: true } });
@@ -433,12 +447,9 @@ router.delete('/:id', roleGate('管理员', '超级管理员'), (req, res) => {
 // 审计：统一走全局日志服务（新旧字段双写，模块=物流报价）
 // ★ 修复 M20：新增 note 参数，把细粒度操作语义写进 content.note；action 统一用标准枚举，
 //   避免 update_region/update_batch/delete_batch 等自定义值被 toEnum 判为 unknown。
-function writeAudit(req, action, recordId, before, after, note) {
-  require('../services/auditLog').writeLog(req, {
-    table: 'logistics_quotes', module: '物流报价', action,
-    targetId: recordId, before, after,
-    ...(note ? { content: { note, before, after } } : {}),
-  });
-}
+// ★ C层：改走 createLogger 工厂，noteKey 让第六参字符串 note 自动转成 content.note
+const writeAudit = require('../services/auditLog').createLogger({ table: 'logistics_quotes', module: '物流报价', noteKey: true });
+const { sendServerError } = require('../utils/errorResponse');
+const { escLike } = require('../utils/likeEscape');
 
 module.exports = router;

@@ -1,21 +1,34 @@
 // 工时 service（深度重构）：类型配置 / 计算 / 校验 / 环比
-// 维度：warehouse(四大仓) × work_type(发货/收货/库内/后勤)
+// 维度：warehouse(五大仓) × work_type(发货/收货/库内/后勤/退货)
+// ★ 2026-11-25：退货仓作为第 5 个仓库加入；退货工时只在退货仓使用（work_type='退货'，项目仅退货整理/单位包裹）。
 const round3 = require('../utils/round');
 
-const WAREHOUSES = ['龙湖仓', '佳新仓', '速远仓', '开元仓'];
-const WORK_TYPES = ['发货', '收货', '库内', '后勤'];
-// 标准单位（新录入/下拉/模板）：单、件、箱
-const UNITS = ['单', '件', '箱'];
+const WAREHOUSES = ['龙湖仓', '佳新仓', '速远仓', '开元仓', '退货仓'];
+const WORK_TYPES = ['发货', '收货', '库内', '后勤', '退货'];
+// 标准单位（新录入/下拉/模板）：单、件、箱、行、包裹
+// ★ 2026-11-23：新增「行」并作为库内工时默认单位。
+// ★ 2026-11-25：新增「包裹」并作为退货工时单位（退货整理按包裹计）。
+const UNITS = ['单', '件', '箱', '行', '包裹'];
 // 历史兼容单位：旧数据可能为「托/公斤」，仅校验放行以不破坏历史编辑，不进新下拉
 const LEGACY_UNITS = ['托', '公斤'];
 const PROJECT_OPTIONS = {
-  库内: ['上架', '补货', '调拨', '退件', '盘点', '理货', '油叉', '转运', '卫生', '顶班'],
+  // ★ 2026-11-23：按用户要求「上架」「补货」并轨为「上架补货」，不再单独出现在下拉/模板。
+  库内: ['上架补货', '调拨', '退件', '盘点', '理货', '油叉', '转运', '卫生', '顶班', '其他'],
   后勤: ['制单人员', '管理人员', '其他'],
+  // ★ 退货仓：退货工时项目仅「退货整理」，单位「包裹」
+  退货: ['退货整理'],
+};
+// 历史兼容项目值：升级前库内可能存有「上架」「补货」，并轨后历史记录仍持有旧值。
+// 校验放行以不破坏历史编辑/查看/导入幂等，但不进新下拉与模板（同 LEGACY_UNITS 口径）。
+const LEGACY_PROJECT_OPTIONS = {
+  库内: ['上架', '补货'],
+  后勤: [],
+  退货: [],
 };
 
 // 工时类型中文 → 内部 key
-const TYPE_KEY = { 发货: 'shipment', 收货: 'receiving', 库内: 'internal', 后勤: 'support' };
-const KEY_LABEL = { shipment: '发货工时', receiving: '收货工时', internal: '库内工时', support: '后勤工时' };
+const TYPE_KEY = { 发货: 'shipment', 收货: 'receiving', 库内: 'internal', 后勤: 'support', 退货: 'returns' };
+const KEY_LABEL = { shipment: '发货工时', receiving: '收货工时', internal: '库内工时', support: '后勤工时', returns: '退货工时' };
 
 // 每类工时的字段 / 列 / 计算 / 环比键（配置驱动）
 const TYPE_CONFIG = {
@@ -54,6 +67,16 @@ const TYPE_CONFIG = {
     label: '后勤工时',
     fields: ['project', 'date', 'main_hours', 'other_hours', 'remark'],
     columns: ['date', 'project', 'main_hours', 'other_hours', 'remark', 'total_hours'],
+    trendKeys: [],
+    calc: (r) => {
+      r.total_hours = round3(Number(r.main_hours) + Number(r.other_hours) + Number(r.shared_hours));
+    },
+  },
+  // ★ 退货仓：退货工时——结构与库内一致（项目+单位+作业量），计算同库内
+  returns: {
+    label: '退货工时',
+    fields: ['project', 'date', 'unit', 'workload', 'main_hours', 'other_hours', 'remark'],
+    columns: ['date', 'project', 'unit', 'workload', 'main_hours', 'other_hours', 'remark'],
     trendKeys: [],
     calc: (r) => {
       r.total_hours = round3(Number(r.main_hours) + Number(r.other_hours) + Number(r.shared_hours));
@@ -148,8 +171,11 @@ function customerBelongs(cust, warehouse) {
 // opts.allowInactiveCust=true：编辑历史工时且客户未变更时，允许保留已删除/停用客户关联。
 function validateByType(name, b, db, opts = {}) {
   const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-  if (!b.warehouse || !WAREHOUSES.includes(b.warehouse)) return '仓库非法（应为 龙湖仓/佳新仓/速远仓/开元仓）';
+  if (!b.warehouse || !WAREHOUSES.includes(b.warehouse)) return '仓库非法（应为 龙湖仓/佳新仓/速远仓/开元仓/退货仓）';
   if (!WORK_TYPES.includes(name)) return '工时类型非法';
+  // ★ 退货工时只在退货仓录入；普通仓不接受退货类型，退货仓也不接受其他类型
+  if (name === '退货' && b.warehouse !== '退货仓') return '退货工时只能在退货仓录入';
+  if (name !== '退货' && b.warehouse === '退货仓') return '退货仓只能录入退货工时';
   if (!b.date || !DATE_RE.test(b.date)) return '日期格式应为 YYYY-MM-DD';
 
   const m = b.main_hours != null ? Number(b.main_hours) : 0;
@@ -158,7 +184,7 @@ function validateByType(name, b, db, opts = {}) {
   if ([m, o, s].some((x) => isNaN(x))) return '工时必须为数字';
   if (m < 0 || o < 0 || s < 0) return '三类工时均不得为负';
 
-  if (b.unit && !UNITS.includes(b.unit) && !LEGACY_UNITS.includes(b.unit)) return '单位非法（应为 单/件/箱）';
+  if (b.unit && !UNITS.includes(b.unit) && !LEGACY_UNITS.includes(b.unit)) return '单位非法（应为 单/件/箱/行）';
 
   if (name === '发货') {
     if (!b.customer_name && (b.customer_id == null || b.customer_id === '')) return '客户名称必填';
@@ -192,7 +218,9 @@ function validateByType(name, b, db, opts = {}) {
     if (Number(b.cartons) < 0 || Number(b.tons) < 0 || Number(b.cubic) < 0 || Number(b.pallets) < 0)
       return '箱数/吨/方/托盘不得为负';
   } else if (name === '库内') {
-    if (!b.project || !PROJECT_OPTIONS['库内'].includes(b.project)) return '项目非法（库内下拉项）';
+    // 历史项目值（上架/补货）校验放行以不破坏旧记录编辑；新录入仍只能用新下拉项。
+    const projOk = b.project && (PROJECT_OPTIONS['库内'].includes(b.project) || LEGACY_PROJECT_OPTIONS['库内'].includes(b.project));
+    if (!projOk) return '项目非法（库内下拉项）';
     // 作业量：可空；填了就必须是不小于 0 的数字
     if (b.workload != null && b.workload !== '') {
       const wl = Number(b.workload);
@@ -200,6 +228,14 @@ function validateByType(name, b, db, opts = {}) {
     }
   } else if (name === '后勤') {
     if (!b.project || !PROJECT_OPTIONS['后勤'].includes(b.project)) return '项目非法（后勤下拉项）';
+  } else if (name === '退货') {
+    // ★ 退货工时：项目仅「退货整理」，单位仅「包裹」
+    if (!b.project || !PROJECT_OPTIONS['退货'].includes(b.project)) return '项目非法（退货下拉项：退货整理）';
+    if (b.unit && b.unit !== '包裹') return '退货工时单位仅支持「包裹」';
+    if (b.workload != null && b.workload !== '') {
+      const wl = Number(b.workload);
+      if (!Number.isFinite(wl) || wl < 0) return '作业量必须为不小于 0 的数字';
+    }
   }
   return null;
 }
@@ -245,19 +281,44 @@ function trendObj(cur, prev) {
 // 环比键优先用 customer_id（稳定、不受客户改名/简称-全称差异影响），
 // 历史纯文本行无 id 时回退 customer_name（兼容旧数据）。
 function attachTrend(rows, mode, db) {
-  rows.forEach((r) => {
-    const range = prevRange(mode, r.date);
-    const byId = r.customer_id != null;
-    const prev = db
-      .prepare(
-        `SELECT COALESCE(SUM(ship_orders),0) s, COALESCE(SUM(main_hours),0) m
-         FROM work_hours WHERE warehouse=? AND work_type='发货' AND ${byId ? 'customer_id=?' : 'customer_name=?'} AND date>=? AND date<=?`
-      )
-      .get(r.warehouse, byId ? r.customer_id : r.customer_name, range.start, range.end);
-    const prevEff = prev.m > 0 ? prev.s / prev.m : 0;
+  if (!rows.length) return rows;
+  // ★ 2026-11-23 性能：原实现对每一行执行一次 SUM 子查询（N+1），
+  //   pageSize 上限 1000 时单次请求最多 1000 次同步 SQL，阻塞事件循环。
+  //   改为一次性 GROUP BY 预取所有行所需区间，再在 JS 内按各自的 [start,end] 累加。
+  //   语义与原逐行版完全一致：id 优先、无 id 回退 customer_name；week/month 跨多天求和。
+  const ranges = rows.map((r) => prevRange(mode, r.date));
+  const minStart = ranges.reduce((a, r) => (r.start < a ? r.start : a), ranges[0].start);
+  const maxEnd = ranges.reduce((a, r) => (r.end > a ? r.end : a), ranges[0].end);
+  const bulk = db.prepare(
+    `SELECT warehouse, customer_id, customer_name, date,
+            COALESCE(SUM(ship_orders),0) s, COALESCE(SUM(main_hours),0) m
+     FROM work_hours WHERE work_type='发货' AND date>=? AND date<=?
+     GROUP BY warehouse, customer_id, customer_name, date`
+  ).all(minStart, maxEnd);
+
+  // 两个索引：id 命中优先（稳定键），name 回退（兼容历史纯文本行）
+  const idxId = new Map();   // `${warehouse}|${customer_id}|${date}`   -> {s,m}
+  const idxName = new Map(); // `${warehouse}|${customer_name}|${date}` -> {s,m}
+  for (const b of bulk) {
+    const sm = { s: b.s, m: b.m };
+    if (b.customer_id != null) idxId.set(`${b.warehouse}|${b.customer_id}|${b.date}`, sm);
+    if (b.customer_name != null) idxName.set(`${b.warehouse}|${b.customer_name}|${b.date}`, sm);
+  }
+
+  rows.forEach((r, i) => {
+    const { start, end } = ranges[i];
+    const useId = r.customer_id != null;
+    const index = useId ? idxId : idxName;
+    const keyVal = useId ? r.customer_id : r.customer_name;
+    let s = 0, m = 0;
+    for (let d = new Date(start + 'T00:00:00'), last = new Date(end + 'T00:00:00'); d <= last; d.setDate(d.getDate() + 1)) {
+      const hit = index.get(`${r.warehouse}|${keyVal}|${ymd(d)}`);
+      if (hit) { s += hit.s; m += hit.m; }
+    }
+    const prevEff = m > 0 ? s / m : 0;
     r.trend = {
-      ship_orders: trendObj(r.ship_orders, prev.s),
-      main_hours: trendObj(r.main_hours, prev.m),
+      ship_orders: trendObj(r.ship_orders, s),
+      main_hours: trendObj(r.main_hours, m),
       efficiency: trendObj(r.efficiency, prevEff),
     };
   });
@@ -282,7 +343,7 @@ function isSameHoursRow(a, b) {
 }
 
 module.exports = {
-  WAREHOUSES, WORK_TYPES, UNITS, LEGACY_UNITS, PROJECT_OPTIONS,
+  WAREHOUSES, WORK_TYPES, UNITS, LEGACY_UNITS, PROJECT_OPTIONS, LEGACY_PROJECT_OPTIONS,
   TYPE_CONFIG, TYPE_KEY, KEY_LABEL, workTypeKey, configOf,
   calcRow, validateByType, attachTrend, resolveCustomer,
   parseNum, isSameHoursRow,

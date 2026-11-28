@@ -16,7 +16,7 @@ db.close();
 
 const v = new Database(out, { readonly: true });
 const stats = {};
-for (const t of ['customers', 'warehouse_sort_config', 'work_hours', 'orders', 'inventory_transactions', 'logistics_quotes', 'users', 'roles', 'menus']) {
+for (const t of ['customers', 'warehouse_sort_config', 'work_hours', 'orders', 'inventory_transactions', 'logistics_quotes', 'transfer_notes', 'stocktake_archives', 'stocktake_reports', 'stocktake_print_batches', 'users', 'roles', 'menus']) {
   try { stats[t] = v.prepare(`SELECT COUNT(*) c FROM ${t}`).get().c; } catch (e) { stats[t] = 'ERR'; }
 }
 v.close();

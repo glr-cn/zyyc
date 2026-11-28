@@ -21,7 +21,7 @@ const tokens = {};
 let server, base;
 const day = '2026-09-12';
 const receipt = [day, '测试货主全称', '箱', 12, 1.25, 2.5, 3, 4, 0.5, '收货备注'];
-const internal = [day, '上架', '件', 17, 2, 0.75, '库内备注'];
+const internal = [day, '上架补货', '行', 17, 2, 0.75, '库内备注'];
 const support = [day, '管理人员', 3, 0.25, '后勤备注'];
 const sheets = ['收货工时', '库内工时', '后勤工时'];
 
@@ -134,7 +134,7 @@ test('三张业务表预览、整批确认、文件内重复、同日多笔收�
   const values = [
     { work_type:'收货', customer_id:1, customer_name:'测试货主', unit:'箱', cartons:12, tons:1.25, cubic:2.5, pallets:3, main_hours:4, other_hours:0.5, total_hours:4.5, efficiency:3, doc_cost:0.375, remark:'收货备注' },
     { work_type:'收货', cartons:24, efficiency:6, doc_cost:0.188 },
-    { work_type:'库内', project:'上架', unit:'件', workload:17, main_hours:2, other_hours:0.75, total_hours:2.75, remark:'库内备注' },
+    { work_type:'库内', project:'上架补货', unit:'行', workload:17, main_hours:2, other_hours:0.75, total_hours:2.75, remark:'库内备注' },
     { work_type:'后勤', project:'管理人员', main_hours:3, other_hours:0.25, total_hours:3.25, remark:'后勤备注' },
   ];
   const created = p.rows.filter(r => r.action === 'create');
@@ -155,7 +155,7 @@ test('三张业务表预览、整批确认、文件内重复、同日多笔收�
 });
 
 test('已有 pending 库内行和文件内后勤冲突：给出原行号，整批不覆盖、不转归档', async () => {
-  db.prepare(`INSERT INTO work_hours(warehouse,work_type,date,project,main_hours,remark,status) VALUES ('龙湖仓','库内',?,'上架',9,'历史草稿','pending')`).run(day);
+  db.prepare(`INSERT INTO work_hours(warehouse,work_type,date,project,main_hours,remark,status) VALUES ('龙湖仓','库内',?,'上架补货',9,'历史草稿','pending')`).run(day);
   const old = rows(), changed = support.slice(); changed[2] = 7;
   const file = workbook([[receipt], [internal], [support, changed]]);
   const p = await preview(file);

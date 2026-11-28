@@ -46,20 +46,29 @@ function closeRoleDb() { /* no-op */ }
 //      必须随包预置：沙箱可能按请求解压源码，若运行时才随机生成，多实例密钥不一致，
 //      会出现「登录成功但后续所有请求 401」。
 //   3) 【新增·2026-11-16】包内 jwt.secret 缺失或读不到时，改用「代码包之外的持久目录」
-//      ~/.wbapp-erp-data/jwt.secret —— 与数据库同思路：落包外才能跨实例、跨发布保持一致。
+//      ~/.light-erp-data/jwt.secret —— 与数据库同思路：落包外才能跨实例、跨发布保持一致。
 //      线上实测症状：登录接口能签发 token，但后续业务请求一律 401「登录已过期」，
 //      即签发与校验用了不同密钥（每实例随机）。持久目录可消除该分裂。
 //   4) 全部不可用时才退回进程内随机值（极端只读文件系统）。
 const SECRET_FILE = path.join(__dirname, '..', '..', 'jwt.secret');
 function persistSecretFile() {
   // 与 dbPath.persistDir() 保持一致：包外持久目录
-  const dir = path.join(require('os').homedir(), '.wbapp-erp-data');
+  const dir = path.join(require('os').homedir(), '.light-erp-data');
   try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { /* ignore */ }
   return path.join(dir, 'jwt.secret');
 }
 let SECRET_SOURCE = 'random';
+// ★ 修复 S-H1：公开占位密钥检测。仅告警不拒绝启动——线上 GUI 部署并不读 docker-compose，
+//   其密钥来自包外持久目录，强行拒绝会锁死已有线上实例。真正的强制生效放在 compose 配置层（必填变量）。
+const PLACEHOLDER_SECRETS = /^(please-change-me|change-me|changeme|your[_-]?secret|secret|test[_-]?secret)/i;
 function resolveSecret() {
-  if (process.env.ERP_JWT_SECRET) { SECRET_SOURCE = 'env'; return process.env.ERP_JWT_SECRET; }
+  if (process.env.ERP_JWT_SECRET) {
+    const s = process.env.ERP_JWT_SECRET;
+    if (PLACEHOLDER_SECRETS.test(s) || s.length < 32) {
+      console.error('[security][CRITICAL] ERP_JWT_SECRET 是公开占位值或长度 < 32，任何人都可伪造超管 token！请立即设置强随机密钥（openssl rand -hex 48）。');
+    }
+    SECRET_SOURCE = 'env'; return s;
+  }
   // 2) 包内预置密钥
   try {
     if (fs.existsSync(SECRET_FILE)) {
@@ -84,6 +93,27 @@ function resolveSecret() {
   return crypto.randomBytes(48).toString('hex');
 }
 const SECRET = resolveSecret();
+
+// ★ 修复 B6：生产环境拒绝弱/占位 JWT 密钥（否则任何人可伪造超管 token）。
+//   范围严格限定，避免误伤：
+//     - 仅 NODE_ENV=production 且非 ERP_LOCAL_DEV=1 时强制；
+//     - 包内 jwt.secret 是运维预置的 96 位强随机值，线上 env 亦为强值，不受影响；
+//     - 本地开发/测试（未设 NODE_ENV 或显式本地开发）保持原行为；
+//     - 极端场景需临时放行可用 ERP_ALLOW_WEAK_JWT=1（会在启动日志醒目告警）。
+function enforceStrongSecret() {
+  const isProd = process.env.NODE_ENV === 'production' && process.env.ERP_LOCAL_DEV !== '1';
+  if (!isProd || process.env.ERP_ALLOW_WEAK_JWT === '1') return;
+  const weak = PLACEHOLDER_SECRETS.test(SECRET) || SECRET.length < 32 || SECRET_SOURCE === 'random';
+  if (weak) {
+    throw new Error(
+      `[security][FATAL] 生产环境检测到弱/占位/随机 JWT 密钥（来源=${SECRET_SOURCE}，长度=${SECRET.length}）。` +
+      '请设置 ERP_JWT_SECRET 为强随机值（openssl rand -hex 48）后重启。' +
+      '如确需在受控环境临时放行，设置 ERP_ALLOW_WEAK_JWT=1（不推荐）。'
+    );
+  }
+  console.log(`[security] JWT 密钥校验通过（来源=${SECRET_SOURCE}，长度=${SECRET.length}）`);
+}
+enforceStrongSecret();
 
 function auth(req, res, next) {
   // 托管平台网关会覆盖 Authorization 头（注入自身内部令牌），

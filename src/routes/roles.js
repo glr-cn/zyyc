@@ -9,13 +9,9 @@ const menuService = require('../services/menuService');
 
 router.use(auth);
 
-// 写审计日志：统一走全局日志服务（新旧字段双写，模块=系统/权限）
-function writeAudit(req, action, recordId, before, after) {
-  require('../services/auditLog').writeLog(req, {
-    table: 'roles', module: '系统/权限', action,
-    targetId: recordId, before, after,
-  });
-}
+// 写审计日志：统一走全局日志服务工厂（★ C层：消除手写 wrapper 重复）
+const writeAudit = require('../services/auditLog').createLogger({ table: 'roles', module: '系统/权限' });
+const { sendServerError } = require('../utils/errorResponse');
 
 // 角色下拉选项（用户管理页用）：超管角色仅超管可见
 router.get('/options', (req, res) => {
@@ -41,11 +37,17 @@ router.get('/', menuGate('roles'), (req, res) => {
 });
 
 // 新增角色（角色名称 / 角色描述 / 可选数据范围与只读标记）
+// ★ 高危操作：任何人（含超管）须在请求体带 opPassword='BEST' 才允许新增
 router.post('/', menuGate('roles'), (req, res) => {
+  const { checkOpPasscode } = require('../services/opPasscode');
+  if (!checkOpPasscode((req.body || {}).opPassword)) {
+    return res.status(403).json({ error: '新增角色需要输入正确的确认口令' });
+  }
   try {
     const b = req.body || {};
     const role_name = String(b.role_name || '').trim();
-    console.log('[roles.create] payload:', JSON.stringify(b));
+    // ★ 修复 S-L7：删除原 console.log('[roles.create] payload:', JSON.stringify(b))，
+    //   避免把请求体（可能含敏感字段）写入日志。
     if (!role_name) return res.status(400).json({ error: '角色名称必填', message: '角色名称必填' });
     const dup = db.prepare('SELECT role_id, role_name, role_code, is_system FROM roles WHERE role_name=?').get(role_name);
     if (dup) {
@@ -63,9 +65,8 @@ router.post('/', menuGate('roles'), (req, res) => {
     writeAudit(req, 'create', row.role_id, null, { role_code: row.role_code, role_name: row.role_name });
     res.status(201).json({ data: row });
   } catch (error) {
-    // 打印后端真实报错并返回 JSON（而非 Express 默认 HTML 页），前端可直接展示具体原因
-    console.error('新增角色失败:', error);
-    res.status(500).json({ error: '新增角色失败：' + error.message, message: error.message });
+    // ★ 修复 B5：统一走脱敏出口，内部错误只进服务端日志，响应不回显 e.message
+    sendServerError(res, error);
   }
 });
 
@@ -102,12 +103,28 @@ router.put('/:id', menuGate('roles'), (req, res) => {
 });
 
 // 删除角色：内置禁删；有用户挂靠禁删
+// ★ 高危操作：任何人（含超管）须在请求体带 opPassword='BEST' 才允许删除
 router.delete('/:id', menuGate('roles'), (req, res) => {
+  const { checkOpPasscode } = require('../services/opPasscode');
+  if (!checkOpPasscode((req.body || {}).opPassword)) {
+    return res.status(403).json({ error: '删除角色需要输入正确的确认口令' });
+  }
   const old = db.prepare('SELECT * FROM roles WHERE role_id=?').get(req.params.id);
   if (!old) return res.status(404).json({ error: '角色不存在' });
   if (old.is_system) return res.status(403).json({ error: '内置角色不可删除' });
   const used = db.prepare('SELECT COUNT(*) c FROM users WHERE role_id=?').get(old.role_id).c;
   if (used > 0) return res.status(409).json({ error: `该角色下仍有 ${used} 个用户，请先调整用户角色` });
+  // ★ 回收站留档：角色行 + 其菜单授权（role_menus 由 FK CASCADE 级联删，恢复时需显式插回）
+  const menuRows = db.prepare('SELECT * FROM role_menus WHERE role_id=?').all(old.role_id);
+  require('../services/recycleService').archiveRows({
+    req, module: '系统/权限', table: 'roles', recordId: old.role_id,
+    label: old.role_name || String(old.role_id),
+    tables: [
+      { table: 'roles', pk: 'role_id', rows: [old] },
+      { table: 'role_menus', pk: 'role_id', rows: menuRows },
+    ],
+    note: `角色删除（含 ${menuRows.length} 条菜单授权）`,
+  });
   db.prepare('DELETE FROM roles WHERE role_id=?').run(old.role_id);
   writeAudit(req, 'delete', old.role_id, old, null);
   res.json({ ok: true });
@@ -121,7 +138,12 @@ router.get('/:id/menus', menuGate('roles'), (req, res) => {
 });
 
 // 保存权限：前端提交全部勾选节点 id（含主菜单），后端二次收敛后落库
+// ★ 高危操作：任何人（含超管）须在请求体带 opPassword='BEST' 才允许保存权限
 router.put('/:id/menus', menuGate('roles'), (req, res) => {
+  const { checkOpPasscode } = require('../services/opPasscode');
+  if (!checkOpPasscode((req.body || {}).opPassword)) {
+    return res.status(403).json({ error: '保存权限需要输入正确的确认口令' });
+  }
   const roleId = Number(req.params.id);
   const r = db.prepare('SELECT * FROM roles WHERE role_id=?').get(roleId);
   if (!r) return res.status(404).json({ error: '角色不存在' });
@@ -140,7 +162,7 @@ router.put('/:id/menus', menuGate('roles'), (req, res) => {
     db.exec('COMMIT');
   } catch (e) {
     db.exec('ROLLBACK');
-    return res.status(500).json({ error: '保存失败：' + e.message });
+    return sendServerError(res, e);
   }
   writeAudit(req, 'update', roleId,
     { menus: before }, { menus: eff, submitted: submitted.length });

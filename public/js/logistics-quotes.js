@@ -4,7 +4,9 @@
 (function () {
   const PAGE = 'logi_quotes';
 
+  // ★ C层：委托 core.js 的 ERP.esc（单一来源），保留等价 fallback
   function esc(s) {
+    if (typeof window !== 'undefined' && window.ERP && window.ERP.esc) return window.ERP.esc(s);
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
   const num = (x) => (x == null || x === '' ? '0' : Number(x)).toFixed(0);

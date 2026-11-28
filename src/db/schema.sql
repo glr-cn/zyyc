@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS menus (
   path       TEXT UNIQUE,
   icon       TEXT,
   group_name TEXT,
+  desc       TEXT,
   sort       INTEGER NOT NULL DEFAULT 0,
   is_built   INTEGER NOT NULL DEFAULT 1,
   is_enabled INTEGER NOT NULL DEFAULT 1,
@@ -58,7 +59,8 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   display_name  TEXT,
   role_id       INTEGER NOT NULL REFERENCES roles(role_id),
-  created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+  created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  last_login_at TEXT   -- 最后登录时间（datetime('now','localtime')；从未登录为 NULL）
 );
 
 -- 客户资料（重构：18 个业务字段 + customer_type 分类 + 4 个系统列）
@@ -220,6 +222,78 @@ CREATE TABLE IF NOT EXISTS logistics_quotes (
   created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   updated_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   UNIQUE (express_code, province, city, district)     -- 唯一键：编码 + 省市区（空串参与区分）
+);
+
+-- 调拨单（单据 → 调拨单）：在线表格登记仓内调拨（出库货主/单号 ↔ 入库货主/单号）
+--   * filled_by / filled_by_id 记录填写人，行级权限：仅填写人本人 + 超管可改删
+--   * 与 src/db/migrateTransferNotes.js 的 TABLE_SQL 保持一致（新库建表、旧库幂等补建）
+CREATE TABLE IF NOT EXISTS transfer_notes (
+  transfer_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+  transfer_date TEXT NOT NULL DEFAULT '',
+  out_owner     TEXT NOT NULL DEFAULT '',
+  out_no        TEXT NOT NULL DEFAULT '',
+  in_owner      TEXT NOT NULL DEFAULT '',
+  in_no         TEXT NOT NULL DEFAULT '',
+  pieces        TEXT NOT NULL DEFAULT '',  -- 件数（选填）
+  filled_by     TEXT NOT NULL DEFAULT '',
+  filled_by_id  INTEGER,
+  status        TEXT NOT NULL DEFAULT 'pending',  -- 归档状态：pending 未归档 / archived 已归档
+  submitter     TEXT,                             -- 归档人快照
+  submit_time   TEXT,                             -- 归档时间
+  created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+-- 盘点单（顶级直达主菜单）：分析后的盘点数据归档快照
+--   * rows_json 存清洗分析后的行数据 JSON 数组；货主名称/类型筛选/每页行数为打印参数快照
+--   * 与 src/db/migrateStocktakes.js 的 TABLE_SQL 保持一致（新库建表、旧库幂等补建）
+CREATE TABLE IF NOT EXISTS stocktake_archives (
+  archive_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_name     TEXT NOT NULL DEFAULT '',
+  type_filter    TEXT NOT NULL DEFAULT '',
+  stocktake_mode TEXT NOT NULL DEFAULT 'location', -- 盘点方式：location=库位盘点 / goods=货品盘点
+  source         TEXT NOT NULL DEFAULT 'bests',    -- 数据来源：bests=百世WMS / wdt=旺店通WMS（v200 起）
+  rows_per_page  INTEGER NOT NULL DEFAULT 20,
+  total_count    INTEGER NOT NULL DEFAULT 0,
+  rows_json      TEXT NOT NULL DEFAULT '[]',
+  archive_name   TEXT NOT NULL DEFAULT '',
+  batch_no       TEXT NOT NULL DEFAULT '',    -- 归档时的打印批次号（PD+日期+序号）
+  printed_at     TEXT NOT NULL DEFAULT '',
+  remark         TEXT NOT NULL DEFAULT '',      -- 归档记录备注（用户在归档列表点击「备注」填写）
+  remark_by      TEXT NOT NULL DEFAULT '',      -- 最后修改备注的人
+  remark_time    TEXT NOT NULL DEFAULT '',      -- 最后修改备注时间
+  created_by     TEXT NOT NULL DEFAULT '',
+  created_by_id  INTEGER,
+  created_at     TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+-- 盘点打印批次：每次点击打印生成一条（PD+日期+序号），不做内容去重；
+-- 录入时同一行只归属到最后打印它的批次（见 stocktakeEntry.assignRowsToLastBatch）
+CREATE TABLE IF NOT EXISTS stocktake_print_batches (
+  batch_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_no       TEXT NOT NULL,
+  owner_name     TEXT NOT NULL DEFAULT '',
+  content_hash   TEXT NOT NULL DEFAULT '',
+  rows_json      TEXT NOT NULL DEFAULT '[]',
+  rows_per_page  INTEGER NOT NULL DEFAULT 20,
+  archive_id     INTEGER,
+  print_time     TEXT NOT NULL DEFAULT '',
+  created_by     TEXT NOT NULL DEFAULT '',
+  created_by_id  INTEGER,
+  created_at     TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_stk_batch_hash ON stocktake_print_batches(content_hash);
+
+-- 盘点报告：录入盘点提交后生成（含实盘数/差异），可反复查看/导出
+CREATE TABLE IF NOT EXISTS stocktake_reports (
+  report_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  archive_id     INTEGER NOT NULL,
+  report_name    TEXT NOT NULL DEFAULT '',
+  rows_json      TEXT NOT NULL DEFAULT '[]',
+  submitted_batches TEXT NOT NULL DEFAULT '[]',  -- 已提交批次 key 列表：'all'/批次id/'unprinted'
+  created_by     TEXT NOT NULL DEFAULT '',
+  created_by_id  INTEGER,
+  created_at     TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
 -- 应用级键值配置（存储智能测单等模块的系统级配置，如测算起步重量 / 面单类型白名单）
@@ -389,3 +463,136 @@ CREATE TABLE IF NOT EXISTS oih_upload_sessions (
   status       TEXT NOT NULL DEFAULT 'uploading',  -- uploading / merging / done / failed
   created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
+
+-- ============================================================
+-- 回收站（2026-11-26）：用户主动删除的数据统一在此留档，30 天后自动清理
+-- ------------------------------------------------------------
+--  * 只存「删除瞬间的整行快照」（payload JSON），不建立指向原表的外键——
+--    原表行被物理删除后仍需能完整恢复；恢复时按 payload.tables 顺序 INSERT。
+--  * payload 结构：{ tables: [{ table, pk, rows: [原始行对象...] }], extras: {...} }
+--    tables 按「恢复时的插入顺序」存放（父表在前、子表在后），与删除顺序相反。
+--  * soft 模式（如客户资料 is_deleted=1）：payload 可为空对象，恢复时按
+--    meta.softUpdate 描述的 UPDATE 语句把标记改回，绝不 INSERT 重插。
+--  * 过期清理：deleted_at 超过 30 天（expires_at < now）的行会被 purge/定时删除。
+-- ============================================================
+CREATE TABLE IF NOT EXISTS recycle_bin (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  module          TEXT NOT NULL DEFAULT '',        -- 业务模块名（展示用，如『客户资料』）
+  table_name      TEXT NOT NULL DEFAULT '',        -- 主表名（列表筛选用）
+  record_id       TEXT NOT NULL DEFAULT '',        -- 主记录 id（多表用逗号拼接）
+  label           TEXT NOT NULL DEFAULT '',        -- 列表展示名（公司名/单号/编码等）
+  payload         TEXT NOT NULL DEFAULT '{}',      -- 删除快照 JSON（见上文结构）
+  delete_mode     TEXT NOT NULL DEFAULT 'insert',  -- insert=物理删除后重插 / soft=软标记还原
+  deleted_by      INTEGER,                        -- 删除人 user_id
+  deleted_by_name TEXT NOT NULL DEFAULT '',        -- 删除人名字快照
+  deleted_at      TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  expires_at      TEXT NOT NULL,                   -- 过期时间 = restored_at/deleted_at + 30 天（恢复后顺延）
+  restored_at     TEXT,                           -- 恢复时间（NULL=未恢复）
+  meta            TEXT NOT NULL DEFAULT '{}'       -- 额外元数据 JSON（softUpdate / note 等）
+);
+CREATE INDEX IF NOT EXISTS idx_recycle_expires ON recycle_bin(expires_at);
+CREATE INDEX IF NOT EXISTS idx_recycle_deleted_at ON recycle_bin(deleted_at);
+CREATE INDEX IF NOT EXISTS idx_recycle_deleted_by ON recycle_bin(deleted_by);
+CREATE INDEX IF NOT EXISTS idx_recycle_table ON recycle_bin(table_name, record_id);
+
+-- ============================================================
+-- 充值记录（顶级直达主菜单）：快递充值 + 客户充值
+--  ------------------------------------------------------------
+--  ★ 快照原则：充值/领用记录一经录入，金额、单价、折算单号数为快照，
+--    后续单价变更绝不回溯修改历史记录。单价变更另存 *_price_history，
+--    变更只对「变更后新录入」的记录生效（实时生效，自动记操作人与时间）。
+--  ★ 库存统计不存冗余值：按 customer_id + carrier 实时聚合
+--    SUM(折算单号) - SUM(领用数量)（见 routes/recharge.js /stock）。
+--  ★ 图片存 BLOB（与业务数据同库，随备份/恢复自动带走）。
+-- ============================================================
+CREATE TABLE IF NOT EXISTS rc_express_companies (
+  company_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+  company_name  TEXT NOT NULL,                       -- 快递公司名称（唯一，应用层校验软删除后唯一）
+  current_price REAL NOT NULL DEFAULT 0,             -- 当前充值单价（>0；应用层 round 4）
+  remark        TEXT NOT NULL DEFAULT '',
+  is_deleted    INTEGER NOT NULL DEFAULT 0,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS rc_express_price_history (
+  history_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+  company_id    INTEGER NOT NULL REFERENCES rc_express_companies(company_id),
+  old_price     REAL NOT NULL DEFAULT 0,
+  new_price     REAL NOT NULL,
+  effective_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')), -- 生效时间（实时）
+  operator      TEXT NOT NULL DEFAULT '',             -- 操作人显示名快照
+  created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_rc_exp_ph_company ON rc_express_price_history(company_id, effective_at);
+
+CREATE TABLE IF NOT EXISTS rc_customer_carriers (
+  link_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  customer_id   INTEGER NOT NULL REFERENCES customers(customer_id), -- 复用客户资料
+  customer_name TEXT NOT NULL DEFAULT '',              -- 客户名称快照（展示用，关联后仍保留）
+  carrier       TEXT NOT NULL DEFAULT '',              -- 快递名称（同一客户下不同快递独立单价）
+  current_price REAL NOT NULL DEFAULT 0,               -- 该客户+快递的当前充值单价
+  remark        TEXT NOT NULL DEFAULT '',
+  is_deleted    INTEGER NOT NULL DEFAULT 0,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  UNIQUE (customer_id, carrier)
+);
+
+CREATE TABLE IF NOT EXISTS rc_customer_price_history (
+  history_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+  link_id       INTEGER NOT NULL REFERENCES rc_customer_carriers(link_id),
+  old_price     REAL NOT NULL DEFAULT 0,
+  new_price     REAL NOT NULL,
+  effective_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  operator      TEXT NOT NULL DEFAULT '',
+  created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_rc_cust_ph_link ON rc_customer_price_history(link_id, effective_at);
+
+-- 充值记录（快递/客户共用一张表：scope=express/customer）
+-- 单价/折算单号为快照：保存后不可改（编辑仅允许金额/备注/截图；金额变化时按原快照单价重算折算）。
+CREATE TABLE IF NOT EXISTS rc_recharge_records (
+  record_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope         TEXT NOT NULL CHECK(scope IN ('express','customer')),
+  company_id    INTEGER,                              -- scope=express：快递公司档案 id
+  customer_id   INTEGER,                              -- scope=customer：客户资料 id
+  link_id       INTEGER,                              -- scope=customer：客户+快递关系 id
+  carrier       TEXT NOT NULL DEFAULT '',              -- 快递名称快照（两个 scope 都存，便于筛选）
+  company_name  TEXT NOT NULL DEFAULT '',              -- 快递公司/客户名称快照（展示用）
+  customer_name TEXT NOT NULL DEFAULT '',              -- 客户名称快照（scope=customer）
+  amount        REAL NOT NULL,                         -- 充值金额（快照；可人工修正）
+  unit_price    REAL NOT NULL,                         -- 单价快照（录入时取当前单价；录入后锁定不可改）
+  waybill_count INTEGER NOT NULL,                      -- 折算单号数快照 = floor(amount / unit_price)
+  recharge_time TEXT NOT NULL DEFAULT '',              -- 充值时间 YYYY-MM-DD HH:mm（精确到分钟）
+  image_blob    BLOB,                                  -- 打款截图（原图二进制）
+  image_mime    TEXT,                                  -- image/jpeg、image/png 等
+  image_name    TEXT NOT NULL DEFAULT '',              -- 原始文件名
+  remark        TEXT NOT NULL DEFAULT '',
+  created_by    TEXT NOT NULL DEFAULT '',
+  created_by_id INTEGER,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_rc_rec_scope_time ON rc_recharge_records(scope, recharge_time);
+CREATE INDEX IF NOT EXISTS idx_rc_rec_company ON rc_recharge_records(company_id);
+CREATE INDEX IF NOT EXISTS idx_rc_rec_link ON rc_recharge_records(link_id);
+CREATE INDEX IF NOT EXISTS idx_rc_rec_customer ON rc_recharge_records(customer_id);
+
+-- 面单领用记录（客户+快递维度；记录一经录入不可改单价，领用数量为事实快照）
+CREATE TABLE IF NOT EXISTS rc_label_issues (
+  issue_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  customer_id   INTEGER NOT NULL REFERENCES customers(customer_id),
+  link_id       INTEGER NOT NULL REFERENCES rc_customer_carriers(link_id),
+  customer_name TEXT NOT NULL DEFAULT '',
+  carrier       TEXT NOT NULL DEFAULT '',
+  quantity      INTEGER NOT NULL,                      -- 领用单号数量（正整数）
+  issue_time    TEXT NOT NULL DEFAULT '',              -- 领用时间 YYYY-MM-DD HH:mm
+  remark        TEXT NOT NULL DEFAULT '',
+  created_by    TEXT NOT NULL DEFAULT '',
+  created_by_id INTEGER,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_rc_issue_link ON rc_label_issues(link_id);
+CREATE INDEX IF NOT EXISTS idx_rc_issue_time ON rc_label_issues(issue_time);

@@ -2,15 +2,15 @@
 /**
  * 发布前「线上数据安全导出」脚本 —— 防止再次出现「发布后客户资料丢失」。
  *
- * 背景（2026-11-20 事故根因）：
- *   部署平台每次发布都使用**全新的临时存储**（见 src/routes/admin.js 的 db-export 注释）。
- *   $HOME/.wbapp-erp-data/erp.db 不会跨发布保留。数据能跨发布活下来的唯一通道是：
- *     发布前导出线上库 → 放进发布包的 data/erp.restore-from-local.db
- *     → run.sh 在新实例首次启动（持久库不存在或为空）时注入。
- *   如果发布包里没有这份文件，新实例就是空库 → 客户资料/工时等业务数据全部"消失"。
+ * 背景（历史，2026-11-20 事故）：
+ *   当时 TraeSite 部署平台每次发布使用全新临时存储，包内恢复包是唯一数据通道。
+ *   ★ 2026-11-23 生产已迁移到自有阿里云服务器，库落在 /var/lib/light-erp/erp.db
+ *   （代码包之外），发布用 scripts/deploy_aliyun.ps1，数据不再依赖恢复包。
+ *   本脚本保留仅用于「首次部署 / 重建站点」时生成一次性恢复包，或人工排查导出快照。
  *
  * 本脚本做的事：登录线上 → 调 /api/admin/db-export 拉一份一致快照
  *   → 校验业务行数 → 覆盖 data/erp.restore-from-local.db。
+ *   ⚠️ 每次导出约 1GB，消耗站点上行流量，非必要勿跑。
  *
  * 安全阀：
  *   - 线上业务表全空（0 行）时**拒绝覆盖**已有非空恢复包（否则会把好数据替换成空库）。
@@ -21,7 +21,13 @@
  *
  * 用法：
  *   node scripts/prepublish-export.js
- *   node scripts/prepublish-export.js --base https://zyyc26.traesite.cn --user admin --pass admin123
+ *   node scripts/prepublish-export.js --base http://120.53.25.43/ --user admin --pass <强口令>
+ *
+ * ★ 2026-11-23 架构最终版（阿里云自有服务器）：
+ *   生产库在 /var/lib/light-erp/erp.db（代码包外），发布用 scripts/deploy_aliyun.ps1，
+ *   数据由服务器本地 backupScheduler 自动备份保障。**日常发布不调用本脚本**——
+ *   每次导出 1GB 恢复包会浪费大量流量（TraeSite 时代已累计 8.8GB 爆过额度）。
+ *   本脚本现在仅用于「首次部署 / 重建站点」或人工排查时手动导出快照。
  */
 const fs = require('fs');
 const os = require('os');
@@ -29,13 +35,13 @@ const path = require('path');
 const { openDatabase } = require('../src/db/driver');
 
 const BIZ_TABLES = ['customers', 'warehouse_sort_config', 'work_hours', 'orders',
-  'inventory_transactions', 'logistics_quotes', 'smart_quote_batches', 'smart_quote_records'];
+  'inventory_transactions', 'logistics_quotes', 'smart_quote_batches', 'smart_quote_records', 'transfer_notes', 'stocktake_archives', 'stocktake_reports', 'stocktake_print_batches'];
 
 function arg(name, def) {
   const i = process.argv.indexOf('--' + name);
   return i > -1 && process.argv[i + 1] ? process.argv[i + 1] : def;
 }
-const BASE = (arg('base', process.env.ERP_BASE_URL || 'https://zyyc26.traesite.cn')).replace(/\/$/, '');
+const BASE = (arg('base', process.env.ERP_BASE_URL || 'http://127.0.0.1:80')).replace(/\/$/, '');
 const USER = arg('user', process.env.ERP_USER || 'admin');
 // ★ M16 安全提示：默认 admin123 仅用于连接既有线上账号；请用 --pass 或 ERP_PASS 传强口令。
 const PASS = arg('pass', process.env.ERP_PASS || 'admin123');

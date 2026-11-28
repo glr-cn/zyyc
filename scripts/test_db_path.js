@@ -39,7 +39,7 @@ section('① 路径解析（部署环境必须落包外）');
     dbPath.isLocalDev(path.join(__dirname, '..')) === false);
   const deployed = dbPath.resolveDbPath(path.join(__dirname, '..'));
   ok('部署环境库路径落在持久目录（非代码包内）',
-    deployed.indexOf('.wbapp-erp-data') > 0 && !deployed.startsWith(path.join(__dirname, '..')),
+    deployed.indexOf('.light-erp-data') > 0 && !deployed.startsWith(path.join(__dirname, '..')),
     deployed);
   ok('部署路径与主库路径不重叠（包外）',
     !deployed.startsWith(path.join(__dirname, '..')), deployed);
@@ -67,7 +67,7 @@ section('① 路径解析（部署环境必须落包外）');
   // 安全默认：判不出来时按部署处理
   process.env.ERP_LOCAL_DEV = '0';
   ok('ERP_LOCAL_DEV=0 → 强制部署行为',
-    dbPath.resolveDbPath(path.join(__dirname, '..')).indexOf('.wbapp-erp-data') > 0);
+    dbPath.resolveDbPath(path.join(__dirname, '..')).indexOf('.light-erp-data') > 0);
 
   delete process.env.ERP_LOCAL_DEV;
   if (false) Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
@@ -177,7 +177,7 @@ section('④ JWT 密钥来源（多实例一致性）');
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'middleware', 'auth.js'), 'utf8');
   ok('优先读 ERP_JWT_SECRET 环境变量', src.includes('ERP_JWT_SECRET'));
   ok('回落到包内 jwt.secret', src.includes('SECRET_FILE'));
-  ok('新增包外持久目录回落（跨实例一致）', src.includes('.wbapp-erp-data'));
+  ok('新增包外持久目录回落（跨实例一致）', src.includes('.light-erp-data'));
   ok('导出 secretSource 供 health 诊断', src.includes('secretSource'));
 }
 

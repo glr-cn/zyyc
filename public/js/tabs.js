@@ -31,10 +31,12 @@ ERP.PAGE_META = {
   wh_jx: { title: '佳新仓-工时', icon: '⏱️' },
   wh_sy: { title: '速远仓-工时', icon: '⏱️' },
   wh_ky: { title: '开元仓-工时', icon: '⏱️' },
+  wh_return_wh: { title: '退货仓-工时', icon: '📦' },
   analytics: { title: '工时汇总', icon: '📈' },
   users: { title: '用户管理', icon: '🔐' },
   roles: { title: '角色权限', icon: '🛡️' },
   logi_quotes: { title: '物流报价', icon: '🚚' },
+  shops: { title: '店铺管理', icon: '🏪' },
   smart_quote: { title: '智能测算', icon: '🧮' },
   smart_quote_history: { title: '历史测算', icon: '🕑' },
   // 订单导入 + 数据看板（2026-11-19 新增 · docs/单据 子菜单）
@@ -42,6 +44,14 @@ ERP.PAGE_META = {
   order_dashboard: { title: '数据看板', icon: '📊' },
   // 独立订单导入分析模块（数据与其他业务完全隔离）
   oih_import: { title: '订单导入(新)', icon: '📥' },
+  transfer_note: { title: '调拨单', icon: '🔀' },
+  // 顶级直达主菜单（占位页：导入表格→数据清洗→A4打印）
+  stocktake: { title: '盘点单（百世WMS）', icon: '📋' },
+  stocktake_wdt: { title: '盘点单（旺店通WMS）', icon: '📋' }, // 复用 stocktake.js 完整逻辑（不同 page path 但同函数）
+  stocktake_archive: { title: '盘点结果录入', icon: '📋' }, // 2026-11-26 独立菜单
+  stocktake_detail: { title: '盘点归档详情', icon: '🔍' }, // 内部标签：由盘点单/归档记录「查看/录入」打开，不在菜单显示
+  sima_jd: { title: '西玛京东单', icon: '📦' },
+  ocean_crab: { title: '海洋演义蟹卡', icon: '🦀' },
   // 快捷工具（parent 为容器，不注册；子页 path 与 menus.path 一致）
   tool_split_no: { title: '分列单号', icon: '✂️' },
   tool_barcode: { title: '条码设计', icon: '🏷️' },
@@ -53,9 +63,12 @@ ERP.PAGE_META = {
   log_system: { title: '系统/权限日志', icon: '📜' },
   log_all: { title: '全部日志', icon: '📚' },
   // 系统/权限专用（仅 super_admin 可见）
-  data_migration: { title: '数据迁移', icon: '⚙️' },
   menu_sort: { title: '菜单排序', icon: '🎯' },
   settings: { title: '系统设置', icon: '⚙️' },
+  // 回收站（顶级直达）
+  recycle_bin: { title: '回收站', icon: '🗑️' },
+  // 充值记录（顶级直达：快递充值 + 客户充值）
+  recharge_records: { title: '充值记录', icon: '💰' },
 };
 
 // 默认打开页（登录后默认只打开「看板」）
@@ -243,6 +256,8 @@ ERP.tabs = {
     host.appendChild(el);
     this.views[page] = el;
     try {
+      // ★ 2026-11-26：让被调页面能知道自己是哪个入口（stocktake.js 有两个入口复用同一套逻辑）
+      window.__ERP_CURRENT_PAGE__ = page;
       fn(el);
     } catch (e) {
       console.error('[tabs] 页面渲染失败：' + page, e);

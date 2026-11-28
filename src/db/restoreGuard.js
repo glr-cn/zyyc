@@ -27,7 +27,7 @@ const fs = require('fs');
 const BIZ_TABLES = [
   'customers', 'orders', 'inventory_transactions', 'work_hours',
   'logistics_quotes', 'smart_quote_batches', 'smart_quote_records',
-  'warehouse_sort_config',
+  'warehouse_sort_config', 'transfer_notes', 'stocktake_archives', 'stocktake_reports', 'stocktake_print_batches',
 ];
 
 /** 只读打开库文件，逐业务表统计行数；打不开/缺表按 0 计。 */

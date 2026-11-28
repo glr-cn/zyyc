@@ -12,9 +12,15 @@ const { auth } = require('../middleware/auth');
 const { menuGate } = require('../middleware/rbac');
 const hub = require('../services/orderImportHub');
 const expressRegion = require('../services/expressRegion');
+const expressMap = require('../services/expressMap');
+const regionNormalize = require('../services/regionNormalize');
 
 const router = express.Router();
 const crypto = require('crypto');
+// ★ 高危清空（删批次/清空全部）：任何人须在请求体带 opPassword 才允许执行（前端弹窗只是体验层）
+const { checkOpPasscode } = require('../services/opPasscode');
+const { sendServerError } = require('../utils/errorResponse');
+const { escLike } = require('../utils/likeEscape');
 // 分片上传：单片上限 8MB（远低于常见网关 10~20MB 限制）
 const CHUNK_LIMIT = 8 * 1024 * 1024;
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 200 * 1024 * 1024 } });
@@ -39,23 +45,27 @@ function makeLegacy() {
 }
 
 // 查询/分析参数解析（日期、平台、快递公司、地区、货主、单号）
+// ★ 2026-11-24：已移除「仅申通」选项——集成查询默认返回全部快递公司。
+//   地区分析的申通/偏远口径由 dashboard 内部的 carrier_scope 独立控制，与这里无关。
 function parseFilters(q) {
   const f = {
     start: String(q.start || ''), end: String(q.end || ''),
     platform: String(q.platform || ''), carrier: String(q.carrier || ''),
     region: String(q.region || ''), owner: String(q.owner || ''),
-    q: String(q.q || '').trim(), shentongOnly: String(q.shentongOnly || '1') !== '0',
+    q: String(q.q || '').trim(),
   };
   const where = [], args = [];
-  // ★ 单号查询时忽略 is_shentong 过滤：单号唯一，无需再按快递公司过滤；
-  //   且保留它会诱导优化器选 idx_oih_st_date 而非 idx_oih_waybill（实测 1.5s vs 0ms）。
-  if (f.shentongOnly && !f.q) { where.push('is_shentong=1'); }
   if (f.start) { where.push('order_date>=?'); args.push(f.start); }
   if (f.end) { where.push('order_date<=?'); args.push(f.end); }
   if (f.platform && f.platform !== '全部') { where.push('platform=?'); args.push(f.platform); }
-  if (f.carrier && f.carrier !== '全部') { where.push('carrier=?'); args.push(f.carrier); }
+  if (f.carrier && f.carrier !== '全部') {
+    // ★ 2026-11-24：严格按数据里真实的 carrier 值精确匹配。
+    //   不拿物流映射表补全、不把未命中编码归类到标准名——「是什么代码就还是什么代码」。
+    where.push('carrier=?');
+    args.push(f.carrier);
+  }
   if (f.region && f.region !== '全部') { where.push('region_class=?'); args.push(f.region); }
-  if (f.owner && f.owner !== '全部') { where.push('owner_name LIKE ?'); args.push('%' + f.owner + '%'); }
+  if (f.owner && f.owner !== '全部') { where.push('owner_name LIKE ? ESCAPE char(92)'); args.push('%' + escLike(f.owner) + '%'); }
   if (f.q) {
     // 单号优先（支持多个：逗号/空格分隔），忽略日期条件。
     // ★ 性能关键：单号是完整数字时走「精确匹配/=ybill」命中 idx_oih_waybill 索引，
@@ -63,7 +73,7 @@ function parseFilters(q) {
     const nos = f.q.split(/[,，、\s;；]+/).filter(Boolean).slice(0, 500);
     if (nos.length > 1) { where.push(`waybill_no IN (${nos.map(() => '?').join(',')})`); args.push(...nos); }
     else if (/^\d{8,}$/.test(f.q)) { where.push('waybill_no=?'); args.push(f.q); }
-    else { where.push('waybill_no LIKE ?'); args.push(f.q + '%'); } // 前缀匹配可用索引
+    else { where.push('waybill_no LIKE ? ESCAPE char(92)'); args.push(escLike(f.q) + '%'); } // 前缀匹配可用索引
   }
   return { f, where, args, sqlWhere: where.length ? 'WHERE ' + where.join(' AND ') : '' };
 }
@@ -80,10 +90,17 @@ function invalidateMeta() { _metaCache.at = 0; try { invalidateDashCache(); } ca
 router.get('/meta', auth, gate, (req, res) => {
   try {
     if (Date.now() - _metaCache.at > META_TTL) {
+      // ★ 2026-11-24：快递公司筛选项 = 数据里实际存在的 carrier 值（导入映射后落库的真实值）。
+      //   「是什么代码就还是什么代码」——不拿物流映射表补全，不把未命中的编码归类到标准名，
+      //   也不臆造数据里不存在的值（避免列表出现圆通快递4/国内邮政小包等数据里没有的选项）。
+      const carrierOptions = db.prepare(
+        "SELECT DISTINCT carrier FROM oih_rows WHERE carrier IS NOT NULL AND TRIM(carrier)<>'' ORDER BY carrier"
+      ).all().map((r) => r.carrier);
       _metaCache = {
         at: Date.now(),
         platforms: db.prepare('SELECT DISTINCT platform FROM oih_rows WHERE platform IS NOT NULL ORDER BY platform').all().map((r) => r.platform),
-        carriers: db.prepare('SELECT DISTINCT carrier FROM oih_rows WHERE carrier IS NOT NULL ORDER BY carrier').all().map((r) => r.carrier),
+        carriers: carrierOptions,
+        carrierOptions,
         owners: db.prepare('SELECT DISTINCT owner_name FROM oih_rows WHERE owner_name IS NOT NULL AND owner_name!=\'\' ORDER BY owner_name LIMIT 2000').all().map((r) => r.owner_name),
       };
     }
@@ -93,9 +110,9 @@ router.get('/meta', auth, gate, (req, res) => {
         (SELECT COUNT(*) FROM oih_rejects r WHERE r.batch_id=b.batch_id AND r.reason_type!='duplicate') AS reject_failed
       FROM oih_batches b ORDER BY b.batch_id DESC LIMIT 50
     `).all();
-    res.json({ platforms: _metaCache.platforms, carriers: _metaCache.carriers, owners: _metaCache.owners, batches, allPlatforms: hub.PLATFORM_KEYS });
+    res.json({ platforms: _metaCache.platforms, carriers: _metaCache.carriers, carrierOptions: _metaCache.carrierOptions, owners: _metaCache.owners, batches, allPlatforms: hub.PLATFORM_KEYS });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e);
   }
 });
 
@@ -117,6 +134,8 @@ function importBuffer(buf, fileName, operator, t0) {
 
   const resolveRule = expressRegion.createResolver(db);
   const legacy = makeLegacy();
+  // ★ 2026-11-24：导入时优先用系统设置「物流映射」解析快递公司（实时读取，无缓存）
+  const mapResolve = expressMap.createResolver(db);
   let inserted = 0, skipped = 0, failed = 0, filtered = 0;
   const sheetStats = [];
   // seen: dedupKey → 首次出现的 {sheet,row,waybill}，用于生成精确的重复原因
@@ -150,7 +169,7 @@ function importBuffer(buf, fileName, operator, t0) {
         const waybill = get('waybill_no');
         const ownerName = get('owner_name');
         const rawCarrier = get('express_company');
-        const carrier = hub.normalizeCarrier(rawCarrier || platform);
+        const carrier = hub.normalizeCarrier(rawCarrier || platform, platform, waybill, mapResolve);
         const region = hub.resolveRegion(get('to_province'), get('to_city'), get('to_district'), get('receiver_address'));
         const cls = hub.classify(region, carrier, resolveRule, legacy);
         const sample = {};
@@ -172,6 +191,22 @@ function importBuffer(buf, fileName, operator, t0) {
           }
         }
 
+        // ★ 快递公司为 N（normalizeCarrier 后为空）→ 跳过，不入库（2026-11-22 用户确认）
+        if (!carrier) {
+          sFilter++; filtered++;
+          reject(platform, sheet.sheetName, excelRow, 'filtered',
+            `快递公司原始值为「${rawCarrier || platform}」，无法识别，跳过`, waybill, ownerName, rawJson);
+          continue;
+        }
+
+        // ★ 2026-11-24：快递单号为空或占位值（NA/#N/A/#NA/合计: 等）→ 跳过，不入库。
+        //   放在此处（状态过滤后、去重前），覆盖旺店通「合计:」汇总行等垃圾数据。
+        if (hub.isPlaceholderWaybill(waybill)) {
+          sFilter++; filtered++;
+          reject(platform, sheet.sheetName, excelRow, 'filtered',
+            `快递单号为空白/占位值「${waybill || '空'}」，跳过`, waybill, ownerName, rawJson);
+          continue;
+        }
         if (!waybill && !ownerName) {
           sFail++; failed++;
           reject(platform, sheet.sheetName, excelRow, 'empty',
@@ -264,7 +299,7 @@ router.post('/upload/init', auth, gate, (req, res) => {
     db.prepare('INSERT INTO oih_upload_sessions (upload_id,file_name,file_size,total_chunks) VALUES (?,?,?,?)')
       .run(uploadId, fileName, fileSize, totalChunks);
     res.json({ uploadId, chunkSize: CHUNK_LIMIT });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (e) { sendServerError(res, e); }
 });
 
 router.post('/upload/chunk', auth, gate, chunkUpload.single('chunk'), (req, res) => {
@@ -280,7 +315,7 @@ router.post('/upload/chunk', auth, gate, chunkUpload.single('chunk'), (req, res)
     const received = db.prepare('SELECT COUNT(*) c FROM oih_upload_chunks WHERE upload_id=?').get(uploadId).c;
     db.prepare('UPDATE oih_upload_sessions SET received=? WHERE upload_id=?').run(received, uploadId);
     res.json({ received, total: sess.total_chunks });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (e) { sendServerError(res, e); }
 });
 
 function cleanupUpload(uploadId) {
@@ -308,7 +343,7 @@ router.post('/upload/finish', auth, gate, (req, res) => {
     res.json(r.result);
   } catch (e) {
     try { cleanupUpload(uploadId); } catch (e2) {}
-    res.status(500).json({ error: '合并/导入失败：' + e.message });
+    sendServerError(res, e);
   }
 });
 
@@ -338,7 +373,7 @@ router.post('/stream/init', auth, gate, (req, res) => {
       "INSERT INTO oih_batches (file_name,platform_count,total_rows,operator,status) VALUES (?,?,?,?,'streaming')"
     ).run(fileName, 0, totalRows, operator);
     res.json({ batchId: Number(info.lastInsertRowid) });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (e) { sendServerError(res, e); }
 });
 
 router.post('/stream/rows', auth, gate, (req, res) => {
@@ -355,6 +390,8 @@ router.post('/stream/rows', auth, gate, (req, res) => {
 
   const resolveRule = expressRegion.createResolver(db);
   const legacy = makeLegacy();
+  // ★ 2026-11-24：分片流式导入同样使用系统设置「物流映射」
+  const mapResolve = expressMap.createResolver(db);
   const col = hub.buildColumnMap(headers, platform);
   const rule = hub.PLATFORM_RULES[platform] || {};
   let sIns = 0, sSkip = 0, sFail = 0, sFilter = 0;
@@ -382,7 +419,7 @@ router.post('/stream/rows', auth, gate, (req, res) => {
       const waybill = get('waybill_no');
       const ownerName = get('owner_name');
       const rawCarrier = get('express_company');
-      const carrier = hub.normalizeCarrier(rawCarrier || platform);
+      const carrier = hub.normalizeCarrier(rawCarrier || platform, platform, waybill, mapResolve);
       const region = hub.resolveRegion(get('to_province'), get('to_city'), get('to_district'), get('receiver_address'));
       const cls = hub.classify(region, carrier, resolveRule, legacy);
       const sample = {};
@@ -400,6 +437,14 @@ router.post('/stream/rows', auth, gate, (req, res) => {
         if (!f.allow.includes(val)) {
           sFilter++; rejectRow('filtered', `${f.field}为「${val || '空'}」，仅统计 ${f.allow.join('/')}`); continue;
         }
+      }
+
+      // ★ 快递公司为 N（normalizeCarrier 后为空）→ 跳过，不入库
+      if (!carrier) { sFilter++; rejectRow('filtered', `快递公司原始值为「${rawCarrier || platform}」，无法识别，跳过`); continue; }
+
+      // ★ 2026-11-24：快递单号为空或占位值（NA/#N/A/#NA/合计: 等）→ 跳过
+      if (hub.isPlaceholderWaybill(waybill)) {
+        sFilter++; rejectRow('filtered', `快递单号为空白/占位值「${waybill || '空'}」，跳过`); continue;
       }
       if (!waybill && !ownerName) {
         sFail++; rejectRow('empty', '快递单号与货主名称均为空，无法定位订单'); continue;
@@ -438,7 +483,7 @@ router.post('/stream/rows', auth, gate, (req, res) => {
     db.exec('COMMIT');
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch (e2) {}
-    return res.status(500).json({ error: '分批写入失败：' + e.message });
+    return sendServerError(res, e);
   }
   res.json({ inserted: sIns, skipped: sSkip, failed: sFail, filtered: sFilter, elapsedMs: Date.now() - t0 });
 });
@@ -488,13 +533,13 @@ router.get('/query', auth, gate, (req, res) => {
     const total = db.prepare(`SELECT COUNT(*) c FROM oih_rows ${sqlWhere}`).get(...args).c;
     const rows = db.prepare(`
       SELECT row_id,batch_id,platform,sheet_name,waybill_no,owner_name,shop_name,
-        carrier,order_date,to_province,to_city,to_district,region_class,quantity,receiver_name,receiver_address
+        express_company,carrier,is_shentong,order_date,to_province,to_city,to_district,region_class,quantity,receiver_name,receiver_address
       FROM oih_rows ${sqlWhere}
       ORDER BY order_date DESC, row_id DESC LIMIT ? OFFSET ?
     `).all(...args, pageSize, (page - 1) * pageSize);
     res.json({ total, page, pageSize, dateIgnored: !!f.q, rows });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e);
   }
 });
 
@@ -510,11 +555,12 @@ function invalidateDashCache() {
 router.get('/dashboard', auth, gate, (req, res) => {
   try {
     // 缓存 key 只用影响结果的筛选参数，与分页等无关参数无关
+    // ★ v3：看板固定申通口径（删除「仅申通」勾选框）后，不再受 shentongOnly 参数影响。
     const cacheKey = JSON.stringify({
+      v: 5,
       start: req.query.start || '', end: req.query.end || '',
       platform: req.query.platform || '', carrier: req.query.carrier || '',
       region: req.query.region || '', owner: req.query.owner || '',
-      shentongOnly: String(req.query.shentongOnly ?? '1') !== '0',
     });
     const hit = db.prepare('SELECT data FROM oih_dash_cache WHERE cache_key=?').get(cacheKey);
     if (hit) {
@@ -522,42 +568,143 @@ router.get('/dashboard', auth, gate, (req, res) => {
       return;
     }
 
-    const { sqlWhere, args } = parseFilters(req.query);
-    const total = db.prepare(`SELECT COUNT(*) c FROM oih_rows ${sqlWhere}`).get(...args).c;
-    const byClassRows = db.prepare(`
-      SELECT region_class, COUNT(*) c FROM oih_rows ${sqlWhere} GROUP BY region_class
-    `).all(...args);
-    const byClass = { '大偏远': 0, '小偏远': 0, '正常': 0, '其他': 0 };
-    byClassRows.forEach((r) => { byClass[r.region_class] = r.c; });
+    // ★ 2026-11-22 修复：地区分析只统计「有省市区」的行。
+    //   聚水潭(50万行)、快麦(4万行)导出无省市区列，此前其「正常」数据被计入统计，
+    //   把正常地区占比严重拉大。加 to_province 非空过滤后这些平台自动排除，口径准确。
+    // ★ 2026-11-24（需求4d）：地区分析只统计「已配置偏远规则」的快递公司——与旧订单看板口径一致，
+    //   避免同一省份因不同公司走不同规则而同时出现在多个分类。无任何配置时回退旧的「申通口径」。
+    //   有配置时以配置公司为准，不再强制 is_shentong=1（否则未配置申通时看板恒为空）。
+    const { where, args } = parseFilters(req.query);
+    let configuredCarriers = [];
+    try {
+      configuredCarriers = db.prepare('SELECT DISTINCT carrier FROM express_region_rules ORDER BY carrier')
+        .all().map((r) => r.carrier);
+    } catch (e) { /* 规则表不存在时忽略 */ }
+    const carrierScope = { filtered: configuredCarriers.length > 0, carriers: configuredCarriers };
+    const scopeClause = configuredCarriers.length
+      ? `carrier IN (${configuredCarriers.map(() => '?').join(',')})`
+      : 'is_shentong=1';
+    const scopeArgs = configuredCarriers.length ? [...configuredCarriers] : [];
+    const dashWhere = where.filter((w) => w !== 'is_shentong=1')
+      .concat([scopeClause, "(to_province IS NOT NULL AND TRIM(to_province) <> '')"]);
+    const dashSqlWhere = 'WHERE ' + dashWhere.join(' AND ');
+    const dashArgs = [...args, ...scopeArgs];
+    const total = db.prepare(`SELECT COUNT(*) c FROM oih_rows ${dashSqlWhere}`).get(...dashArgs).c;
+    // ★ 2026-11-24「仅显示省份，省份只能唯一显示」：
+    //   旧逻辑按 stored region_class 分组，导致两类问题：
+    //     ① 地级市被当成省份（临沂市）单独出现；
+    //     ② 同一省同时出现在多个分类（四川省 小偏远77400 + 正常3096）。
+    //   新逻辑在展示层按「规范省份」聚合，并以用户配置的偏远规则为唯一分类依据：
+    //     省份命中大偏远/小偏远配置 → 该类（大偏远优先）；其余 → 正常。
+    //   这一步只影响展示，不改动 oih_rows 里的 stored region_class（1.7GB 生产数据不动）。
 
-    // ★ 性能：去掉 SQL 层的 ORDER BY c DESC（会对230万行分组结果做磁盘排序）。
-    //   省份最多几十个，取回后在内存排序，快得多。
+    // 1) 由配置构建「省份 → 分类」映射（province 级；大偏远优先于小偏远）
+    const provinceClass = new Map();
+    try {
+      const ruleRows = db.prepare(
+        "SELECT province, region_class FROM express_region_rules ORDER BY region_class"
+      ).all();
+      const PRIORITY = { '大偏远': 3, '小偏远': 2, '正常': 1 };
+      for (const r of ruleRows) {
+        const p = regionNormalize.resolveProvince(r.province);
+        if (!p || p === '正常') continue;
+        const cls = r.region_class === '大偏远' || r.region_class === '小偏远' ? r.region_class : '正常';
+        const prev = provinceClass.get(p);
+        if (!prev || (PRIORITY[cls] || 0) > (PRIORITY[prev] || 0)) provinceClass.set(p, cls);
+      }
+    } catch (e) { /* 规则表不存在 → 全部按正常 */ }
+
+    // 2) 按省份聚合（规范省份名，临沂市→山东省；同省多行合并求和）
+    const provAgg = new Map();  // province → count
     const provRows = db.prepare(`
-      SELECT region_class, to_province AS province, COUNT(*) c
-      FROM oih_rows ${sqlWhere}
-      GROUP BY region_class, to_province
-    `).all(...args);
+      SELECT to_province AS province, COUNT(*) c
+      FROM oih_rows ${dashSqlWhere}
+      GROUP BY to_province
+    `).all(...dashArgs);
+    for (const r of provRows) {
+      const p = regionNormalize.resolveProvince(r.province);
+      if (!p) continue;
+      provAgg.set(p, (provAgg.get(p) || 0) + r.c);
+    }
+
+    // 3) 省份唯一归类 → 重组 by_class 与 by_class_province
+    const byClass = { '大偏远': 0, '小偏远': 0, '正常': 0, '其他': 0 };
     const byClassProvince = { '大偏远': [], '小偏远': [], '正常': [] };
-    provRows.forEach((r) => {
-      if (!byClassProvince[r.region_class] || !r.province) return;
-      byClassProvince[r.region_class].push({
-        province: r.province, count: r.c,
-        pct: total ? +(r.c * 100 / total).toFixed(2) : 0,
-      });
-    });
+    for (const [province, count] of provAgg) {
+      const cls = provinceClass.get(province) || '正常';
+      byClass[cls] = (byClass[cls] || 0) + count;
+      if (byClassProvince[cls]) {
+        byClassProvince[cls].push({
+          province, count,
+          pct: total ? +(count * 100 / total).toFixed(2) : 0,
+        });
+      }
+    }
     for (const k of Object.keys(byClassProvince)) byClassProvince[k].sort((a, b) => b.count - a.count);
+
+    // 周期文本（供前端「复制为图片」二级表头展示），用真实数据的最早/最晚业务日期，
+    // 无数据时回退到查询条件；格式「11月1日-11月21日」。
+    let periodText = '';
+    try {
+      const dr = db.prepare(`SELECT MIN(order_date) mn, MAX(order_date) mx FROM oih_rows ${dashSqlWhere}`).get(...dashArgs);
+      const fmt = (s) => {
+        if (!s) return '';
+        const m = String(s).match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+        return m ? `${Number(m[2])}月${Number(m[3])}日` : String(s).slice(0, 10);
+      };
+      if (dr && dr.mn) periodText = (dr.mn === dr.mx ? fmt(dr.mx) : fmt(dr.mn) + '-' + fmt(dr.mx));
+    } catch (e) { /* ignore */ }
+    if (!periodText && req.query.start && req.query.end) {
+      periodText = String(req.query.start).slice(5).replace('-', '月') + '日-' + String(req.query.end).slice(5).replace('-', '月') + '日';
+    }
+
+    // ★ 2026-11-24（需求3）：列出「参与统计」与「未参与统计」的平台。
+    //   参与 = 导入数据中出现、且在本次统计口径下（有省市区 + 快递公司范围）有行的平台；
+    //   未参与 = 导入数据中出现的其余平台（如聚水潭/快麦无省市区列，或快递公司未配置偏远规则）。
+    //   这里用全量平台清单减去参与清单得到未参与清单，并附上每个平台被排除的原因。
+    const allPlatforms = db.prepare('SELECT DISTINCT platform FROM oih_rows WHERE platform IS NOT NULL ORDER BY platform')
+      .all().map((r) => r.platform);
+    const countedSet = new Set(db.prepare(`
+      SELECT DISTINCT platform FROM oih_rows ${dashSqlWhere}
+    `).all(...dashArgs).map((r) => r.platform));
+    const platformStats = {
+      counted: allPlatforms.filter((p) => countedSet.has(p)),
+      excluded: allPlatforms.filter((p) => !countedSet.has(p)).map((p) => {
+        // 判定排除原因：无省市区 / 快递公司不在统计范围
+        const hasRegion = db.prepare(
+          "SELECT 1 FROM oih_rows WHERE platform=? AND to_province IS NOT NULL AND TRIM(to_province)<>'' LIMIT 1"
+        ).get(p);
+        let reason;
+        if (!hasRegion) reason = '无收件省市区数据';
+        else if (configuredCarriers.length) reason = '快递公司未配置偏远规则';
+        else reason = '非申通快递';
+        return { platform: p, reason };
+      }),
+    };
+
+    // ★ 2026-11-24（需求4b）：当前生效配置摘要——偏远地区规则（按公司）+ 物流映射数量。
+    let configSummary = { regionCarriers: [], expressMapCount: 0 };
+    try {
+      configSummary.regionCarriers = db.prepare(
+        'SELECT carrier, COUNT(*) count FROM express_region_rules GROUP BY carrier ORDER BY carrier'
+      ).all();
+      configSummary.expressMapCount = expressMap.getItems(db).length;
+    } catch (e) { /* ignore */ }
 
     const result = {
       total,
       remote_total: (byClass['大偏远'] || 0) + (byClass['小偏远'] || 0),
       by_class: byClass,
       by_class_province: byClassProvince,
-      carrier_scope: { filtered: false, carriers: [] },
+      carrier_scope: carrierScope,
+      platform_stats: platformStats,
+      config_summary: configSummary,
+      period_text: periodText,
     };
     try { db.prepare('INSERT OR REPLACE INTO oih_dash_cache (cache_key,data) VALUES (?,?)').run(cacheKey, JSON.stringify(result)); } catch (e) {}
     res.json(result);
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e);
   }
 });
 
@@ -587,7 +734,7 @@ router.get('/export', auth, gate, (req, res) => {
     res.setHeader('Content-Disposition', 'attachment;filename*=UTF-8\'\'' + encodeURIComponent('订单导入查询.xlsx'));
     res.send(buf);
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e);
   }
 });
 
@@ -613,7 +760,7 @@ router.get('/rejects', auth, gate, (req, res) => {
     // 按原因类型汇总
     const summary = db.prepare(`SELECT reason_type, COUNT(*) c FROM oih_rejects ${sqlWhere} GROUP BY reason_type`).all(...args);
     res.json({ total, page, pageSize, summary, rows });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (e) { sendServerError(res, e); }
 });
 
 // GET /api/order-import-hub/rejects/export — 导出异常明细为 Excel
@@ -644,16 +791,42 @@ router.get('/rejects/export', auth, gate, (req, res) => {
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', 'attachment;filename*=UTF-8\'\'' + encodeURIComponent('导入异常明细.xlsx'));
     res.send(buf);
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (e) { sendServerError(res, e); }
 });
 
 // ----------------------------------------------------------------------------
 // DELETE /api/order-import-hub/batch/:id — 清空某个批次（数据可全部推翻重做）
 // ----------------------------------------------------------------------------
 router.delete('/batch/:id', auth, gate, (req, res) => {
+  // ★ 高危清空：口令校验（删批次），前端弹窗只是体验层
+  if (!checkOpPasscode((req.body || {}).opPassword)) {
+    return res.status(403).json({ error: '删除导入批次需要输入正确的确认口令' });
+  }
   try {
     const id = Number(req.params.id);
     if (!id) return res.status(400).json({ error: '批次 ID 无效' });
+    // ★ 回收站留档：在 BEGIN 之前先快照批次 + 明细（SQL 层直接 LIMIT 50000，避免 230 万行拉进内存）。
+    //   恢复插入顺序：父批次 → 明细行 → 拒收 → 去重键；超大数据被服务标记 incomplete，只能靠备份恢复。
+    const batchRows = db.prepare('SELECT * FROM oih_batches WHERE batch_id=?').all(id);
+    const rowRows = db.prepare('SELECT * FROM oih_rows WHERE batch_id=? LIMIT 50000').all(id);
+    const rejectRows = db.prepare('SELECT * FROM oih_rejects WHERE batch_id=? LIMIT 50000').all(id);
+    const dedupRows = db.prepare('SELECT * FROM oih_dedup WHERE batch_id=? LIMIT 50000').all(id);
+    const batch = batchRows[0] || null;
+    require('../services/recycleService').archiveRows({
+      req, module: '订单导入', table: 'oih_batches', recordId: id,
+      label: (batch && batch.file_name) || String(id),
+      tables: [
+        { table: 'oih_batches', pk: 'batch_id', rows: batchRows },
+        { table: 'oih_rows', pk: 'row_id', rows: rowRows },
+        { table: 'oih_rejects', pk: 'reject_id', rows: rejectRows },
+        { table: 'oih_dedup', pk: 'dedup_key', rows: dedupRows },
+      ],
+      extras: {
+        batchId: id,
+        snapshotLimits: { oih_rows: rowRows.length, oih_rejects: rejectRows.length, oih_dedup: dedupRows.length },
+      },
+      note: '删除导入批次（超大数据量仅保留前50000行摘要）',
+    });
     db.exec('BEGIN');
     const r1 = db.prepare('DELETE FROM oih_rows WHERE batch_id=?').run(id);
     const r3 = db.prepare('DELETE FROM oih_rejects WHERE batch_id=?').run(id);
@@ -663,23 +836,44 @@ router.delete('/batch/:id', auth, gate, (req, res) => {
     res.json({ ok: true, deletedRows: r1.changes, deletedRejects: r3.changes, deletedBatches: r2.changes });
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch (e2) { /* ignore */ }
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e);
   }
 });
 
 // 危险操作：清空全部导入数据（用户要求「数据可全部推翻重做」）
 router.delete('/all', auth, gate, (req, res) => {
+  // ★ 高危清空：口令校验（清空全部导入数据），前端弹窗只是体验层
+  if (!checkOpPasscode((req.body || {}).opPassword)) {
+    return res.status(403).json({ error: '清空全部导入数据需要输入正确的确认口令' });
+  }
   try {
+    // ★ 回收站留档（仅摘要）：全库可能有数百万行，不做逐行快照，只记录各表清空前行数；
+    //   tables 为空 → 恢复会提示「快照中没有可恢复的数据」，需用清空前的整库备份恢复。
+    const counts = {
+      oih_batches: db.prepare('SELECT COUNT(*) c FROM oih_batches').get().c,
+      oih_rows: db.prepare('SELECT COUNT(*) c FROM oih_rows').get().c,
+      oih_rejects: db.prepare('SELECT COUNT(*) c FROM oih_rejects').get().c,
+      oih_dedup: db.prepare('SELECT COUNT(*) c FROM oih_dedup').get().c,
+    };
+    require('../services/recycleService').archiveRows({
+      req, module: '订单导入', table: 'oih_batches', recordId: 'all',
+      label: '清空全部导入数据',
+      tables: [],
+      extras: { counts, summaryOnly: true },
+      note: '清空全部导入数据（数据量过大，仅保留摘要，需通过备份恢复）',
+    });
     db.exec('BEGIN');
     const r1 = db.prepare('DELETE FROM oih_rows').run();
     const r3 = db.prepare('DELETE FROM oih_rejects').run();
     const r2 = db.prepare('DELETE FROM oih_batches').run();
+    // ★ 修复 B13：原漏清 oih_dedup，重复全量清空后残留脏数据（空间泄漏）
+    const rd = db.prepare('DELETE FROM oih_dedup').run();
     db.exec('COMMIT');
     invalidateMeta();
-    res.json({ ok: true, deletedRows: r1.changes, deletedRejects: r3.changes, deletedBatches: r2.changes });
+    res.json({ ok: true, deletedRows: r1.changes, deletedRejects: r3.changes, deletedBatches: r2.changes, deletedDedup: rd.changes });
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch (e2) { /* ignore */ }
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e);
   }
 });
 

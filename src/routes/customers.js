@@ -7,7 +7,7 @@ const { auth } = require('../middleware/auth');
 const { ownerScope, readonlyGate, ensureOwn, roleGate, hasMenuPerm } = require('../middleware/rbac');
 const multer = require('multer');
 const round3 = require('../utils/round');
-const { warehouseExactLikeValue } = require('../utils/likeEscape');
+const { escLike, warehouseExactLikeValue } = require('../utils/likeEscape');
 const {
   WAREHOUSES, COOP, CUTOFF_RE,
   readSheet, parseRow, normalizeWarehouse, buildTemplate,
@@ -125,8 +125,8 @@ router.get('/', (req, res) => {
   }
   if (coop) { where.push('c.coop_status = ?'); params.push(coop); }
   if (q) {
-    where.push('(c.company_name LIKE ? OR c.short_name LIKE ? OR c.customer_code LIKE ? OR c.contact_person LIKE ? OR c.phone LIKE ? OR c.erp_version LIKE ?)');
-    const like = '%' + q + '%';
+    where.push('(c.company_name LIKE ? ESCAPE char(92) OR c.short_name LIKE ? ESCAPE char(92) OR c.customer_code LIKE ? ESCAPE char(92) OR c.contact_person LIKE ? ESCAPE char(92) OR c.phone LIKE ? ESCAPE char(92) OR c.erp_version LIKE ? ESCAPE char(92))');
+    const like = '%' + escLike(q) + '%';
     for (let i = 0; i < 6; i++) params.push(like);
   }
   const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
@@ -199,7 +199,7 @@ router.put('/warehouse-sort/:warehouse', roleGate('管理员', '超级管理员'
     res.json({ warehouse: wh, saved: ordered.length, total: items.length });
   } catch (e) {
     db.exec('ROLLBACK');
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e);
   }
 });
 
@@ -233,8 +233,11 @@ router.get('/active', (req, res) => {
   res.json({ data: rows });
 });
 
-// ---------- 工时下拉专用：返回全部客户（含已删除/停用），带 status ----------
-// 铁律：已删除客户的行永久保留，因此这里能返回它们；前端负责加 (已删除)/(已停用) 后缀并置灰。
+// ---------- 工时/调拨单下拉专用 ----------
+// 默认返回全部客户（含已删除/停用），带 status；前端加 (已删除)/(已停用) 后缀并置灰。
+// ★ excludeDeleted=1：只返回未删除客户（is_deleted=0）——用于「新录入关联」场景，
+//   已删除货主不得再被选为新数据的关联对象。历史归档数据的展示不走本接口
+//   （工时列表 LEFT JOIN customers 保留历史名，调拨单存文本快照），因此不受影响。
 // ownerScope 行级隔离仍生效（业务员只见自己负责的客户）。
 // ★ 分仓独立排序：传 warehouse 参数时 LEFT JOIN warehouse_sort_config，
 //   ORDER BY 按 COALESCE(wsc.sort_order, c.sort_order, 9999) 保证工时下拉框与当前仓排序一致。
@@ -242,6 +245,8 @@ router.get('/options', (req, res) => {
   const wh = req.query.warehouse || '';
   const where = [];
   const params = [];
+  // ★ 已删除货主不参与新录入关联（工时/调拨单传 excludeDeleted=1）
+  if (String(req.query.excludeDeleted || '') === '1') where.push('c.is_deleted = 0');
 
   // ★ SQL 参数顺序：JOIN ON 的 ? 必须先 push（和 GET / 列表同理）
   let joinWsc = '';
@@ -308,8 +313,8 @@ router.get('/export', (req, res) => {
   where.push('c.customer_type = ?'); params.push(type);
   if (coop) { where.push('c.coop_status = ?'); params.push(coop); }
   if (q) {
-    where.push('(c.company_name LIKE ? OR c.short_name LIKE ? OR c.customer_code LIKE ? OR c.contact_person LIKE ? OR c.phone LIKE ? OR c.erp_version LIKE ?)');
-    const like = '%' + q + '%';
+    where.push('(c.company_name LIKE ? ESCAPE char(92) OR c.short_name LIKE ? ESCAPE char(92) OR c.customer_code LIKE ? ESCAPE char(92) OR c.contact_person LIKE ? ESCAPE char(92) OR c.phone LIKE ? ESCAPE char(92) OR c.erp_version LIKE ? ESCAPE char(92))');
+    const like = '%' + escLike(q) + '%';
     for (let i = 0; i < 6; i++) params.push(like);
   }
   const whereSql = 'WHERE ' + where.join(' AND ');
@@ -444,16 +449,23 @@ router.post('/import', upload.single('file'), (req, res) => {
 
   const failures = [];
   let created = 0, updated = 0;
-  items.forEach(({ excelRow, raw }) => {
-    const { row, error } = parseRow(raw, { requireWarehouse: type === '仓储客户' });
-    if (error) return failures.push({ row: excelRow, reason: error, data: raw });
 
-    const old = db.prepare('SELECT * FROM customers WHERE company_name=?').get(row.company_name);
+  // ★ 2026-11-23 性能优化：整批导入只开一个事务，行数 N 从「N 次 COMMIT」降到 1 次；
+  //   单行写入失败用 SAVEPOINT 隔离回滚（保留其余行），语义与逐行 BEGIN/COMMIT 完全一致。
+  //   审计日志写在事务内，随行一并提交/回滚，避免孤log。
+  const runRow = ({ excelRow, raw }, idx) => {
+    const { row, error } = parseRow(raw, { requireWarehouse: type === '仓储客户' });
+    if (error) { failures.push({ row: excelRow, reason: error, data: raw }); return; }
+
+    // ★ 修复 F5：限定 customer_type，优先命中未删除行，防跨分类覆盖/误复活软删除
+    const old = db.prepare(
+      'SELECT * FROM customers WHERE company_name=? AND customer_type=? ORDER BY is_deleted ASC, customer_id ASC LIMIT 1'
+    ).get(row.company_name, type);
     const cols = Object.keys(row);
-    db.exec('BEGIN');
+    const sp = 'sp_cust_' + idx;
+    db.exec('SAVEPOINT ' + sp);
     try {
       if (old) {
-        // 命中已软删除的同名客户 → 视为「恢复」：复活标记置 0，历史工时关联与审计链完整保留
         db.prepare(
           `UPDATE customers SET ${cols.map((c) => c + '=?').join(',')}, customer_type=?, is_deleted=0, updated_at=datetime('now','localtime') WHERE customer_id=?`
         ).run(...cols.map((c) => row[c]), type, old.customer_id);
@@ -467,12 +479,22 @@ router.post('/import', upload.single('file'), (req, res) => {
         writeAudit(req, 'create', info.lastInsertRowid, null, { ...row, customer_type: type, owner_user_id: req.user.user_id });
         created++;
       }
-      db.exec('COMMIT');
+      db.exec('RELEASE SAVEPOINT ' + sp);
     } catch (e) {
-      db.exec('ROLLBACK');
+      db.exec('ROLLBACK TO SAVEPOINT ' + sp);
+      db.exec('RELEASE SAVEPOINT ' + sp);
       failures.push({ row: excelRow, reason: '写入失败：' + e.message, data: raw });
     }
-  });
+  };
+
+  db.exec('BEGIN');
+  try {
+    items.forEach((it, idx) => runRow(it, idx));
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch (_) { /* ignore */ }
+    return sendServerError(res, e, { message: '导入事务失败，整批未写入，请稍后重试或联系管理员' });
+  }
 
   // 导入批次本身补一条「导入」日志（逐行 create/update 明细日志保持不变）
   require('../services/auditLog').writeLog(req, {
@@ -580,7 +602,7 @@ router.post('/', (req, res) => {
     db.exec('COMMIT');
   } catch (e) {
     db.exec('ROLLBACK');
-    return res.status(500).json({ error: '新增失败：' + e.message });
+    return sendServerError(res, e);
   }
 
   enrichWithWarehouseSorts(created);
@@ -636,7 +658,7 @@ router.put('/:id', (req, res) => {
     db.exec('COMMIT');
   } catch (e) {
     db.exec('ROLLBACK');
-    return res.status(500).json({ error: '保存失败：' + e.message });
+    return sendServerError(res, e);
   }
 
   enrichWithWarehouseSorts(updated);
@@ -677,6 +699,20 @@ router.delete('/:id', roleGate('管理员', '超级管理员'), (req, res) => {
 
   db.exec('BEGIN');
   try {
+    // ★ 回收站留档（软删除模式）：记录 is_deleted 标记变更，恢复时走 UPDATE 还原，绝不 INSERT 重插
+    require('../services/recycleService').archiveRows({
+      req, module: '客户资料', table: 'customers', recordId: old.customer_id,
+      label: old.company_name || old.short_name || String(old.customer_id),
+      deleteMode: 'soft',
+      softUpdate: {
+        table: 'customers',
+        set: "is_deleted=0, updated_at=datetime('now','localtime')",
+        where: 'customer_id=?',
+        params: [old.customer_id],
+      },
+      tables: [],
+      note: '客户资料软删除（关联工时/订单保留）',
+    });
     // 软删除：只置标记 + 时间戳；不 DELETE、不改任何业务字段、不动任何关联
     db.prepare("UPDATE customers SET is_deleted=1, updated_at=datetime('now','localtime') WHERE customer_id=?")
       .run(old.customer_id);
@@ -686,7 +722,7 @@ router.delete('/:id', roleGate('管理员', '超级管理员'), (req, res) => {
     db.exec('COMMIT');
   } catch (e) {
     db.exec('ROLLBACK');
-    return res.status(500).json({ error: '删除失败：' + e.message });
+    return sendServerError(res, e);
   }
   res.json({ data: { customer_id: old.customer_id, company_name: old.company_name, deleted: true, soft: true } });
 });
@@ -704,12 +740,8 @@ router.post('/:id/restore', roleGate('管理员', '超级管理员'), (req, res)
   res.json({ data: row });
 });
 
-// 审计：统一走全局日志服务（新旧字段双写，模块=客户资料）
-function writeAudit(req, action, recordId, before, after) {
-  require('../services/auditLog').writeLog(req, {
-    table: 'customers', module: '客户资料', action,
-    targetId: recordId, before, after,
-  });
-}
+// 审计：统一走全局日志服务工厂（★ C层：消除手写 wrapper 重复）
+const writeAudit = require('../services/auditLog').createLogger({ table: 'customers', module: '客户资料' });
+const { sendServerError } = require('../utils/errorResponse');
 
 module.exports = router;
