@@ -115,6 +115,16 @@ function enforceStrongSecret() {
 }
 enforceStrongSecret();
 
+// ★ 2026-11-28 第三批：首登强制改密的「放行白名单」。
+//   只允许这几个接口通过，其余 /api/* 一律 403，逼用户先把密码改掉。
+//   ★ 静态资源（HTML/JS/CSS）不经过本中间件（只在各 /api 路由上挂载），
+//     因此页面能正常加载，不会出现「白屏」。
+const MUST_CHANGE_PWD_ALLOW = [
+  '/api/auth/me',              // 前端需要它拿到用户信息（含 must_change_password）
+  '/api/auth/change-password', // 改密本身
+  '/api/auth/login',           // 理论上不走 auth，但列出以防未来复用
+];
+
 function auth(req, res, next) {
   // 托管平台网关会覆盖 Authorization 头（注入自身内部令牌），
   // 因此业务令牌优先走自定义头 X-ERP-Token；同时兼容本地开发与旧客户端。
@@ -145,6 +155,29 @@ function auth(req, res, next) {
       data_scope: role.data_scope,
       is_readonly: role.is_readonly,
     };
+
+    // ★ 2026-11-28 第三批：首登强制改密拦截。
+    //   仅当 must_change_password=1 时生效；默认 0 → 存量用户行为完全不变。
+    //   用 originalUrl（含挂载前缀）判断白名单，避免各路由 mount 路径不同导致漏判。
+    //   OPTIONS 预检放行，否则跨域预检失败会让前端连错误都看不到。
+    const url = String(req.originalUrl || req.url || '');
+    const isAllowlisted = MUST_CHANGE_PWD_ALLOW.some((p) => url === p || url.startsWith(p + '?'));
+    if (req.method !== 'OPTIONS' && !isAllowlisted) {
+      let must = 0;
+      try {
+        const row = db.prepare('SELECT must_change_password FROM users WHERE user_id=?').get(payload.user_id);
+        must = row ? Number(row.must_change_password) || 0 : 0;
+      } catch (e) {
+        // 查询失败不阻断请求（列尚未迁移的极早期启动场景），按不需要改密处理
+        must = 0;
+      }
+      if (must === 1) {
+        return res.status(403).json({
+          error: '请先修改初始密码后再使用系统',
+          code: 'MUST_CHANGE_PASSWORD',
+        });
+      }
+    }
     next();
   } catch (e) {
     return res.status(401).json({ error: '登录已过期，请重新登录' });

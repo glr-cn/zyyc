@@ -47,6 +47,6 @@ test('不经 API.download 的导出点均加时间戳', () => {
 
 test('app.html 核心脚本 core.js/api.js 版本已升', () => {
   const html = fs.readFileSync(path.join(root, 'public/app.html'), 'utf8');
-  assert.ok(html.includes('js/core.js?v=17'), 'core.js 应升到 v=17');
-  assert.ok(html.includes('js/api.js?v=11'), 'api.js 应升到 v=11');
+  assert.ok(html.includes('js/core.js?v=18'), 'core.js 应升到 v=18');
+  assert.ok(html.includes('js/api.js?v=12'), 'api.js 应升到 v=12');
 });

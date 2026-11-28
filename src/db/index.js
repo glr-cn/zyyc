@@ -285,6 +285,8 @@ function runMigrations() {
     require('./migrateShipOrdersInt').run(c, { verbose: true });
     // 用户「最后登录时间」字段（旧库幂等加列；新库 schema.sql 已含则跳过）
     require('./migrateUserLastLogin').run(c, { verbose: true });
+    // ★ 2026-11-28 第三批：users 增加 must_change_password（默认 0，存量用户零影响）
+    require('./migrateUserMustChangePwd').run(c, { verbose: true });
     // 店铺管理：基础资料新增 shops 表（独立新表，不影响任何既有业务数据）
     require('./migrateShops').run(c, { verbose: true });
     // 调拨单：单据新增 transfer_notes 表（独立新表，不影响任何既有业务数据）

@@ -60,7 +60,8 @@ CREATE TABLE IF NOT EXISTS users (
   display_name  TEXT,
   role_id       INTEGER NOT NULL REFERENCES roles(role_id),
   created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-  last_login_at TEXT   -- 最后登录时间（datetime('now','localtime')；从未登录为 NULL）
+  last_login_at TEXT,  -- 最后登录时间（datetime('now','localtime')；从未登录为 NULL）
+  must_change_password INTEGER NOT NULL DEFAULT 0  -- 1=下次登录必须改密（默认密码用户/管理员重置）
 );
 
 -- 客户资料（重构：18 个业务字段 + customer_type 分类 + 4 个系统列）

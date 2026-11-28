@@ -115,6 +115,13 @@
       ERP.tabs.init(user);
       onHash();
       API._booting = false;  // ★ 启动成功，解除启动守卫
+
+      // ★ 2026-11-28 第三批：首登强制改密。放在启动成功之后，
+      //   页面结构已就绪 → 弹窗能正常叠在上面；此时其他 /api 请求会被
+      //   后端 403 拦住，api.js 也会兜底再次触发同一弹窗（有去重保护）。
+      if (Number(user.must_change_password) === 1) {
+        openChangePwd(true);
+      }
     })
     .catch((e) => {
       API._booting = false;
@@ -134,13 +141,19 @@
     });
 
   // ---------- 自助修改密码（点击右上角用户名） ----------
-  function openChangePwd() {
+  // force=true 时为「首登强制改密」模式：不可关闭、无取消按钮，改完强制回登录页。
+  function openChangePwd(force) {
+    const isForce = force === true;
+    // 防止重复弹窗（并发请求可能同时触发 MUST_CHANGE_PASSWORD）
+    if (isForce && document.getElementById('cp_force_modal')) return;
     const modal = document.createElement('div');
     modal.className = 'modal-overlay';
+    if (isForce) modal.id = 'cp_force_modal';
     modal.innerHTML = `
       <div class="modal" style="width:420px;max-width:94vw;">
-        <div class="modal-head"><span>修改密码</span><button class="close" type="button">×</button></div>
+        <div class="modal-head"><span>${isForce ? '首次登录 · 请修改初始密码' : '修改密码'}</span>${isForce ? '' : '<button class="close" type="button">×</button>'}</div>
         <div class="modal-body" style="display:block;">
+          ${isForce ? '<div style="background:#fdf6ec;border:1px solid #f5dab1;color:#8a6d3b;padding:10px 12px;border-radius:6px;font-size:13px;line-height:1.6;margin-bottom:14px;">您的账号当前使用的是初始密码，为保障数据安全，请先修改密码后再使用系统。</div>' : ''}
           <label style="display:block;margin-bottom:12px;">旧密码
             <input id="cp_old" type="password" autocomplete="current-password" placeholder="请输入当前密码" style="width:100%;margin-top:4px;">
           </label>
@@ -151,10 +164,11 @@
             <input id="cp_new2" type="password" autocomplete="new-password" placeholder="再次输入新密码" style="width:100%;margin-top:4px;">
           </label>
           <div id="cp_err" class="err" style="margin-top:10px;"></div>
+          ${isForce ? '<div style="margin-top:12px;font-size:12px;color:#909399;line-height:1.6;">忘记原密码？请联系管理员在「系统管理 → 用户管理」中为您重置密码。</div>' : ''}
         </div>
         <div class="modal-foot">
           <button id="cp_save" class="primary" type="button">确定修改</button>
-          <button class="close" type="button">取消</button>
+          ${isForce ? '' : '<button class="close" type="button">取消</button>'}
         </div>
       </div>`;
     document.body.appendChild(modal);
@@ -167,13 +181,19 @@
       if (!old_password || !new_password) { errEl.textContent = '请填写旧密码和新密码'; return; }
       if (new_password !== new2) { errEl.textContent = '两次输入的新密码不一致'; return; }
       if (new_password.length < 6) { errEl.textContent = '新密码至少 6 位'; return; }
+      if (new_password === old_password) { errEl.textContent = '新密码不能与旧密码相同'; return; }
       const btn = modal.querySelector('#cp_save');
       btn.disabled = true;
       try {
         await API.put('/auth/change-password', { old_password, new_password });
-        modal.remove();
-        alert('密码修改成功，请用新密码重新登录');
+        // ★ 强制改密：清本地 token，强制回登录页重新登录（不自动续登）
         API.clear();
+        modal.remove();
+        if (isForce) {
+          alert('密码修改成功，请使用新密码重新登录');
+        } else {
+          alert('密码修改成功，请用新密码重新登录');
+        }
         location.href = 'login.html';
       } catch (e) {
         errEl.textContent = e.message || '修改失败';
@@ -182,6 +202,10 @@
     };
     modal.querySelector('#cp_old').focus();
   }
+
+  // ★ 2026-11-28 第三批：供 api.js 在收到 403 MUST_CHANGE_PASSWORD 时调用，
+  //   统一弹出「不可关闭」的强制改密框。
+  ERP.forceChangePassword = function () { openChangePwd(true); };
 
   document.getElementById('logout').addEventListener('click', () => {
     API.clear();

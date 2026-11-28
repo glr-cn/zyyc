@@ -37,6 +37,13 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!res.ok) throw new Error(data.error || '登录失败');
     localStorage.setItem('erp_token', data.token);
     localStorage.setItem('erp_user', JSON.stringify(data.user));
+    // ★ 2026-11-28 第三批：标记「首登必须改密」，供 app.html 启动时强制弹窗。
+    //   仍跳 app.html（而不是登录页），由改密弹窗接管；改完会清 token 回登录页。
+    if (data.user && Number(data.user.must_change_password) === 1) {
+      localStorage.setItem('erp_must_change_pwd', '1');
+    } else {
+      localStorage.removeItem('erp_must_change_pwd');
+    }
     // 登录会话戳：每次登录生成新的会话戳（刷新页面不变）。
     // 标签页管理器据此判断——同一会话（刷新）恢复上次打开的标签；
     // 新会话（重新登录）重置临时标签状态。

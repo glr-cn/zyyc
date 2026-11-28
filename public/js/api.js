@@ -145,6 +145,13 @@ const API = {
     if (code) e.code = code;
     if (detail) e.detail = detail;
     if (conflicts) e.conflicts = conflicts;
+    // ★ 2026-11-28 第三批：首登强制改密。后端对除 /auth/me、/auth/change-password 之外的
+    //   所有 /api/* 返回 403 + code=MUST_CHANGE_PASSWORD。这里统一触发改密弹窗，
+    //   而不是让用户看到一堆「请先修改初始密码」的报错。
+    if (code === 'MUST_CHANGE_PASSWORD' && typeof window !== 'undefined' && window.ERP
+        && typeof window.ERP.forceChangePassword === 'function') {
+      try { window.ERP.forceChangePassword(); } catch (e2) { /* 弹窗失败不阻断错误抛出 */ }
+    }
     throw e;
   },
   // 统一 401 处理：先尝试静默 refresh（如果有 refresh_token），都没有才清 token + 跳登录

@@ -36,7 +36,9 @@ router.post('/', (req, res) => {
   const b = req.body || {};
   const username = String(b.username || '').trim();
   // ★ 密码留空 → 默认 zyyc1234（不再强制必填）
-  const password = String(b.password || '') || DEFAULT_PASSWORD;
+  const passwordInput = String(b.password || '');
+  const usingDefault = !passwordInput;              // ★ 第三批：是否为默认密码
+  const password = passwordInput || DEFAULT_PASSWORD;
   const display_name = String(b.display_name || '').trim() || username;
   const role_name = String(b.role_name || '');
   if (!username) return res.status(400).json({ error: '用户名必填' });
@@ -52,9 +54,12 @@ router.post('/', (req, res) => {
   }
   const roleId = role.role_id;
   const hash = bcrypt.hashSync(password, 10);
+  // ★ 2026-11-28 第三批：使用默认密码的新用户 → 首次登录强制改密（must_change_password=1）。
+  //   管理员显式设置了密码 → 0（管理员已知口令，无需强制）。
   const info = db
-    .prepare('INSERT INTO users (username,password_hash,display_name,role_id) VALUES (?,?,?,?)')
-    .run(username, hash, display_name, roleId);
+    .prepare(`INSERT INTO users (username,password_hash,display_name,role_id,must_change_password)
+              VALUES (?,?,?,?,?)`)
+    .run(username, hash, display_name, roleId, usingDefault ? 1 : 0);
   // 用户管理审计（原先遗漏）：不记录密码/哈希
   require('../services/auditLog').writeLog(req, {
     table: 'users', module: '系统/权限', action: 'create', targetId: info.lastInsertRowid,
@@ -88,11 +93,16 @@ router.put('/:id', (req, res) => {
   if (dup) return res.status(409).json({ error: '用户名已存在' });
 
   // ★ 密码留空 → 默认 zyyc1234（与新增口径一致：用户明确「不填写则全部默认 zyyc1234」）
-  const password = String(b.password || '') || DEFAULT_PASSWORD;
+  const passwordInput = String(b.password || '');
+  const usingDefault = !passwordInput;              // ★ 第三批：是否为重置为默认密码
+  const password = passwordInput || DEFAULT_PASSWORD;
   if (password.length < 6) return res.status(400).json({ error: '密码至少 6 位' });
   const hash = bcrypt.hashSync(password, 10);
-  db.prepare('UPDATE users SET username=?, display_name=?, role_id=?, password_hash=? WHERE user_id=?')
-    .run(username, display_name, role.role_id, hash, id);
+  // ★ 2026-11-28 第三批：管理员把密码重置为默认值 → 用户下次登录须改密；
+  //   管理员显式设了新密码 → 清除标记（说明他知道并在用这个新口令）。
+  db.prepare(`UPDATE users SET username=?, display_name=?, role_id=?, password_hash=?,
+              must_change_password=? WHERE user_id=?`)
+    .run(username, display_name, role.role_id, hash, usingDefault ? 1 : 0, id);
   // 审计：不记录密码/哈希
   require('../services/auditLog').writeLog(req, {
     table: 'users', module: '系统/权限', action: 'update', targetId: id,

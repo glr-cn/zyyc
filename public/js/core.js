@@ -76,6 +76,7 @@
           '<div class="modal-body">' +
             '<p style="color:#b45309;font-size:13px;margin:0 0 10px">此操作需要输入确认口令后才能继续。</p>' +
             '<label>确认口令<input id="opPwd" type="password" autocomplete="off" placeholder="请输入确认口令"></label>' +
+            '<div style="font-size:12px;color:#909399;line-height:1.6;margin-top:8px">注：系统已升级安全策略，默认口令已作废，请向管理员获取新口令。</div>' +
             '<div id="opErr" class="err"></div>' +
           '</div>' +
           '<div class="modal-foot">' +

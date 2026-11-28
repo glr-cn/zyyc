@@ -33,6 +33,9 @@ function authPayload(u) {
       role_code: u.role_code,
       data_scope: u.data_scope,
       is_readonly: u.is_readonly,
+      // ★ 2026-11-28 第三批：1 = 下次登录必须先改密（默认密码用户 / 管理员重置）。
+      //   前端据此弹出「不可关闭」的改密框；默认 0，存量用户行为不变。
+      must_change_password: Number(u.must_change_password) || 0,
     },
     role_id: u.role_id,
     menus: menuService.getMenuTree(role),
@@ -96,7 +99,7 @@ router.get('/me', auth, (req, res) => {
   res.set('Pragma', 'no-cache');
   // 以库内最新角色字段为准（权限/角色变更即时生效）
   const u = db
-    .prepare(`SELECT u.user_id, u.username, u.display_name, u.role_id,
+    .prepare(`SELECT u.user_id, u.username, u.display_name, u.role_id, u.must_change_password,
                      r.role_name, r.role_code, r.data_scope, r.is_readonly
               FROM users u JOIN roles r ON r.role_id=u.role_id WHERE u.user_id=?`)
     .get(req.user.user_id);
@@ -116,7 +119,8 @@ router.put('/change-password', auth, (req, res) => {
   if (!bcrypt.compareSync(oldPassword, u.password_hash)) {
     return res.status(400).json({ error: '旧密码不正确' });
   }
-  db.prepare('UPDATE users SET password_hash=? WHERE user_id=?').run(bcrypt.hashSync(newPassword, 10), req.user.user_id);
+  db.prepare('UPDATE users SET password_hash=?, must_change_password=0 WHERE user_id=?')
+    .run(bcrypt.hashSync(newPassword, 10), req.user.user_id);
   // 审计只记「改过密码」，绝不记录明文或哈希（与管理员重置密码一致）
   require('../services/auditLog').writeLog(req, {
     table: 'users', module: '系统/权限', action: 'update', targetId: req.user.user_id,

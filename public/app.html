@@ -33,8 +33,8 @@
   <!-- defer 脚本保证按 DOM 出现顺序执行，async 不保证，故核心脚本用 defer -->
   <!-- 统一 ?v=8：版本不变 → 浏览器 24h disk cache → 首屏 ~100ms；版本变 → 强制下载 -->
   <!-- ============================================================ -->
-  <script defer src="js/core.js?v=17"></script>            <!-- ★ C层：ERP.esc/escapeHtml/fmt/today + 日期统一校验 + promptPassword + stampedName导出时间戳 + 图片剪贴板 -->
-  <script defer src="js/api.js?v=11"></script>             <!-- v11：upload 支持 opts.method=PUT（充值记录编辑换图） -->
+  <script defer src="js/core.js?v=18"></script>            <!-- ★ C层：ERP.esc/escapeHtml/fmt/today + 日期统一校验 + promptPassword + stampedName导出时间戳 + 图片剪贴板 -->
+  <script defer src="js/api.js?v=12"></script>             <!-- v12：403 MUST_CHANGE_PASSWORD 触发强制改密弹窗 -->
   <script defer src="js/date-range-picker.js?v=8"></script>
   <script defer src="js/auth.js?v=7"></script>           <!-- 认证逻辑（tabs/app 都依赖） -->
   <script defer src="js/menu.js?v=17"></script>          <!-- 菜单渲染 · v17 新增充值记录顶级直达菜单 -->
@@ -43,7 +43,7 @@
   <script defer src="js/tabs.js?v=18"></script>          <!-- PAGE_META 定义 + tabs 实例 · v18 新增充值记录标签 -->
 
 
-  <script defer src="js/app.js?v=10"></script>            <!-- 入口（登录态检查 + 初始化 tabs + 渲染菜单）· v10 继承 stocktake_detail 权限 -->
+  <script defer src="js/app.js?v=11"></script>            <!-- 入口（登录态检查 + 初始化 tabs + 渲染菜单）· v11 首登强制改密弹窗 -->
 
   <!-- ============================================================ -->
   <!-- 【重页面脚本】首次点开对应页面时才由 _page_loader.js 动态注入 -->

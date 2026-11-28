@@ -89,7 +89,7 @@ window.ERP_PAGES.users = function (host) {
             <select id="f_role">${roleOptions}</select>
           </label>
           <label>${editing ? '密码' : '初始密码'}<input id="f_pwd" type="text" placeholder="留空默认 zyyc1234"></label>
-          <div class="hint">${editing ? '修改账号/角色立即生效；密码留空将重置为 zyyc1234' : '密码留空将自动设为默认密码 zyyc1234'}</div>
+          <div class="hint">${editing ? '修改账号/角色立即生效；密码留空将重置为 zyyc1234，该用户下次登录须先改密' : '密码留空将自动设为默认密码 zyyc1234，该用户首次登录须先改密'}</div>
           <div id="f_err" class="err"></div>
         </div>
         <div class="modal-foot">
