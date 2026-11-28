@@ -55,6 +55,16 @@ function run(db, { verbose = false } = {}) {
       updated_at   TEXT NOT NULL DEFAULT (datetime('now','localtime'))
     )`);
 
+  // ★ 2026-11-29 冷热分离：平台清单快照。
+  //   冷路径「绝对不查 oih_rows」，平台全量清单与排除原因在 worker 重建时一次性写入此表。
+  //   仅 8~10 行，查询毫秒级；热路径仍从 oih_rows 实时取（最近 3 天走索引）。
+  create('oih_stats_platforms', `
+    CREATE TABLE IF NOT EXISTS oih_stats_platforms (
+      platform   TEXT PRIMARY KEY,
+      has_region INTEGER NOT NULL DEFAULT 0,
+      reason     TEXT NOT NULL DEFAULT ''
+    )`);
+
   create('oih_stats_meta', `
     CREATE TABLE IF NOT EXISTS oih_stats_meta (
       key        TEXT PRIMARY KEY,

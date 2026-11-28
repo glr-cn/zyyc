@@ -62,16 +62,23 @@ function makeLegacy() {
 // 查询/分析参数解析（日期、平台、快递公司、地区、货主、单号）
 // ★ 2026-11-24：已移除「仅申通」选项——集成查询默认返回全部快递公司。
 //   地区分析的申通/偏远口径由 dashboard 内部的 carrier_scope 独立控制，与这里无关。
-function parseFilters(q) {
+// ★ 2026-11-29：opts 支持 { dateField, start, end } 覆盖日期字段/范围。
+//   冷热分离用同一套过滤逻辑查两张表：统计表 dateField='stat_date' + 冷段日期，
+//   原表热段 dateField='order_date' + 热段日期。不传 opts 时行为与以前完全一致。
+function parseFilters(q, opts = {}) {
+  const dateField = opts.dateField || 'order_date';
+  const hasStart = Object.prototype.hasOwnProperty.call(opts, 'start');
+  const hasEnd = Object.prototype.hasOwnProperty.call(opts, 'end');
   const f = {
-    start: String(q.start || ''), end: String(q.end || ''),
+    start: String(hasStart ? (opts.start || '') : (q.start || '')),
+    end: String(hasEnd ? (opts.end || '') : (q.end || '')),
     platform: String(q.platform || ''), carrier: String(q.carrier || ''),
     region: String(q.region || ''), owner: String(q.owner || ''),
     q: String(q.q || '').trim(),
   };
   const where = [], args = [];
-  if (f.start) { where.push('order_date>=?'); args.push(f.start); }
-  if (f.end) { where.push('order_date<=?'); args.push(f.end); }
+  if (f.start) { where.push(dateField + '>=?'); args.push(f.start); }
+  if (f.end) { where.push(dateField + '<=?'); args.push(f.end); }
   if (f.platform && f.platform !== '全部') { where.push('platform=?'); args.push(f.platform); }
   if (f.carrier && f.carrier !== '全部') {
     // ★ 2026-11-24：严格按数据里真实的 carrier 值精确匹配。
@@ -658,70 +665,14 @@ router.get('/query', auth, gate, (req, res) => {
 function invalidateDashCache() {
   try { db.prepare('DELETE FROM oih_dash_cache').run(); } catch (e) {}
 }
-router.get('/dashboard', auth, gate, (req, res) => {
-  try {
-    // ★ 2026-11-28：统计表就绪时优先走预聚合（约 10ms），否则回退 242 万行实时聚合。
-    //   缓存 key 带上统计表重建时间 + 重建状态，避免重建后返回旧结果、
-    //   也避免「rebuilding 期间的实时结果」被当成 ready 结果缓存复用。
-    const statsReady = oihStats.isReady(db);
-    const statsStamp = statsReady ? oihStats.getMeta(db, 'last_build_at', '') : '';
-    const rebuildStatus = statsJob.isRunning() ? 'rebuilding' : (statsReady ? 'ready' : 'pending');
-    // stats_meta：数据更新时间状态提示（查不到表时返回 null，前端优雅降级不显示标签）
-    let statsMeta = null;
-    try {
-      const sm = oihStats.getStatus(db);
-      statsMeta = {
-        // last_build_at 由 worker 的 nowStr() 写入，格式已是 YYYY-MM-DD HH:mm:ss
-        last_update_time: sm.lastBuildAt || null,
-        rebuild_status: rebuildStatus,
-      };
-    } catch (e) { statsMeta = null; }
-
-    const cacheKey = JSON.stringify({
-      v: 7,                            // v7 = 带 stats_meta 状态提示
-      s: statsStamp,
-      r: rebuildStatus,
-      start: req.query.start || '', end: req.query.end || '',
-      platform: req.query.platform || '', carrier: req.query.carrier || '',
-      region: req.query.region || '', owner: req.query.owner || '',
-    });
-    const withStatsMeta = (obj) => (statsMeta ? { ...obj, stats_meta: statsMeta } : obj);
-
-    const hit = db.prepare('SELECT data FROM oih_dash_cache WHERE cache_key=?').get(cacheKey);
-    if (hit) {
-      res.json(withStatsMeta(JSON.parse(hit.data)));
-      return;
-    }
-
-    if (statsReady) {
-      // 统计表字段名是 stat_date（不是 order_date）：包装 parseFilters 做字段映射
-      const qctx = {
-        rawQuery: req.query,
-        parseFilters: (qq) => {
-          const r = parseFilters(qq);
-          return { where: r.where.map((w) => w.replace(/order_date/g, 'stat_date')), args: r.args };
-        },
-        resolveProvince: (x) => regionNormalize.resolveProvince(x),
-        expressMapGetItems: (d) => expressMap.getItems(d),
-      };
-      try {
-        const result = withStatsMeta(oihStats.dashboardFromStats(db, qctx));
-        try { db.prepare('INSERT OR REPLACE INTO oih_dash_cache (cache_key,data) VALUES (?,?)').run(cacheKey, JSON.stringify(result)); } catch (e) {}
-        res.json(result);
-        return;
-      } catch (e) {
-        // 统计表路径异常 → 回退实时路径，保证看板不挂
-        console.warn('[oih-stats] 统计表查询失败，回退实时聚合：' + e.message);
-      }
-    }
-
+// ----------------------------------------------------------------------------
+// ★ 2026-11-29 冷热分离：从 oih_rows 实时聚合（仅供「完全热」最近 3 天使用）
+//   与旧实时路径口径完全一致；日期范围由调用方通过 query 传入（最近 3 天走索引）。
+// ----------------------------------------------------------------------------
+function dashboardFromRawRows(db, query) {
     // ★ 2026-11-22 修复：地区分析只统计「有省市区」的行。
-    //   聚水潭(50万行)、快麦(4万行)导出无省市区列，此前其「正常」数据被计入统计，
-    //   把正常地区占比严重拉大。加 to_province 非空过滤后这些平台自动排除，口径准确。
-    // ★ 2026-11-24（需求4d）：地区分析只统计「已配置偏远规则」的快递公司——与旧订单看板口径一致，
-    //   避免同一省份因不同公司走不同规则而同时出现在多个分类。无任何配置时回退旧的「申通口径」。
-    //   有配置时以配置公司为准，不再强制 is_shentong=1（否则未配置申通时看板恒为空）。
-    const { where, args } = parseFilters(req.query);
+    // ★ 2026-11-24（需求4d）：只统计「已配置偏远规则」的快递公司；无配置回退申通口径。
+    const { where, args } = parseFilters(query);
     let configuredCarriers = [];
     try {
       configuredCarriers = db.prepare('SELECT DISTINCT carrier FROM express_region_rules ORDER BY carrier')
@@ -737,15 +688,8 @@ router.get('/dashboard', auth, gate, (req, res) => {
     const dashSqlWhere = 'WHERE ' + dashWhere.join(' AND ');
     const dashArgs = [...args, ...scopeArgs];
     const total = db.prepare(`SELECT COUNT(*) c FROM oih_rows ${dashSqlWhere}`).get(...dashArgs).c;
-    // ★ 2026-11-24「仅显示省份，省份只能唯一显示」：
-    //   旧逻辑按 stored region_class 分组，导致两类问题：
-    //     ① 地级市被当成省份（临沂市）单独出现；
-    //     ② 同一省同时出现在多个分类（四川省 小偏远77400 + 正常3096）。
-    //   新逻辑在展示层按「规范省份」聚合，并以用户配置的偏远规则为唯一分类依据：
-    //     省份命中大偏远/小偏远配置 → 该类（大偏远优先）；其余 → 正常。
-    //   这一步只影响展示，不改动 oih_rows 里的 stored region_class（1.7GB 生产数据不动）。
 
-    // 1) 由配置构建「省份 → 分类」映射（province 级；大偏远优先于小偏远）
+    // 省份 → 分类映射（大偏远优先）
     const provinceClass = new Map();
     try {
       const ruleRows = db.prepare(
@@ -759,38 +703,28 @@ router.get('/dashboard', auth, gate, (req, res) => {
         const prev = provinceClass.get(p);
         if (!prev || (PRIORITY[cls] || 0) > (PRIORITY[prev] || 0)) provinceClass.set(p, cls);
       }
-    } catch (e) { /* 规则表不存在 → 全部按正常 */ }
+    } catch (e) { /* ignore */ }
 
-    // 2) 按省份聚合（规范省份名，临沂市→山东省；同省多行合并求和）
-    const provAgg = new Map();  // province → count
-    const provRows = db.prepare(`
-      SELECT to_province AS province, COUNT(*) c
-      FROM oih_rows ${dashSqlWhere}
-      GROUP BY to_province
-    `).all(...dashArgs);
-    for (const r of provRows) {
+    const provAgg = new Map();
+    for (const r of db.prepare(`
+      SELECT to_province AS province, COUNT(*) c FROM oih_rows ${dashSqlWhere} GROUP BY to_province
+    `).all(...dashArgs)) {
       const p = regionNormalize.resolveProvince(r.province);
       if (!p) continue;
       provAgg.set(p, (provAgg.get(p) || 0) + r.c);
     }
 
-    // 3) 省份唯一归类 → 重组 by_class 与 by_class_province
     const byClass = { '大偏远': 0, '小偏远': 0, '正常': 0, '其他': 0 };
     const byClassProvince = { '大偏远': [], '小偏远': [], '正常': [] };
     for (const [province, count] of provAgg) {
       const cls = provinceClass.get(province) || '正常';
       byClass[cls] = (byClass[cls] || 0) + count;
       if (byClassProvince[cls]) {
-        byClassProvince[cls].push({
-          province, count,
-          pct: total ? +(count * 100 / total).toFixed(2) : 0,
-        });
+        byClassProvince[cls].push({ province, count, pct: total ? +(count * 100 / total).toFixed(2) : 0 });
       }
     }
     for (const k of Object.keys(byClassProvince)) byClassProvince[k].sort((a, b) => b.count - a.count);
 
-    // 周期文本（供前端「复制为图片」二级表头展示），用真实数据的最早/最晚业务日期，
-    // 无数据时回退到查询条件；格式「11月1日-11月21日」。
     let periodText = '';
     try {
       const dr = db.prepare(`SELECT MIN(order_date) mn, MAX(order_date) mx FROM oih_rows ${dashSqlWhere}`).get(...dashArgs);
@@ -801,23 +735,17 @@ router.get('/dashboard', auth, gate, (req, res) => {
       };
       if (dr && dr.mn) periodText = (dr.mn === dr.mx ? fmt(dr.mx) : fmt(dr.mn) + '-' + fmt(dr.mx));
     } catch (e) { /* ignore */ }
-    if (!periodText && req.query.start && req.query.end) {
-      periodText = String(req.query.start).slice(5).replace('-', '月') + '日-' + String(req.query.end).slice(5).replace('-', '月') + '日';
+    if (!periodText && query.start && query.end) {
+      periodText = String(query.start).slice(5).replace('-', '月') + '日-' + String(query.end).slice(5).replace('-', '月') + '日';
     }
 
-    // ★ 2026-11-24（需求3）：列出「参与统计」与「未参与统计」的平台。
-    //   参与 = 导入数据中出现、且在本次统计口径下（有省市区 + 快递公司范围）有行的平台；
-    //   未参与 = 导入数据中出现的其余平台（如聚水潭/快麦无省市区列，或快递公司未配置偏远规则）。
-    //   这里用全量平台清单减去参与清单得到未参与清单，并附上每个平台被排除的原因。
     const allPlatforms = db.prepare('SELECT DISTINCT platform FROM oih_rows WHERE platform IS NOT NULL ORDER BY platform')
       .all().map((r) => r.platform);
-    const countedSet = new Set(db.prepare(`
-      SELECT DISTINCT platform FROM oih_rows ${dashSqlWhere}
-    `).all(...dashArgs).map((r) => r.platform));
+    const countedSet = new Set(db.prepare(`SELECT DISTINCT platform FROM oih_rows ${dashSqlWhere}`)
+      .all(...dashArgs).map((r) => r.platform));
     const platformStats = {
       counted: allPlatforms.filter((p) => countedSet.has(p)),
       excluded: allPlatforms.filter((p) => !countedSet.has(p)).map((p) => {
-        // 判定排除原因：无省市区 / 快递公司不在统计范围
         const hasRegion = db.prepare(
           "SELECT 1 FROM oih_rows WHERE platform=? AND to_province IS NOT NULL AND TRIM(to_province)<>'' LIMIT 1"
         ).get(p);
@@ -829,7 +757,6 @@ router.get('/dashboard', auth, gate, (req, res) => {
       }),
     };
 
-    // ★ 2026-11-24（需求4b）：当前生效配置摘要——偏远地区规则（按公司）+ 物流映射数量。
     let configSummary = { regionCarriers: [], expressMapCount: 0 };
     try {
       configSummary.regionCarriers = db.prepare(
@@ -838,7 +765,7 @@ router.get('/dashboard', auth, gate, (req, res) => {
       configSummary.expressMapCount = expressMap.getItems(db).length;
     } catch (e) { /* ignore */ }
 
-    const result = withStatsMeta({
+    return {
       total,
       remote_total: (byClass['大偏远'] || 0) + (byClass['小偏远'] || 0),
       by_class: byClass,
@@ -847,7 +774,146 @@ router.get('/dashboard', auth, gate, (req, res) => {
       platform_stats: platformStats,
       config_summary: configSummary,
       period_text: periodText,
+      _source: 'rows-hot',
+    };
+}
+
+router.get('/dashboard', auth, gate, (req, res) => {
+  try {
+    // ★ 2026-11-29 冷热分离：按查询日期范围判定冷/热/混合
+    const split = oihStats.splitColdHot(req.query);
+    const statsReady = oihStats.isReady(db);
+    const statsStamp = statsReady ? oihStats.getMeta(db, 'last_build_at', '') : '';
+    const rebuildStatus = statsJob.isRunning() ? 'rebuilding' : (statsReady ? 'ready' : 'pending');
+    let statsMeta = null;
+    try {
+      const sm = oihStats.getStatus(db);
+      statsMeta = {
+        last_update_time: sm.lastBuildAt || null,
+        rebuild_status: rebuildStatus,
+      };
+    } catch (e) { statsMeta = null; }
+    const withStatsMeta = (obj) => (statsMeta ? { ...obj, stats_meta: statsMeta } : obj);
+
+    const cacheKey = JSON.stringify({
+      v: 8,                            // v8 = 冷热分离（带 mode/boundary）
+      s: statsStamp,
+      r: rebuildStatus,
+      mode: split.mode,
+      boundary: split.boundary.coldCutoff,
+      start: req.query.start || '', end: req.query.end || '',
+      platform: req.query.platform || '', carrier: req.query.carrier || '',
+      region: req.query.region || '', owner: req.query.owner || '',
     });
+    const hit = db.prepare('SELECT data FROM oih_dash_cache WHERE cache_key=?').get(cacheKey);
+    if (hit) {
+      res.json(withStatsMeta(JSON.parse(hit.data)));
+      return;
+    }
+
+    // ------------------------------------------------------------------------
+    // ① 冷数据（end <= 今天-3）：强制只查 oih_stats_province 聚合表，
+    //    ★ 绝不查 oih_rows 明细大表（平台清单走 oih_stats_platforms 快照）。
+    // ------------------------------------------------------------------------
+    if (split.mode === 'cold') {
+      if (!statsReady) {
+        // 统计表尚未就绪：不能退回实时大表扫描 → 触发后台重建并返回「预热中」空结果
+        if (!statsJob.isRunning()) triggerStatsRebuild();
+        const warming = withStatsMeta({
+          total: 0, remote_total: 0,
+          by_class: { '大偏远': 0, '小偏远': 0, '正常': 0, '其他': 0 },
+          by_class_province: { '大偏远': [], '小偏远': [], '正常': [] },
+          carrier_scope: { filtered: false, carriers: [] },
+          platform_stats: { counted: [], excluded: [] },
+          config_summary: { regionCarriers: [], expressMapCount: 0 },
+          period_text: '',
+          _source: 'warming',
+          _cold_hot: { mode: 'cold', boundary: split.boundary.coldCutoff },
+        });
+        res.json(warming);
+        return;
+      }
+      const qctx = {
+        rawQuery: req.query,
+        parseFilters: (qq) => parseFilters(qq, {
+          dateField: 'stat_date',
+          start: split.cold ? split.cold.start : '',
+          end: split.cold ? split.cold.end : '',
+        }),
+        coldOnly: true,
+        resolveProvince: (x) => regionNormalize.resolveProvince(x),
+        expressMapGetItems: (d) => expressMap.getItems(d),
+      };
+      try {
+        const result = withStatsMeta(oihStats.dashboardFromStats(db, qctx));
+        result._cold_hot = { mode: 'cold', boundary: split.boundary.coldCutoff };
+        try { db.prepare('INSERT OR REPLACE INTO oih_dash_cache (cache_key,data) VALUES (?,?)').run(cacheKey, JSON.stringify(result)); } catch (e) {}
+        res.json(result);
+        return;
+      } catch (e) {
+        // ★ 冷数据查询失败绝不回退实时大表：明确报错，保证「不查 oih_rows」硬约束
+        console.error('[oih-cold] 统计表查询失败（不回退实时大表）：' + e.message);
+        return res.status(500).json({ ok: false, error: '冷数据聚合表查询失败，请稍后重试（未扫描明细原表）' });
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // ② 混合（跨冷热）：统计表查冷段 + oih_rows 只查最近 3 天热段 → 内存合并
+    // ------------------------------------------------------------------------
+    if (split.mode === 'mixed' && statsReady) {
+      const qctx = {
+        rawQuery: req.query,
+        parseFilters: (qq) => parseFilters(qq, {
+          dateField: 'stat_date',
+          start: split.cold ? split.cold.start : '',
+          end: split.cold ? split.cold.end : '',
+        }),
+        coldOnly: false,
+        hotParseFilters: (qq) => parseFilters(qq, {
+          dateField: 'order_date',
+          start: split.hot ? split.hot.start : '',
+          end: split.hot ? split.hot.end : '',
+        }),
+        resolveProvince: (x) => regionNormalize.resolveProvince(x),
+        expressMapGetItems: (d) => expressMap.getItems(d),
+      };
+      try {
+        const result = withStatsMeta(oihStats.dashboardFromStats(db, qctx));
+        result._cold_hot = { mode: 'mixed', boundary: split.boundary.coldCutoff, cold: split.cold, hot: split.hot };
+        try { db.prepare('INSERT OR REPLACE INTO oih_dash_cache (cache_key,data) VALUES (?,?)').run(cacheKey, JSON.stringify(result)); } catch (e) {}
+        res.json(result);
+        return;
+      } catch (e) {
+        console.warn('[oih-mixed] 冷热合并查询失败，回退实时聚合：' + e.message);
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // ③ 完全热（最近 3 天）：直接查 oih_rows 中最近 3 天（走索引，毫秒级）
+    //    若统计表未就绪但用户只查最近 3 天，也能正常工作（不受冷数据约束限制）。
+    // ------------------------------------------------------------------------
+    if (split.mode === 'hot') {
+      const hotQuery = { ...req.query, start: split.hot.start, end: split.hot.end };
+      const result = withStatsMeta(dashboardFromRawRows(db, hotQuery));
+      result._cold_hot = { mode: 'hot', boundary: split.boundary.coldCutoff, hot: split.hot };
+      try { db.prepare('INSERT OR REPLACE INTO oih_dash_cache (cache_key,data) VALUES (?,?)').run(cacheKey, JSON.stringify(result)); } catch (e) {}
+      res.json(result);
+      return;
+    }
+
+    // ------------------------------------------------------------------------
+    // ④ 混合但统计表未就绪：触发后台重建，回退实时大表（仅此一次预热窗口）
+    // ------------------------------------------------------------------------
+    if (split.mode === 'mixed' && !statsReady) {
+      if (!statsJob.isRunning()) triggerStatsRebuild();
+    }
+
+    // ------------------------------------------------------------------------
+    // ④ 兜底：混合但统计表未就绪 / 合并查询异常 → 实时大表聚合（仅此预热窗口）
+    //    导入完成后 triggerStatsRebuild() 会把统计表补上，后续查询即走冷热分离。
+    // ------------------------------------------------------------------------
+    const result = withStatsMeta(dashboardFromRawRows(db, req.query));
+    result._cold_hot = { mode: split.mode, boundary: split.boundary.coldCutoff, fallback: true };
     try { db.prepare('INSERT OR REPLACE INTO oih_dash_cache (cache_key,data) VALUES (?,?)').run(cacheKey, JSON.stringify(result)); } catch (e) {}
     res.json(result);
   } catch (e) {

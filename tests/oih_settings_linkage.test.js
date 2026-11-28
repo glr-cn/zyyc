@@ -136,11 +136,15 @@ test('dashboard: carrier_scope 与 platform_stats / config_summary 契约', asyn
   });
   const base = `http://127.0.0.1:${server.address().port}/api/order-import-hub`;
 
-  // 造数据
+  // 造数据（★ 2026-11-29 冷热分离：无日期查询走冷路径只信统计表；
+  //   本测试要测实时聚合口径，给今天日期走热段 dashboardFromRawRows）
+  const today = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const todayStr = today.getFullYear() + '-' + pad(today.getMonth() + 1) + '-' + pad(today.getDate());
   const ins = (platform, carrier, prov) => db.prepare(
-    `INSERT INTO oih_rows(batch_id,platform,carrier,is_shentong,to_province,region_class)
-     VALUES(1,?,?,?,?,'正常')`
-  ).run(platform, carrier, carrier === '申通快递' ? 1 : 0, prov);
+    `INSERT INTO oih_rows(batch_id,platform,carrier,is_shentong,to_province,region_class,order_date)
+     VALUES(1,?,?,?,?, '正常', ?)`
+  ).run(platform, carrier, carrier === '申通快递' ? 1 : 0, prov, todayStr);
   ins('平台A', '申通快递', '广东省');        // 正常
   ins('平台A', '申通快递', '临沂市');        // 地级市 → 应归入山东省
   ins('平台A', '申通快递', '四川省');        // 配置为小偏远
@@ -153,7 +157,7 @@ test('dashboard: carrier_scope 与 platform_stats / config_summary 契约', asyn
   });
   db.prepare('DELETE FROM oih_dash_cache').run();
 
-  const res = await fetch(base + '/dashboard');
+  const res = await fetch(base + '/dashboard?start=' + todayStr + '&end=' + todayStr);
   assert.equal(res.status, 200);
   const data = await res.json();
   assert.equal(data.carrier_scope.filtered, true, '有配置时启用快递公司范围过滤');

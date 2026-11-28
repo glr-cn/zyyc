@@ -54,6 +54,29 @@ function main() {
   // 0) 确保统计表存在（若启动迁移还没跑，或手动单独跑 worker，这里兜底建表）
   migrateStats.run(db, { verbose: false });
 
+  // 0.5) 明细表不存在（如测试内存库/全新库）：只标记 ready（空统计）后正常退出，
+  //      避免后台重建报「no such table」噪音——等首次导入建表后重建即为全量。
+  const hasOihRows = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oih_rows'").get();
+  if (!hasOihRows) {
+    db.exec('BEGIN');
+    try {
+      db.exec('DELETE FROM oih_stats_province');
+      db.exec('DELETE FROM oih_stats_trend');
+      db.exec('DELETE FROM oih_stats_platforms');
+      db.prepare("INSERT OR REPLACE INTO oih_stats_meta (key,value,updated_at) VALUES ('status','ready',datetime('now','localtime'))").run();
+      db.prepare("INSERT OR REPLACE INTO oih_stats_meta (key,value,updated_at) VALUES ('last_build_at',?,datetime('now','localtime'))").run(nowStr());
+      db.prepare("INSERT OR REPLACE INTO oih_stats_meta (key,value,updated_at) VALUES ('row_count','0',datetime('now','localtime'))").run();
+      db.exec('COMMIT');
+    } catch (e) {
+      try { db.exec('ROLLBACK'); } catch (e2) { /* ignore */ }
+      throw e;
+    }
+    try { db.close(); } catch (e) { /* ignore */ }
+    console.log('[skip] oih_rows 明细表不存在，已写空统计并标记 ready');
+    console.log('STATS_REBUILD_OK');
+    return;
+  }
+
   // -------------------------------------------------------------------------
   // 1) 复合索引（IF NOT EXISTS，幂等；放子进程避免阻塞主进程）
   // -------------------------------------------------------------------------
@@ -105,6 +128,15 @@ function main() {
     GROUP BY order_date, platform, carrier, to_province, owner_name
   `).all();
 
+  // ★ 2026-11-29 冷热分离：平台清单快照（冷路径绝不查 oih_rows）。
+  //   DISTINCT platform 走覆盖索引，实测 350 万行 <2ms。
+  //   has_region = 该平台在 oih_rows 中是否存在「有收件省份」的行；
+  //   查询时结合当前 express_region_rules 判定 excluded.reason。
+  const allPlatforms = db.prepare(
+    'SELECT DISTINCT platform FROM oih_rows WHERE platform IS NOT NULL'
+  ).all().map((r) => r.platform);
+  const platformWithRegion = new Set(rows.map((r) => r.platform || ''));
+
   // 在 JS 里做省份归一化 + 分类（与主系统口径一致），合并同一规范省份
   const agg = new Map();
   for (const r of rows) {
@@ -121,6 +153,7 @@ function main() {
   try {
     db.exec('DELETE FROM oih_stats_province');
     db.exec('DELETE FROM oih_stats_trend');
+    db.exec('DELETE FROM oih_stats_platforms');
     const insP = db.prepare(`
       INSERT INTO oih_stats_province (stat_date,platform,carrier,province,owner_name,region_class,cnt)
       VALUES (?,?,?,?,?,?,?)`);
@@ -142,6 +175,12 @@ function main() {
       VALUES (?,?,?,?,?)`);
     const ts = nowStr();
     for (const [d, t] of trend) insT.run(d, t.total, t.remote, t.plats.size, ts);
+
+    // 平台清单快照（含无地址平台，冷路径据此给出准确的 excluded 原因）
+    const insPlat = db.prepare('INSERT INTO oih_stats_platforms (platform,has_region,reason) VALUES (?,?,?)');
+    for (const p of allPlatforms) {
+      insPlat.run(p, platformWithRegion.has(p) ? 1 : 0, '');
+    }
 
     db.prepare("INSERT OR REPLACE INTO oih_stats_meta (key,value,updated_at) VALUES ('status','ready',datetime('now','localtime'))").run();
     db.prepare("INSERT OR REPLACE INTO oih_stats_meta (key,value,updated_at) VALUES ('last_build_at',?,datetime('now','localtime'))").run(ts);

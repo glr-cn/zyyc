@@ -56,23 +56,25 @@ function seedRows(db) {
 // ===========================================================================
 // 1) 建表迁移
 // ===========================================================================
-test('migrateOihStats：建 3 张表，幂等', () => {
+test('migrateOihStats：建表幂等（含冷热分离平台快照表）', () => {
   const db = mkdb();
-  const r1 = migrate.run(db);
-  assert.deepEqual(r1.created.sort(), ['oih_stats_meta', 'oih_stats_province', 'oih_stats_trend']);
-  const r2 = migrate.run(db);
+  // mkdb 已调用一次 migrate.run → 这里从全新库验证建表清单
+  const fresh = openDatabase(':memory:');
+  const r1 = migrate.run(fresh);
+  assert.deepEqual(r1.created.sort(), ['oih_stats_meta', 'oih_stats_platforms', 'oih_stats_province', 'oih_stats_trend']);
+  const r2 = migrate.run(fresh);
   assert.deepEqual(r2.created, [], '二次执行应无新增');
-  for (const t of ['oih_stats_province', 'oih_stats_trend', 'oih_stats_meta']) {
-    assert.ok(migrate.tableExists(db, t));
+  for (const t of ['oih_stats_province', 'oih_stats_trend', 'oih_stats_meta', 'oih_stats_platforms']) {
+    assert.ok(migrate.tableExists(fresh, t));
   }
 });
 
 test('migrateOihStats：DROP 后可重建（回退验证）', () => {
   const db = mkdb();
   migrate.run(db);
-  db.exec('DROP TABLE oih_stats_province; DROP TABLE oih_stats_trend; DROP TABLE oih_stats_meta;');
+  db.exec('DROP TABLE oih_stats_province; DROP TABLE oih_stats_trend; DROP TABLE oih_stats_meta; DROP TABLE oih_stats_platforms;');
   const r = migrate.run(db);
-  assert.equal(r.created.length, 3, 'DROP 后应能重新建表');
+  assert.equal(r.created.length, 4, 'DROP 后应能重新建表');
 });
 
 test('getStatus：初始为 never/不可读', () => {
@@ -266,7 +268,8 @@ test('路由：/dashboard 三条返回路径均带 stats_meta 字段', () => {
   // 三条返回：缓存命中、统计表路径、实时回退路径
   assert.match(rc, /withStatsMeta\(JSON\.parse\(hit\.data\)\)/, '缓存命中路径应带 stats_meta');
   assert.match(rc, /withStatsMeta\(oihStats\.dashboardFromStats/, '统计表路径应带 stats_meta');
-  assert.match(rc, /const result = withStatsMeta\(\{/, '实时回退路径应带 stats_meta');
+  assert.match(rc, /dashboardFromRawRows\(db, req\.query\)/, '实时回退路径应走 dashboardFromRawRows');
+  assert.match(rc, /const result = withStatsMeta\(dashboardFromRawRows/, '实时回退结果应带 stats_meta');
   // 字段契约
   assert.match(rc, /last_update_time:/, '应含 last_update_time');
   assert.match(rc, /rebuild_status:\s*rebuildStatus/, '应含 rebuild_status');
