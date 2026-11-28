@@ -21,6 +21,12 @@ const crypto = require('crypto');
 const { checkOpPasscode } = require('../services/opPasscode');
 const { sendServerError } = require('../utils/errorResponse');
 const { escLike } = require('../utils/likeEscape');
+// ★ 2026-11-28：历史数据清理（仅超管）。核心逻辑在 services/oihPurge.js，CLI 与本路由共用。
+const { roleGate } = require('../middleware/rbac');
+const purgeSvc = require('../services/oihPurge');
+const purgeJob = require('../services/oihPurgeJob');
+const audit = require('../services/auditLog');
+const { backupWholeDb } = require('../db/safety');
 // 分片上传：单片上限 8MB（远低于常见网关 10~20MB 限制）
 const CHUNK_LIMIT = 8 * 1024 * 1024;
 // ★ 2026-11-28 第二批：整文件上传 200MB → 30MB。
@@ -877,6 +883,248 @@ router.delete('/all', auth, gate, (req, res) => {
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch (e2) { /* ignore */ }
     sendServerError(res, e);
+  }
+});
+
+// ============================================================================
+//  历史数据清理 + VACUUM（2026-11-28）
+// ----------------------------------------------------------------------------
+//  需求：按时间批量删除旧的 oih_rows，但**保留 oih_batches 的批次统计信息**；
+//        清理后可 VACUUM 把空间真正还给操作系统。
+//
+//  权限：仅 super_admin（前端隐藏只是体验层，这里 roleGate 才是真闸门）。
+//  口令：改数据的操作必须带 opPassword（与「删除批次/清空全部」一致）。
+//
+//  为什么是异步任务而不是同步返回：
+//    实测清理 179 万行需 10 秒、VACUUM 再 2~7 秒。同步 HTTP 会让网关/浏览器超时，
+//    且用户完全看不到进度。→ 立即返回 jobId，前端轮询 /purge/status。
+//
+//  为什么 VACUUM 必须子进程：
+//    实测 VACUUM 期间 Node 事件循环被完全阻塞（2 秒内定时器 0 次触发），
+//    在主进程跑会让整站冻结。子进程崩溃是安全的（实测 integrity_check=ok）。
+// ============================================================================
+
+// 清理相关的表结构守卫：server.js 的 runMigrations() 是异步跑的，
+// 极端情况下（服务刚起、迁移还没跑完）用户就点了清理按钮 → 需要自己补一次（幂等）。
+function ensurePurgeSchema() {
+  try {
+    require('../db/migrateOihPurge').run(db, { verbose: false });
+  } catch (e) {
+    console.warn('[oih-purge] 补列失败：', e.message);
+  }
+}
+
+// 只有超管能访问本组接口
+const superOnly = roleGate('super_admin');
+
+// --------------------------------- 预览（dry-run）---------------------------------
+// POST /api/order-import-hub/purge/preview
+// body: { months|years|before|keepBatches|beforeImport, includeInvalidDate? }
+router.post('/purge/preview', auth, gate, superOnly, (req, res) => {
+  try {
+    ensurePurgeSchema();
+    const b = req.body || {};
+    const p = purgeSvc.preview(db, {
+      months: b.months, years: b.years, before: b.before,
+      keepBatches: b.keepBatches, beforeImport: b.beforeImport,
+      includeInvalidDate: !!b.includeInvalidDate,
+    });
+    const disk = purgeSvc.checkDiskSpace(purgeSvc.dbPathOf(db));
+    res.json({ ok: true, preview: p, disk });
+  } catch (e) {
+    if (e && /必须指定清理口径|参数无效|需为/.test(e.message)) {
+      return res.status(400).json({ ok: false, error: e.message });
+    }
+    sendServerError(res, e, { ok: false });
+  }
+});
+
+// --------------------------------- 执行清理 ---------------------------------
+// POST /api/order-import-hub/purge
+// body: { months|years|before|keepBatches|beforeImport, includeInvalidDate?, opPassword }
+// → { ok:true, jobId }
+router.post('/purge', auth, gate, superOnly, (req, res) => {
+  try {
+    const b = req.body || {};
+
+    if (!checkOpPasscode(b.opPassword)) {
+      return res.status(403).json({ ok: false, error: '清理历史数据需要输入正确的确认口令' });
+    }
+
+    // ★ 并发保护：同一时刻只允许一个清理任务
+    const running = purgeJob.currentOf(purgeJob.PURGE);
+    if (running) {
+      return res.status(409).json({
+        ok: false,
+        error: '已有清理任务正在进行（' + running.id + '），请等待完成',
+        jobId: running.id,
+      });
+    }
+
+    // 先做一次预览，确认真的有数据可删（空跑就立即返回，不建任务）
+    ensurePurgeSchema();
+    const preview = purgeSvc.preview(db, {
+      months: b.months, years: b.years, before: b.before,
+      keepBatches: b.keepBatches, beforeImport: b.beforeImport,
+      includeInvalidDate: !!b.includeInvalidDate,
+    });
+    if (preview.willDeleteRows === 0) {
+      return res.json({ ok: true, noop: true, message: '没有符合条件的数据需要清理', preview });
+    }
+
+    const dbPath = purgeSvc.dbPathOf(db);
+    const job = purgeJob.create(purgeJob.PURGE, {
+      label: preview.label,
+      willDelete: preview.willDeleteRows,
+    });
+    purgeJob.writeState(dbPath, { type: purgeJob.PURGE, id: job.id, at: Date.now() });
+
+    // 异步执行（不阻塞响应）
+    (async () => {
+      try {
+        const r = await purgeSvc.purge(db, {
+          months: b.months, years: b.years, before: b.before,
+          keepBatches: b.keepBatches, beforeImport: b.beforeImport,
+          includeInvalidDate: !!b.includeInvalidDate,
+          batchSize: b.batchSize,
+          skipBackup: false,
+          backupFn: (p) => backupWholeDb(p),
+          onProgress: purgeJob.progressHandler(job.id, dbPath),
+        });
+
+        // 清理完成后让 /meta 与看板缓存立即失效（内存缓存）
+        try { invalidateMeta(); } catch (e) { /* ignore */ }
+
+        // 审计留痕
+        try {
+          audit.writeLog(req, {
+            table: 'oih_rows,oih_rejects', module: '其他业务', action: 'delete',
+            content: {
+              kind: 'oih-history-purge',
+              label: r.label,
+              cutoff: r.cutoff,
+              deletedRows: r.deletedRows,
+              changedBatches: r.changedBatches,
+              purgedRejects: r.purgedRejects,
+              backupPath: r.backupPath,
+            },
+          });
+        } catch (e) { /* 审计失败不阻断 */ }
+
+        purgeJob.finish(job.id, 'done', { result: r });
+        purgeJob.pruneDone();
+      } catch (e) {
+        console.error('[oih-purge] 失败：', e && e.message);
+        purgeJob.finish(job.id, e && e.code === 'ABORTED' ? 'aborted' : 'failed', { error: e });
+      } finally {
+        // ★ 无论成败都必须清掉状态文件与通道锁，否则界面会永远卡在「进行中」
+        purgeJob.clearState(dbPath);
+      }
+    })();
+
+    res.json({ ok: true, jobId: job.id, preview });
+  } catch (e) {
+    if (e && /必须指定清理口径|参数无效|需为/.test(e.message)) {
+      return res.status(400).json({ ok: false, error: e.message });
+    }
+    sendServerError(res, e, { ok: false });
+  }
+});
+
+// --------------------------------- 任务状态 ---------------------------------
+// GET /api/order-import-hub/purge/status?jobId=xxx
+// 不传 jobId 时返回「当前是否有任务在跑 + 各自最新状态」，便于页面打开时恢复界面
+router.get('/purge/status', auth, gate, superOnly, (req, res) => {
+  try {
+    const id = String(req.query.jobId || '');
+    if (id) {
+      const j = purgeJob.get(id);
+      if (!j) return res.status(404).json({ ok: false, error: '任务不存在或已过期' });
+      return res.json({ ok: true, job: j });
+    }
+    const p = purgeJob.currentOf(purgeJob.PURGE);
+    const v = purgeJob.currentOf(purgeJob.VACUUM);
+    res.json({
+      ok: true,
+      purgeRunning: !!p,
+      vacuumRunning: !!v,
+      purgeJob: p || null,
+      vacuumJob: v || null,
+    });
+  } catch (e) {
+    sendServerError(res, e, { ok: false });
+  }
+});
+
+// --------------------------------- VACUUM ---------------------------------
+// POST /api/order-import-hub/vacuum
+// body: { opPassword }
+// → { ok:true, jobId }
+//
+// ★ 单独一个接口（不与清理绑死）：用户要求「分开手动执行」，
+//   前端点击时会明确提示「清理期间系统将会卡顿 1-2 秒，建议低峰期执行」。
+router.post('/vacuum', auth, gate, superOnly, (req, res) => {
+  try {
+    const b = req.body || {};
+
+    if (!checkOpPasscode(b.opPassword)) {
+      return res.status(403).json({ ok: false, error: 'VACUUM 需要输入正确的确认口令' });
+    }
+
+    const running = purgeJob.currentOf(purgeJob.VACUUM);
+    if (running) {
+      return res.status(409).json({ ok: false, error: '已有 VACUUM 任务正在进行', jobId: running.id });
+    }
+    // VACUUM 与清理不能并发（都会抢写锁）
+    const purging = purgeJob.currentOf(purgeJob.PURGE);
+    if (purging) {
+      return res.status(409).json({ ok: false, error: '清理任务正在进行中，请等待完成后再 VACUUM', jobId: purging.id });
+    }
+
+    const dbPath = purgeSvc.dbPathOf(db);
+    const disk = purgeSvc.checkDiskSpace(dbPath);
+    if (!disk.ok) {
+      return res.status(400).json({
+        ok: false,
+        error: `磁盘可用空间不足（可用 ${disk.freeMB}MB，VACUUM 需要约 ${disk.requiredMB}MB）。请先清理磁盘。`,
+        disk,
+      });
+    }
+
+    const job = purgeJob.create(purgeJob.VACUUM, {});
+    purgeJob.writeState(dbPath, { type: purgeJob.VACUUM, id: job.id, at: Date.now() });
+    purgeJob.update(job.id, { phase: 'vacuum', message: 'VACUUM 进行中（独立进程，期间系统会短暂卡顿）' });
+
+    (async () => {
+      try {
+        const r = await purgeSvc.runVacuum(dbPath, {
+          onStatus: (s) => purgeJob.update(job.id, { phase: s.phase, message: s.message }),
+        });
+        try {
+          audit.writeLog(req, {
+            table: 'oih_rows', module: '其他业务', action: 'update',
+            content: {
+              kind: 'oih-vacuum',
+              sizeBeforeMB: r.sizeBeforeMB,
+              sizeAfterMB: r.sizeAfterMB,
+              reclaimedMB: r.reclaimedMB,
+              ms: r.ms,
+            },
+          });
+        } catch (e) { /* ignore */ }
+        purgeJob.finish(job.id, 'done', { result: r });
+        purgeJob.pruneDone();
+      } catch (e) {
+        console.error('[oih-vacuum] 失败：', e && e.message);
+        purgeJob.finish(job.id, 'failed', { error: e });
+      } finally {
+        purgeJob.clearState(dbPath);
+      }
+    })();
+
+    res.json({ ok: true, jobId: job.id, disk });
+  } catch (e) {
+    sendServerError(res, e, { ok: false });
   }
 });
 
