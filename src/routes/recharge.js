@@ -288,6 +288,48 @@ router.get('/stock', (req, res) => {
   } catch (e) { return sendServerError(res, e); }
 });
 
+// 按月对账报表（纯只读聚合）：客户+快递维度 + 快递公司维度流水
+router.get('/stock/monthly', (req, res) => {
+  try {
+    const customers = svc.monthlyStockRows(db, req.query);
+    const express = svc.monthlyExpressRows(db, req.query);
+    res.json({ ok: true, label: customers.label, start: customers.start, next: customers.next,
+      customers: customers.rows, express: express.rows });
+  } catch (e) { return bizError(res, e); }
+});
+
+router.get('/stock/monthly/export', (req, res) => {
+  try {
+    const customers = svc.monthlyStockRows(db, req.query);
+    const express = svc.monthlyExpressRows(db, req.query);
+    const wb = xlsx.utils.book_new();
+    // Sheet1：客户+快递对账（财务四列 + 本月充值金额）
+    const h1 = ['客户', '快递', '期初结余单号', '本月充值单号', '本月领用单号', '期末结余单号', '本月充值金额'];
+    const a1 = [h1].concat(customers.rows.map((r) => [
+      r.customer_name, r.carrier, r.opening, r.month_recharge, r.month_issue, r.closing, r.month_amount,
+    ]));
+    const ws1 = xlsx.utils.aoa_to_sheet(a1);
+    ws1['!cols'] = h1.map((h) => ({ wch: Math.max(12, String(h).length * 2) }));
+    xlsx.utils.book_append_sheet(wb, ws1, '客户快递对账');
+    // Sheet2：快递公司充值流水（无领用，只看金额）
+    const h2 = ['快递公司', '期初单号', '本月充值单号', '本月充值金额', '期末单号'];
+    const a2 = [h2].concat(express.rows.map((r) => [
+      r.company_name, r.opening, r.month_recharge, r.month_amount, r.closing,
+    ]));
+    const ws2 = xlsx.utils.aoa_to_sheet(a2);
+    ws2['!cols'] = h2.map((h) => ({ wch: Math.max(12, String(h).length * 2) }));
+    xlsx.utils.book_append_sheet(wb, ws2, '快递公司流水');
+    const buf = xlsx.write(wb, { type: 'buffer', bookType: 'xlsx', compression: true });
+    const fname = '按月对账_' + customers.label.replace(/[^0-9A-Za-z~\-]/g, '') + '.xlsx';
+    res.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(fname));
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Cache-Control', 'no-store');
+    writeLog(req, { table: svc.TABLE_RECORD, module: MODULE, action: 'export', targetId: 'monthly',
+      content: { label: customers.label, customers: customers.rows.length, express: express.rows.length } });
+    res.send(buf);
+  } catch (e) { return bizError(res, e); }
+});
+
 router.get('/stock/export', (req, res) => {
   try {
     const rows = svc.stockRows(db, req.query);

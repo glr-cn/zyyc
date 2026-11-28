@@ -251,8 +251,9 @@
       tab: 'recharge',
       issue: { dateFrom: '', dateTo: '', dateMode: 'day', customerId: '', carrier: '', page: 1, total: 0 },
       stock: { customerId: '', carrier: '' },
+      monthly: { mode: 'month', month: '', dateFrom: '', dateTo: '', dateMode: 'day', dim: 'customer' },
     };
-    let recDrp = null, issDrp = null;
+    let recDrp = null, issDrp = null, mDrp = null;
 
     function shell() {
       hostEl.innerHTML = ''
@@ -298,13 +299,25 @@
         + '<button id="stkSearch" class="primary">查询</button><button id="stkExport" class="ghost">导出库存统计</button>'
         + '</div></div>'
         + '<div class="rc-card"><div class="rc-card-title">库存统计（客户 + 快递） <span class="hint">实时汇总：累计充值 − 累计领用</span></div><div id="cusStock"></div></div>'
+        + '<div class="rc-card"><div class="rc-card-title">📅 按月对账报表 <span class="hint">财务结账：期初结余 / 本月充值 / 本月领用 / 期末结余 · 含退款红冲</span></div>'
+        + '<div class="rc-filter">'
+        + '<label>对账月份 <input id="mnMonth" type="month" value="' + (sub.monthly.month || '') + '"></label>'
+        + '<label>或时间段 <span class="drp-wrap" id="mnDrpSlot"></span></label>'
+        + '<label>维度 <select id="mnDim"><option value="customer">客户 + 快递</option><option value="express">快递公司流水</option></select></label>'
+        + '<button id="mnSearch" class="primary">生成对账</button><button id="mnExport" class="ghost">导出 Excel</button>'
+        + '</div><div class="hint" style="margin-top:8px">💡 选择「对账月份」按月结账；或用「时间段」自定义。快递公司无领用记录，仅看充值金额流水。</div>'
+        + '<div id="mnResult" style="margin-top:12px"></div></div>'
         + '</div>';
       bind();
       if (recDrp && recDrp.destroy) recDrp.destroy();
       if (issDrp && issDrp.destroy) issDrp.destroy();
+      if (mDrp && mDrp.destroy) mDrp.destroy();
       recDrp = makeDrp($(hostEl, 'cusDrpSlot'), st, () => { st.page = 1; loadRecords(); });
       issDrp = makeDrp($(hostEl, 'issDrpSlot'), sub.issue, () => { sub.issue.page = 1; loadIssues(); });
+      mDrp = makeDrp($(hostEl, 'mnDrpSlot'), sub.monthly, () => { /* 对账需点按钮生成，避免切换即请求 */ });
       Promise.all([loadCustomers(), loadLinks()]).then(() => { loadRecords(); loadIssues(); loadStock(); });
+      const mnBox = $(hostEl, 'mnResult');
+      if (mnBox) mnBox.innerHTML = emptyState('请选择对账月份或时间段', '选择后点击「生成对账」，财务可导出 Excel 直接发送');
     }
 
     function bind() {
@@ -356,6 +369,23 @@
       $(hostEl, 'stkExport').onclick = () => doExport({
         customer_id: $(hostEl, 'stkFCustomer').value, carrier: $(hostEl, 'stkFCarrier').value.trim(),
       }, 'stock/export', '充值库存统计.xlsx');
+      $(hostEl, 'mnSearch').onclick = () => { syncMonthlyInputs(); loadMonthly(); };
+      $(hostEl, 'mnExport').onclick = () => {
+        syncMonthlyInputs();
+        doExport(monthlyParams(), 'stock/monthly/export',
+          '按月对账_' + (sub.monthly.month || (sub.monthly.dateFrom + '~' + sub.monthly.dateTo)) + '.xlsx');
+      };
+    }
+    function syncMonthlyInputs() {
+      sub.monthly.month = ($(hostEl, 'mnMonth').value || '').trim();
+      sub.monthly.dim = $(hostEl, 'mnDim').value;
+    }
+    function monthlyParams() {
+      const m = sub.monthly;
+      const cid = $(hostEl, 'stkFCustomer') ? $(hostEl, 'stkFCustomer').value : '';
+      return buildParams(m.month
+        ? { month: m.month, customer_id: cid }
+        : { dateFrom: m.dateFrom, dateTo: m.dateTo, customer_id: cid });
     }
 
     async function loadCustomers() {
@@ -500,12 +530,42 @@
       } catch (e) { toast(e.message || '加载库存统计失败', 'error'); }
     }
 
+    async function loadMonthly() {
+      const box = $(hostEl, 'mnResult');
+      if (!box) return;
+      box.innerHTML = '<div class="rc-empty"><div class="rc-empty-icon">⏳</div><div class="rc-empty-text">正在生成对账报表…</div></div>';
+      try {
+        const r = await API.get(BASE + '/stock/monthly?' + monthlyParams().toString());
+        const isExpress = sub.monthly.dim === 'express';
+        const rows = isExpress ? r.express : r.customers;
+        const head = isExpress
+          ? '<th>快递公司</th><th class="num">期初单号</th><th class="num">本月充值单号</th><th class="num">本月充值金额</th><th class="num">期末单号</th>'
+          : '<th>客户</th><th>快递</th><th class="num">期初结余单号</th><th class="num">本月充值单号</th><th class="num">本月领用单号</th><th class="num">期末结余单号</th><th class="num">本月充值金额</th>';
+        let html = '<div class="hint" style="margin-bottom:8px">对账区间：' + esc(r.label) + '（' + esc(r.start) + ' ~ ' + esc(r.next) + '，左闭右开）</div>';
+        if (!rows || !rows.length) {
+          html += emptyState('该区间暂无对账数据', '请确认已录入充值/领用记录，或调整月份');
+        } else {
+          html += '<table class="grid"><thead><tr>' + head + '</tr></thead><tbody>'
+            + rows.map((x) => '<tr>' + (isExpress
+              ? '<td>' + esc(x.company_name) + '</td><td class="num">' + x.opening + '</td><td class="num">' + x.month_recharge + '</td>'
+                + '<td class="num">¥' + num(x.month_amount) + '</td><td class="num">' + x.closing + '</td>'
+              : '<td>' + esc(x.customer_name) + '</td><td>' + esc(x.carrier) + '</td>'
+                + '<td class="num"' + (x.opening < 0 ? ' style="color:#d9534f"' : '') + '>' + x.opening + '</td>'
+                + '<td class="num">' + x.month_recharge + '</td><td class="num">' + x.month_issue + '</td>'
+                + '<td class="num"' + (x.closing < 0 ? ' style="color:#d9534f;font-weight:600"' : '') + '>' + x.closing + '</td>'
+                + '<td class="num">¥' + num(x.month_amount) + '</td>') + '</tr>').join('') + '</tbody></table>';
+        }
+        box.innerHTML = html;
+      } catch (e) { box.innerHTML = emptyState('对账生成失败', e.message || '请检查月份/时间段'); }
+    }
+
     shell();
     return shell;
   }
 
   // ---------- 通用：参数 / 导出 / 记录操作绑定 ----------
   function buildParams(obj) {
+    if (obj instanceof URLSearchParams) return obj;
     const p = new URLSearchParams();
     Object.keys(obj).forEach((k) => {
       const v = obj[k];

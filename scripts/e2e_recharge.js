@@ -75,6 +75,22 @@ async function main() {
   assert.equal(s.total_recharge, 100);
   assert.equal(s.total_issued, 30);
   assert.equal(s.remaining, 70);
+  // 6b. 按月对账报表：客户+快递 + 快递公司流水，边界左闭右开
+  const mn = await get('/api/recharge/stock/monthly?month=2026-11');
+  assert.equal(mn.start, '2026-11-01 00:00');
+  assert.equal(mn.next, '2026-12-01 00:00');
+  const mnRow = mn.customers.find((x) => x.carrier === 'E2E申通');
+  assert.ok(mnRow, '月报含客户+快递行');
+  assert.equal(mnRow.opening, 0, '期初为 0（充值/领用都在 11 月）');
+  assert.equal(mnRow.month_recharge, 100, '本月充值单号 100');
+  assert.equal(mnRow.month_issue, 30, '本月领用 30');
+  assert.equal(mnRow.closing, 70, '期末 = 100 - 30 = 70');
+  const mnExp = mn.express.find((x) => x.company_name === 'E2E快递');
+  assert.equal(mnExp.month_amount, 11.8, '快递公司本月充值金额 = 5.9 + 5.9');
+  // 6c. 月报导出 Excel（双 Sheet）
+  const mnr = await fetch(base + '/api/recharge/stock/monthly/export?month=2026-11', { headers: H });
+  assert.equal(mnr.status, 200);
+  assert.ok(mnr.headers.get('content-type').includes('spreadsheetml'));
   // 7. 导出 Excel
   const er = await fetch(base + '/api/recharge/records/export?scope=express', { headers: H });
   assert.equal(er.status, 200);
@@ -104,7 +120,7 @@ async function main() {
   const rb = await get('/api/recycle-bin/list');
   assert.ok((rb.list || []).some((x) => x.module === '充值记录'), '回收站含充值记录软删条目');
 
-  console.log('✅ E2E 全部通过：建档/录入/单价变更快照/新单价折算/客户充值/领用/库存/导出/图片BLOB/超额拦截/软删回收站');
+  console.log('✅ E2E 全部通过：建档/录入/单价变更快照/新单价折算/客户充值/领用/库存/按月对账(客户+快递/快递流水/导出)/导出/图片BLOB/超额拦截/软删回收站');
   server.close(() => process.exit(0));
 }
 main().catch((e) => { console.error(e); process.exit(1); });

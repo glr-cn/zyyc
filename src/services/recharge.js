@@ -454,6 +454,98 @@ function stockRows(db, query) {
   return rows.map((r) => ({ ...r, remaining: r.total_recharge - r.total_issued }));
 }
 
+// ---------- 按月对账报表（纯只读聚合，零表结构改动） ----------
+/**
+ * 解析对账区间：month=YYYY-MM 取当月 [月初, 下月初)；否则用 dateFrom/dateTo 自定义区间。
+ * 统一返回 'YYYY-MM-DD HH:mm' 字符串，与 recharge_time / issue_time 的落库格式一致，
+ * 左闭右开 [start, next) 比较，跨月不重不漏。
+ */
+function monthRange(query) {
+  const q = query || {};
+  const month = clean(q.month);
+  if (month) {
+    const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
+    if (!m) throw new Error('月份格式应为 YYYY-MM');
+    const y = Number(m[1]), mo = Number(m[2]);
+    const start = y + '-' + String(mo).padStart(2, '0') + '-01 00:00';
+    const ny = mo === 12 ? y + 1 : y;
+    const nm = mo === 12 ? 1 : mo + 1;
+    const next = ny + '-' + String(nm).padStart(2, '0') + '-01 00:00';
+    return { start, next, label: month };
+  }
+  const from = clean(q.dateFrom || q.start);
+  const to = clean(q.dateTo || q.end);
+  if (!from || !to) throw new Error('请选择月份或时间段');
+  const fd = /^(\d{4}-\d{2}-\d{2})/.exec(from);
+  const td = /^(\d{4}-\d{2}-\d{2})/.exec(to);
+  if (!fd || !td || !isValidYMD(fd[1]) || !isValidYMD(td[1])) throw new Error('时间段格式应为 YYYY-MM-DD');
+  if (fd[1] > td[1]) throw new Error('开始日期不能晚于结束日期');
+  const d = new Date(td[1] + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + 1);
+  return { start: fd[1] + ' 00:00', next: d.toISOString().slice(0, 10) + ' 00:00', label: fd[1] + ' ~ ' + td[1] };
+}
+
+/**
+ * 客户+快递维度月报：期初 / 本月充值（含退款负数）/ 本月领用 / 期末 / 本月充值金额。
+ * 关键：rec / iss 两个 CTE 各只扫一遍表，用 CASE WHEN 一次分桶算出「期初(<start)」与
+ * 「本月(>=start AND <next)」，避免按 link_id 逐个查两次（N 个关系 = 2N 次查询）。
+ * 复杂度 O(记录总数)，与所选月份无关；期初包含历史退款负数，口径与库存实时统计一致。
+ */
+function monthlyStockRows(db, query) {
+  const { start, next, label } = monthRange(query);
+  const q = query || {};
+  const params = [start, start, next, start, next, start, start, next];
+  let extra = '';
+  const cid = clean(q.customer_id);
+  if (cid) { extra = ' AND l.customer_id=?'; params.push(cid); }
+  const rows = db.prepare(`WITH rec AS (
+      SELECT link_id,
+        SUM(CASE WHEN recharge_time <  ? THEN waybill_count ELSE 0 END) AS opening_rec,
+        SUM(CASE WHEN recharge_time >= ? AND recharge_time < ? THEN waybill_count ELSE 0 END) AS month_rec,
+        SUM(CASE WHEN recharge_time >= ? AND recharge_time < ? THEN amount ELSE 0 END) AS month_amount
+      FROM ${TABLE_RECORD}
+      WHERE is_deleted=0 AND scope='customer' AND link_id IS NOT NULL GROUP BY link_id
+    ), iss AS (
+      SELECT link_id,
+        SUM(CASE WHEN issue_time <  ? THEN quantity ELSE 0 END) AS opening_iss,
+        SUM(CASE WHEN issue_time >= ? AND issue_time < ? THEN quantity ELSE 0 END) AS month_iss
+      FROM ${TABLE_ISSUE}
+      WHERE is_deleted=0 GROUP BY link_id
+    )
+    SELECT l.customer_name, l.carrier,
+      COALESCE(r.opening_rec,0)-COALESCE(i.opening_iss,0) AS opening,
+      COALESCE(r.month_rec,0) AS month_recharge,
+      COALESCE(i.month_iss,0) AS month_issue,
+      COALESCE(r.opening_rec,0)-COALESCE(i.opening_iss,0)
+        +COALESCE(r.month_rec,0)-COALESCE(i.month_iss,0) AS closing,
+      COALESCE(r.month_amount,0) AS month_amount
+    FROM ${TABLE_LINK} l
+    LEFT JOIN rec r ON r.link_id=l.link_id
+    LEFT JOIN iss i ON i.link_id=l.link_id
+    WHERE l.is_deleted=0${extra}
+    ORDER BY l.customer_name, l.carrier`).all(...params);
+  return { start, next, label, rows };
+}
+
+/**
+ * 快递公司维度流水（可选区块）：快递充值无领用记录，只有充值流水，
+ * 展示期初单号 / 本月充值单号 / 本月充值金额 / 期末单号。
+ */
+function monthlyExpressRows(db, query) {
+  const { start, next, label } = monthRange(query);
+  const rows = db.prepare(`SELECT co.company_name,
+      SUM(CASE WHEN r.recharge_time <  ? THEN r.waybill_count ELSE 0 END) AS opening,
+      SUM(CASE WHEN r.recharge_time >= ? AND r.recharge_time < ? THEN r.waybill_count ELSE 0 END) AS month_recharge,
+      SUM(CASE WHEN r.recharge_time >= ? AND r.recharge_time < ? THEN r.amount ELSE 0 END) AS month_amount,
+      SUM(CASE WHEN r.recharge_time <  ? THEN r.waybill_count ELSE 0 END) AS closing
+    FROM ${TABLE_RECORD} r
+    JOIN ${TABLE_COMPANY} co ON co.company_id=r.company_id
+    WHERE r.is_deleted=0 AND r.scope='express' AND r.company_id IS NOT NULL
+    GROUP BY co.company_id, co.company_name
+    ORDER BY co.company_name`).all(start, start, next, start, next, next);
+  return { start, next, label, rows };
+}
+
 module.exports = {
   TABLE_COMPANY, TABLE_EXP_PH, TABLE_LINK, TABLE_CUST_PH, TABLE_RECORD, TABLE_ISSUE,
   clean, operatorName, round4, round2, parsePositive, parseAmount, parseTime, floorCount,
@@ -462,5 +554,5 @@ module.exports = {
   listCustomers, listLinks, createLink, updateLink, deleteLink, linkHistory,
   queryRecords, getRecord, readImage, createRecord, updateRecord, markRecordDeleted,
   queryIssues, getIssue, getRemaining, createIssue, updateIssue, markIssueDeleted,
-  stockRows,
+  stockRows, monthRange, monthlyStockRows, monthlyExpressRows,
 };

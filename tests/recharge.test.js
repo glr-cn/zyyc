@@ -153,6 +153,91 @@ test('事务串行化：BEGIN IMMEDIATE 包裹领用写入，重复 N 次零残�
   d.close();
 });
 
+test('按月对账：CASE WHEN 单次扫描算期初/本月/期末，左闭右开跨月不重不漏', () => {
+  const d = freshDb();
+  require('../src/db/migrateRecharge').run(d);
+  const svc = require('../src/services/recharge');
+  d.prepare('INSERT INTO rc_customer_carriers (customer_id,customer_name,carrier,current_price) VALUES (?,?,?,?)')
+    .run(1, '测试客户甲', '申通', 1);
+  const lid = d.prepare('SELECT link_id FROM rc_customer_carriers').get().link_id;
+  const rec = (amount, count, time) => d.prepare(`INSERT INTO rc_recharge_records
+    (scope,customer_id,link_id,carrier,customer_name,amount,unit_price,waybill_count,recharge_time)
+    VALUES ('customer',?,?,?,?,?,?,?,?)`).run(1, lid, '申通', '测试客户甲', amount, 1, count, time);
+  const iss = (qty, time) => d.prepare(`INSERT INTO rc_label_issues
+    (customer_id,link_id,customer_name,carrier,quantity,issue_time) VALUES (?,?,?,?,?,?)`)
+    .run(1, lid, '测试客户甲', '申通', qty, time);
+  // 10 月（期初之前）
+  rec(100, 100, '2026-10-15 09:00');
+  iss(30, '2026-10-20 10:00');
+  // 10 月退款红冲（负数应计入期初，验证退款口径天然一致）
+  rec(-10, -10, '2026-10-25 11:00');
+  // 11 月（本月）
+  rec(50, 50, '2026-11-05 09:00');
+  iss(20, '2026-11-10 10:00');
+  // 12 月 1 日 00:00 恰好是下月边界，必须排除
+  rec(10, 10, '2026-12-01 00:00');
+
+  const r = svc.monthlyStockRows(d, { month: '2026-11' });
+  assert.equal(r.start, '2026-11-01 00:00');
+  assert.equal(r.next, '2026-12-01 00:00');
+  assert.equal(r.rows.length, 1);
+  const row = r.rows[0];
+  assert.equal(row.opening, 60, '期初 = 10月充值100 - 退款10 - 领用30 = 60');
+  assert.equal(row.month_recharge, 50, '本月充值单号 = 50（含退款负数，12月边界排除）');
+  assert.equal(row.month_issue, 20, '本月领用 = 20');
+  assert.equal(row.closing, 90, '期末 = 60 + 50 - 20 = 90');
+  assert.equal(row.month_amount, 50, '本月充值金额 = 50');
+
+  // 自定义时间段与按月份口径一致
+  const r2 = svc.monthlyStockRows(d, { dateFrom: '2026-11-01', dateTo: '2026-11-30' });
+  assert.deepEqual(r2.rows, r.rows, '自定义区间结果与按月一致');
+  // 非法月份被拦截
+  assert.throws(() => svc.monthRange({ month: '2026-13' }), /月份格式/);
+  assert.throws(() => svc.monthRange({}), /请选择月份或时间段/);
+  // 软删本月充值后，本月充值归零、期末下降 50
+  const novId = d.prepare("SELECT record_id FROM rc_recharge_records WHERE recharge_time='2026-11-05 09:00'").get().record_id;
+  svc.markRecordDeleted(d, novId);
+  const r3 = svc.monthlyStockRows(d, { month: '2026-11' });
+  assert.equal(r3.rows[0].month_recharge, 0, '软删本月充值后本月充值归零');
+  assert.equal(r3.rows[0].closing, 40, '软删后期末 = 60 + 0 - 20 = 40');
+  d.close();
+});
+
+test('按月对账：快递公司维度流水（无领用，只看充值金额）', () => {
+  const d = freshDb();
+  require('../src/db/migrateRecharge').run(d);
+  const svc = require('../src/services/recharge');
+  d.prepare('INSERT INTO rc_express_companies (company_name,current_price) VALUES (?,?)').run('中通', 1);
+  const cid = d.prepare('SELECT company_id FROM rc_express_companies').get().company_id;
+  const rec = (amount, count, time) => d.prepare(`INSERT INTO rc_recharge_records
+    (scope,company_id,carrier,company_name,amount,unit_price,waybill_count,recharge_time)
+    VALUES ('express',?,?,?,?,?,?,?)`).run(cid, '中通', '中通', amount, 1, count, time);
+  rec(200, 200, '2026-10-15 09:00');
+  rec(80, 40, '2026-11-05 09:00');
+  rec(5, 5, '2026-12-01 00:00');
+  const r = svc.monthlyExpressRows(d, { month: '2026-11' });
+  assert.equal(r.rows.length, 1);
+  assert.equal(r.rows[0].opening, 200);
+  assert.equal(r.rows[0].month_recharge, 40);
+  assert.equal(r.rows[0].month_amount, 80);
+  assert.equal(r.rows[0].closing, 240);
+  d.close();
+});
+
+test('按月对账：两个复合索引 + 路由端点齐全', () => {
+  const schema = fs.readFileSync(path.join(ROOT, 'src/db/schema.sql'), 'utf8');
+  const migrate = fs.readFileSync(path.join(ROOT, 'src/db/migrateRecharge.js'), 'utf8');
+  for (const idx of ['idx_rc_rec_link_time', 'idx_rc_issue_link_time']) {
+    assert.ok(schema.includes('CREATE INDEX IF NOT EXISTS ' + idx), 'schema.sql 含索引 ' + idx);
+    assert.ok(migrate.includes('CREATE INDEX IF NOT EXISTS ' + idx), 'migrateRecharge.js 含索引 ' + idx);
+  }
+  const route = fs.readFileSync(path.join(ROOT, 'src/routes/recharge.js'), 'utf8');
+  assert.ok(route.indexOf("router.get('/stock/monthly'") > 0, '月报查询端点存在');
+  assert.ok(route.indexOf("router.get('/stock/monthly/export'") > 0, '月报导出端点存在');
+  const page = fs.readFileSync(path.join(ROOT, 'public/js/recharge-records.js'), 'utf8');
+  assert.ok(page.includes('stock/monthly/export'), '前端导出调用存在');
+});
+
 test('超额领用拦截 + 软删记录不计入库存（service 层）', () => {
   const d = freshDb();
   require('../src/db/migrateRecharge').run(d);
