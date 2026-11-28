@@ -23,7 +23,10 @@ const { sendServerError } = require('../utils/errorResponse');
 const { escLike } = require('../utils/likeEscape');
 // 分片上传：单片上限 8MB（远低于常见网关 10~20MB 限制）
 const CHUNK_LIMIT = 8 * 1024 * 1024;
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 200 * 1024 * 1024 } });
+// ★ 2026-11-28 第二批：整文件上传 200MB → 30MB。
+//   前端已改走 /stream/* 分片通道（每批 1000 行 ≈ 1-2MB），此整文件端点无前端调用；
+//   但保留兼容外部调用，30MB 足够且避免 200MB×N 并发直接打爆 2GB 机器内存。
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 30 * 1024 * 1024 } });
 const chunkUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: CHUNK_LIMIT } });
 const gate = menuGate('oih_import');
 

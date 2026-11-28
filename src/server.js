@@ -167,6 +167,11 @@ if (IS_DEV) {
   }));
 }
 
+// ★ 2026-11-28 第二批：上传内存闸门。必须在 express.json / multer 之前，
+//   这样超阈值时可以"提前拒绝"，而不必先把 body 读进内存。
+//   仅拦截 POST/PUT/PATCH 且带 multipart 或 >1MB JSON 的请求；GET 等一律放行。
+app.use(require('./middleware/uploadMemoryGate').uploadMemoryGate);
+
 // 请求体上限：上传 Excel 另有 multer limit，JSON/URL 表单 20MB 足够
 app.use(express.json({ limit: '25mb' }));   // 订单导入分批上传：单批约 1-2MB，留足余量
 app.use(express.urlencoded({ extended: true, limit: '20mb' }));

@@ -239,6 +239,34 @@ function runMigrations() {
     c.exec(`CREATE INDEX IF NOT EXISTS idx_wh_lookup ON work_hours(warehouse, work_type, customer_id, date, status)`);
     console.log('[db-migrate] 覆盖索引 idx_wh_lookup 已就绪');
 
+    // ★ 2026-11-28 第二批：工时「已归档唯一性」数据库级兜底。
+    //   背景：路由层 checkUnique() 是「先查后写」，两个并发请求可能都查无冲突 → 双写成功。
+    //   根治靠数据库唯一索引，把兜底交给 SQLite。
+    //
+    //   索引设计（经线上 1011 行归档数据 + 内存库 10 项行为测试验证）：
+    //     · 表达式索引：一个索引同时覆盖两种业务键——
+    //         发货/退货 用 customer_id（其余列全 NULL）
+    //         库内/后勤 用 project（customer_id 全 NULL，实测 112 行）
+    //     · COALESCE 把 NULL 归一：SQLite 唯一索引里 NULL 互不相等，不归一则唯一约束对
+    //       库内/后勤/退货完全失效（等于建了个空索引）。
+    //     · WHERE work_type<>'收货'：收货允许同日同客户多行（线上实测 13 组 40 行，
+    //       remark 各不相同的独立工作条目），代码 checkUnique 第 229 行也明确放行收货。
+    //     · WHERE status='archived'：pending 草稿允许多条同维度记录。
+    //
+    //   安全性：CREATE UNIQUE INDEX 若遇历史重复数据会抛错，此处必须捕获并降级为警告，
+    //   绝不能让「建索引失败」变成「服务启动失败」。失败时索引不存在，行为回到旧逻辑
+    //   （仅路由层校验），功能不退化。
+    try {
+      c.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ux_wh_archived_key
+        ON work_hours(warehouse, work_type, COALESCE(customer_id,-1), COALESCE(project,''), date)
+        WHERE status='archived' AND work_type<>'收货'`);
+      console.log('[db-migrate] 唯一索引 ux_wh_archived_key 已就绪（已归档工时防并发重复）');
+    } catch (e) {
+      console.warn('[db-warn] ⚠️ 唯一索引 ux_wh_archived_key 创建失败（历史数据可能有重复）：' + e.message);
+      console.warn('[db-warn]    工时唯一性仍由路由层 checkUnique() 校验；' +
+        '并发双写风险存在，请运行 scripts/check_workhours_unique.js 排查后重建。');
+    }
+
     // 角色种子 + seed.runSeed 已在上面的独立 try 块里执行（空库自愈的必需前置）
     // 这里不再重复插入，避免中间迁移崩了就把 admin 种子也吞了
 

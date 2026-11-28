@@ -25,7 +25,9 @@ const { escLike } = require('../utils/likeEscape');
 //   与 threeHours/smart-quote/customerImport 口径一致，挡住伪装扩展名的任意文件。
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 100 * 1024 * 1024 },
+  // ★ 2026-11-28 第二批：100MB → 30MB。实测订单 Excel 一般 < 5MB，30MB 留 6 倍余量。
+  //   原 100MB 全进内存（memoryStorage），3 人并发即 300MB，2GB 机器有 OOM 风险。
+  limits: { fileSize: 30 * 1024 * 1024 },
   fileFilter(req, file, cb) {
     if (!/\.(xlsx|xls)$/i.test(file.originalname || '')) {
       return cb(new Error('仅支持 .xlsx / .xls 文件'));

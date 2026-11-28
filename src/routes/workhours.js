@@ -276,6 +276,29 @@ function checkUnique(workType, { warehouse, date, customer_id, customer_name, pr
   };
 }
 
+// ★ 2026-11-28 第二批：数据库唯一索引 ux_wh_archived_key 的冲突兜底。
+//   checkUnique() 是"先查后写"，并发下两个请求可能都查无冲突 → 双双写入。
+//   唯一索引会把第二个写入拦在数据库层（SQLITE_CONSTRAINT），这里把它翻译成
+//   与 checkUnique 一致的 409 响应，保证前端行为不变。
+//   ★ 只在确实命中唯一约束时返回 409；其他数据库错误仍抛给上层按 500 处理。
+function isUniqueConstraintError(e) {
+  const msg = String((e && e.message) || '');
+  return /UNIQUE constraint failed/i.test(msg) && /ux_wh_archived_key/i.test(msg);
+}
+function conflictResponse(workType, row) {
+  const label = (workType === '发货')
+    ? (row.customer_name || ('客户ID=' + row.customer_id))
+    : (row.project || '');
+  return {
+    code: 'DUPLICATE_ARCHIVED',
+    date: row.date,
+    shipper: (workType === '发货') ? label : null,
+    project: (workType !== '发货') ? label : null,
+    work_type: workType,
+    message: `该${workType === '发货' ? '客户' : '项目'}「${label}」在 ${row.date} 已存在归档工时记录，请勿重复提交或请前往已归档列表修改。`,
+  };
+}
+
 
 // 列表：强制 warehouse + work_type 过滤（防串仓）+ 搜索 + 日期范围 + 分页(20) + 日期倒序
 // status：默认 pending（未归档）；archived 已归档；all 全部（归档中心）
@@ -514,6 +537,15 @@ router.post('/archive', (req, res) => {
     res.json({ archived: n, ids: targetIds, submitter });
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch (_) { /* ignore */ }
+    // ★ 并发兜底：批量归档时若与另一请求撞同维度 → 唯一索引拦下，整体回滚并返回 409
+    if (isUniqueConstraintError(e)) {
+      const detail = {
+        code: 'DUPLICATE_ARCHIVED',
+        work_type: workType,
+        message: '有记录与已归档数据在相同日期/维度上重复，已被并发写入拦截，请刷新后重试。',
+      };
+      return res.status(409).json({ error: detail.message, code: detail.code, detail });
+    }
     sendServerError(res, e);
   }
 });
@@ -567,10 +599,24 @@ router.post('/batch-submit', (req, res) => {
 
   const submitter = operatorName(req);
   const holders = allowed.map(() => '?').join(',');
-  const info = db.prepare(
-    `UPDATE work_hours SET status='archived', submitter=?, submit_time=datetime('now','localtime')
-      WHERE work_id IN (${holders}) AND status='pending'`
-  ).run(submitter, ...allowed);
+  let info;
+  try {
+    info = db.prepare(
+      `UPDATE work_hours SET status='archived', submitter=?, submit_time=datetime('now','localtime')
+        WHERE work_id IN (${holders}) AND status='pending'`
+    ).run(submitter, ...allowed);
+  } catch (e) {
+    // ★ 并发兜底：批量提交撞同维度 → 唯一索引拦下，返回 409（批量 UPDATE 整体失败，无部分写入）
+    if (isUniqueConstraintError(e)) {
+      const detail = {
+        code: 'DUPLICATE_ARCHIVED',
+        work_type: workType,
+        message: '有记录与已归档数据在相同日期/维度上重复，已被并发写入拦截，请刷新后重试。',
+      };
+      return res.status(409).json({ error: detail.message, code: detail.code, detail });
+    }
+    throw e;
+  }
 
   writeAudit(req, 'submit', 0, { scope: 'batch', ids: allowed },
     { submitted: info.changes, submitter, warehouse, work_type: workType });
@@ -602,9 +648,19 @@ router.post('/:id/submit', (req, res) => {
   }
 
   const submitter = operatorName(req);
-  const info = db.prepare(
-    "UPDATE work_hours SET status='archived', submitter=?, submit_time=datetime('now','localtime') WHERE work_id=? AND status='pending'"
-  ).run(submitter, old.work_id);
+  let info;
+  try {
+    info = db.prepare(
+      "UPDATE work_hours SET status='archived', submitter=?, submit_time=datetime('now','localtime') WHERE work_id=? AND status='pending'"
+    ).run(submitter, old.work_id);
+  } catch (e) {
+    // ★ 并发兜底：单条提交撞同维度 → 唯一索引拦下，返回 409
+    if (isUniqueConstraintError(e)) {
+      const detail = conflictResponse(old.work_type, old);
+      return res.status(409).json({ error: detail.message, code: detail.code, detail });
+    }
+    throw e;
+  }
   if (!info.changes) return res.status(409).json({ error: '提交失败：记录状态已变化，请刷新后重试' });
 
   const row = db.prepare('SELECT * FROM work_hours WHERE work_id=?').get(old.work_id);
@@ -771,32 +827,42 @@ router.post('/', (req, res) => {
     if (uqDetail) return res.status(409).json({ error: uqDetail.message, code: uqDetail.code, detail: uqDetail });
   }
 
-  const info = db
-    .prepare(
-      `INSERT INTO work_hours
-        (warehouse,work_type,customer_id,customer_name,unit,date,ship_orders,cartons,tons,cubic,pallets,workload,project,
-         main_hours,other_hours,shared_hours,total_hours,efficiency,unit_cost,doc_cost,remark,owner_user_id,status,
-         submitter,submit_time)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
-               CASE WHEN ?='archived' THEN datetime('now','localtime') ELSE NULL END)`
-    )
-    .run(
-      r.warehouse, r.work_type, r.customer_id, r.customer_name, r.unit, r.date,
-      r.ship_orders != null ? r.ship_orders : null,
-      r.cartons != null ? r.cartons : null,
-      r.tons != null ? r.tons : null,
-      r.cubic != null ? r.cubic : null,
-      r.pallets != null ? r.pallets : null,
-      r.workload != null ? r.workload : null,
-      r.project,
-      r.main_hours, r.other_hours, r.shared_hours, r.total_hours,
-      r.efficiency != null ? r.efficiency : null,
-      r.unit_cost != null ? r.unit_cost : null,
-      r.doc_cost != null ? r.doc_cost : null,
-      r.remark, req.user.user_id, r.status,
-      autoArchive ? operatorName(req) : null, // 提交人：行内提交即归档时落当前登录人
-      r.status                                 // CASE 判据：archived 才写 submit_time
-    );
+  let info;
+  try {
+    info = db
+      .prepare(
+        `INSERT INTO work_hours
+          (warehouse,work_type,customer_id,customer_name,unit,date,ship_orders,cartons,tons,cubic,pallets,workload,project,
+           main_hours,other_hours,shared_hours,total_hours,efficiency,unit_cost,doc_cost,remark,owner_user_id,status,
+           submitter,submit_time)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
+                 CASE WHEN ?='archived' THEN datetime('now','localtime') ELSE NULL END)`
+      )
+      .run(
+        r.warehouse, r.work_type, r.customer_id, r.customer_name, r.unit, r.date,
+        r.ship_orders != null ? r.ship_orders : null,
+        r.cartons != null ? r.cartons : null,
+        r.tons != null ? r.tons : null,
+        r.cubic != null ? r.cubic : null,
+        r.pallets != null ? r.pallets : null,
+        r.workload != null ? r.workload : null,
+        r.project,
+        r.main_hours, r.other_hours, r.shared_hours, r.total_hours,
+        r.efficiency != null ? r.efficiency : null,
+        r.unit_cost != null ? r.unit_cost : null,
+        r.doc_cost != null ? r.doc_cost : null,
+        r.remark, req.user.user_id, r.status,
+        autoArchive ? operatorName(req) : null, // 提交人：行内提交即归档时落当前登录人
+        r.status                                 // CASE 判据：archived 才写 submit_time
+      );
+  } catch (e) {
+    // ★ 并发兜底：唯一索引拦下第二个写入 → 与 checkUnique 一致的 409
+    if (isUniqueConstraintError(e)) {
+      const detail = conflictResponse(workType, r);
+      return res.status(409).json({ error: detail.message, code: detail.code, detail });
+    }
+    throw e;
+  }
   const row = db.prepare('SELECT * FROM work_hours WHERE work_id=?').get(info.lastInsertRowid);
   writeAudit(req, 'create', info.lastInsertRowid, null, row);
   res.status(201).json({ data: svc.calcRow(workType, row) });
@@ -870,26 +936,35 @@ router.put('/:id', (req, res) => {
     if (uqDetail) return res.status(409).json({ error: uqDetail.message, code: uqDetail.code, detail: uqDetail });
   }
 
-  db.prepare(
-    `UPDATE work_hours SET
-      warehouse=?,work_type=?,customer_id=?,customer_name=?,unit=?,date=?,ship_orders=?,cartons=?,tons=?,cubic=?,pallets=?,workload=?,project=?,
-      main_hours=?,other_hours=?,shared_hours=?,total_hours=?,efficiency=?,unit_cost=?,doc_cost=?,remark=?
-     WHERE work_id=?`
-  ).run(
-    merged.warehouse, merged.work_type, merged.customer_id, merged.customer_name, merged.unit, merged.date,
-    merged.ship_orders != null ? merged.ship_orders : null,
-    merged.cartons != null ? merged.cartons : null,
-    merged.tons != null ? merged.tons : null,
-    merged.cubic != null ? merged.cubic : null,
-    merged.pallets != null ? merged.pallets : null,
-    merged.workload != null ? merged.workload : null,
-    merged.project,
-    merged.main_hours, merged.other_hours, merged.shared_hours, merged.total_hours,
-    merged.efficiency != null ? merged.efficiency : null,
-    merged.unit_cost != null ? merged.unit_cost : null,
-    merged.doc_cost != null ? merged.doc_cost : null,
-    merged.remark, old.work_id
-  );
+  try {
+    db.prepare(
+      `UPDATE work_hours SET
+        warehouse=?,work_type=?,customer_id=?,customer_name=?,unit=?,date=?,ship_orders=?,cartons=?,tons=?,cubic=?,pallets=?,workload=?,project=?,
+        main_hours=?,other_hours=?,shared_hours=?,total_hours=?,efficiency=?,unit_cost=?,doc_cost=?,remark=?
+       WHERE work_id=?`
+    ).run(
+      merged.warehouse, merged.work_type, merged.customer_id, merged.customer_name, merged.unit, merged.date,
+      merged.ship_orders != null ? merged.ship_orders : null,
+      merged.cartons != null ? merged.cartons : null,
+      merged.tons != null ? merged.tons : null,
+      merged.cubic != null ? merged.cubic : null,
+      merged.pallets != null ? merged.pallets : null,
+      merged.workload != null ? merged.workload : null,
+      merged.project,
+      merged.main_hours, merged.other_hours, merged.shared_hours, merged.total_hours,
+      merged.efficiency != null ? merged.efficiency : null,
+      merged.unit_cost != null ? merged.unit_cost : null,
+      merged.doc_cost != null ? merged.doc_cost : null,
+      merged.remark, old.work_id
+    );
+  } catch (e) {
+    // ★ 并发兜底：编辑成与他人相同的已归档维度 → 唯一索引拦下，返回 409
+    if (isUniqueConstraintError(e)) {
+      const detail = conflictResponse(workType, merged);
+      return res.status(409).json({ error: detail.message, code: detail.code, detail });
+    }
+    throw e;
+  }
   const row = db.prepare('SELECT * FROM work_hours WHERE work_id=?').get(old.work_id);
   writeAudit(req, 'update', old.work_id, old, row);
   res.json({ data: svc.calcRow(workType, row) });
