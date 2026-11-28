@@ -14,6 +14,7 @@ const entrySvc = require('../services/stocktakeEntry');
 const { escLike } = require('../utils/likeEscape');
 const { validateQuantity } = require('../utils/quantity');
 const { normalizeYMD, validateYMD } = require('../utils/date');
+const { rowKey } = require('../utils/stocktake');
 
 router.use(auth);
 router.use(menuGate('stocktake'));
@@ -35,11 +36,8 @@ const MODULE = '其他业务'; // 沿用现有审计模块枚举，不新增
 const MAX_ROWS = 20000;
 
 // ★ 2026-11-27：行指纹（与 stocktakeEntry.rowKey 同口径）——用于判断归档行是否被批次覆盖
-function rowFp(r) {
-  return ['location', 'goods_code', 'goods_barcode', 'goods_name', 'prod_date', 'expire_date', 'stock_qty', 'avail_qty']
-    .map((k) => String(r && r[k] != null ? r[k] : '').trim())
-    .join('\u0001');
-}
+// ★ 2026-11-28（第三批）：公共实现已抽离到 src/utils/stocktake.js，保留薄包装以保持调用点不变。
+function rowFp(r) { return rowKey(r); }
 
 function clean(v) { return v == null ? '' : String(v).trim(); }
 function operatorName(req) { return clean(req.user.display_name || req.user.username) || '未知用户'; }

@@ -5,6 +5,7 @@
   const PAGE = 'ocean_crab';
 
   function esc(s) {
+    if (typeof window !== 'undefined' && window.ERP && window.ERP.escapeHtml) return window.ERP.escapeHtml(s);
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
       { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
     ));

@@ -175,6 +175,7 @@
     // 用独立窗口承载打印内容：@page 固定 76mm 宽、长度自动（由打印机裁纸），
     // 窗口即预览；写入完成自动调系统打印窗口，用户确认后出 1 份。
     function escapeHtml(s) {
+      if (typeof window !== 'undefined' && window.ERP && window.ERP.escapeHtml) return window.ERP.escapeHtml(s);
       return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
         { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
       ));

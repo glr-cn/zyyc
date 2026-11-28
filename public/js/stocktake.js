@@ -2266,6 +2266,7 @@
         }
         // ★ 行身份 key 必须与后端 stocktakeEntry.rowKey 完全一致：8 个身份字段逐个 trim 后拼接。
         //   旧实现直接用 JSON.stringify 原值，字段含首尾空格时与后端 key 不符 → 已录入的实盘回填丢失。
+        //   （权威实现：后端 src/utils/stocktake.js；本文件在浏览器 IIFE 内保持同口径副本，勿改成 rowIdentity 的字段序）
         const identFields = ['location', 'goods_code', 'goods_barcode', 'goods_name', 'prod_date', 'expire_date', 'stock_qty', 'avail_qty'];
         const identKey = (o) => identFields.map((k) => String(o && o[k] != null ? o[k] : '').trim()).join('\u0001');
         const savedMap = new Map();

@@ -162,6 +162,7 @@
   root.ERP.promptPassword = promptPassword;
   root.ERP.promptNumericCode = promptNumericCode;
   root.ERP.esc = esc;
+  root.ERP.escapeHtml = esc; // 第三批：纯别名，供各页面统一委托（与 esc 同一函数，零行为变化）
   root.ERP.fmt = fmt;
   root.ERP.today = today;
   root.ERP.writeImageToClipboard = writeImageToClipboard;

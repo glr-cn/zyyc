@@ -32,7 +32,8 @@
   }
 
   function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"\']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    if (typeof window !== 'undefined' && window.ERP && window.ERP.escapeHtml) return window.ERP.escapeHtml(s);
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
   function toast(msg, kind) {
     if (typeof ERP !== 'undefined' && ERP.toast) ERP.toast(msg, kind || 'info');

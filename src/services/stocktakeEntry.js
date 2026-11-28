@@ -4,25 +4,16 @@
 //        未提交批次的实盘数保持为空，导出时空值按 0 处理。
 //  ★ 行指纹用身份字段（库位+代码+条码+名称+日期+库存+可用），不使用实盘数，
 //    并用出现序号区分完全相同的重复行。
+//  ★ 2026-11-28：行指纹与索引公共实现已抽离到 src/utils/stocktake.js（唯一权威）；
+//    下方 rowKey / buildIndex 保留为薄包装，函数签名与导出结构完全不变。
 
-const IDENTITY_FIELDS = ['location', 'goods_code', 'goods_barcode', 'goods_name', 'prod_date', 'expire_date', 'stock_qty', 'avail_qty'];
+const core = require('../utils/stocktake');
+const IDENTITY_FIELDS = core.IDENTITY_FIELDS;
 
-function rowKey(r) {
-  return IDENTITY_FIELDS
-    .map((k) => String(r && r[k] != null ? r[k] : '').trim())
-    .join('\u0001');
-}
+function rowKey(r) { return core.rowKey(r); }
 
 // 按行指纹建索引：key -> 行下标数组（支持重复行，按出现顺序出队）
-function buildIndex(rows) {
-  const idx = new Map();
-  (Array.isArray(rows) ? rows : []).forEach((r, i) => {
-    const k = rowKey(r);
-    if (!idx.has(k)) idx.set(k, []);
-    idx.get(k).push(i);
-  });
-  return idx;
-}
+function buildIndex(rows) { return core.buildIndex(rows); }
 
 // 把本次提交的行（含 actual_qty）合并进基准行数组，返回新数组（不改原数组）。
 // baseRows 一般是「归档全部行」，submittedRows 是某批次/全部/未打印的行。
