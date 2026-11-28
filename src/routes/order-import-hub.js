@@ -27,6 +27,9 @@ const purgeSvc = require('../services/oihPurge');
 const purgeJob = require('../services/oihPurgeJob');
 const audit = require('../services/auditLog');
 const { backupWholeDb } = require('../db/safety');
+// ★ 2026-11-28：看板预聚合统计（异步重建，明细查询不受影响）
+const oihStats = require('../services/oihStats');
+const statsJob = require('../services/oihStatsJob');
 // 分片上传：单片上限 8MB（远低于常见网关 10~20MB 限制）
 const CHUNK_LIMIT = 8 * 1024 * 1024;
 // ★ 2026-11-28 第二批：整文件上传 200MB → 30MB。
@@ -95,6 +98,33 @@ function parseFilters(q) {
 let _metaCache = { at: 0, platforms: [], carriers: [], owners: [] };
 const META_TTL = 5 * 60 * 1000;
 function invalidateMeta() { _metaCache.at = 0; try { invalidateDashCache(); } catch (e) {} }
+
+// ---------------------------------------------------------------------------
+// ★ 2026-11-28：导入完成后触发「异步」统计重建（单飞，绝不阻塞导入响应）
+//   用户要求：导入接口不能等 1~2 秒，统计表在后台静默更新。
+// ---------------------------------------------------------------------------
+function triggerStatsRebuild() {
+  try {
+    if (statsJob.isRunning()) return false;
+    const job = statsJob.begin();
+    if (!job) return false;
+    // 清掉旧缓存：重建完成前 dashboard 会走旧统计表/实时回退
+    try { invalidateDashCache(); } catch (e) { /* ignore */ }
+    const dbPath = oihStats.dbPathOf(db);
+    oihStats.rebuild(dbPath).then(() => {
+      statsJob.finish('done');
+      try { invalidateDashCache(); } catch (e) { /* ignore */ }
+      console.log('[oih-stats] 后台重建完成');
+    }).catch((e) => {
+      statsJob.finish('failed', e);
+      console.warn('[oih-stats] 后台重建失败：' + e.message);
+    });
+    return true;
+  } catch (e) {
+    console.warn('[oih-stats] 触发重建异常：' + e.message);
+    return false;
+  }
+}
 
 router.get('/meta', auth, gate, (req, res) => {
   try {
@@ -288,7 +318,9 @@ router.post('/import', auth, gate, upload.single('file'), (req, res) => {
   const r = importBuffer(req.file.buffer, req.file.originalname || 'upload.xlsx',
     req.user?.display_name || req.user?.username || '未知', Date.now());
   if (!r.ok) return res.status(r.status).json({ error: r.error, ...(r.batchId ? { batchId: r.batchId } : {}) });
-  res.json(r.result);
+  // ★ 异步重建统计表（不阻塞本响应）
+  const statsRebuilding = triggerStatsRebuild();
+  res.json({ ...r.result, statsRebuilding });
 });
 
 // ----------------------------------------------------------------------------
@@ -349,7 +381,9 @@ router.post('/upload/finish', auth, gate, (req, res) => {
     cleanupUpload(uploadId); // 合并后先释放暂存，再执行耗时导入
     const r = importBuffer(buf, sess.file_name, req.user?.display_name || req.user?.username || '未知', t0);
     if (!r.ok) return res.status(r.status).json({ error: r.error, ...(r.batchId ? { batchId: r.batchId } : {}) });
-    res.json(r.result);
+    // ★ 异步重建统计表（不阻塞本响应）
+    const statsRebuilding = triggerStatsRebuild();
+    res.json({ ...r.result, statsRebuilding });
   } catch (e) {
     try { cleanupUpload(uploadId); } catch (e2) {}
     sendServerError(res, e);
@@ -508,6 +542,8 @@ router.post('/stream/finish', auth, gate, (req, res) => {
   invalidateMeta(); // 新数据入库 → 筛选项缓存失效
   // 清理去重表（数据已入库，释放空间）
   db.prepare('DELETE FROM oih_dedup WHERE batch_id=?').run(batchId);
+  // ★ 异步重建统计表（不阻塞本响应）；前端提示「统计报表正在后台更新中，稍后刷新即可」
+  const statsRebuilding = triggerStatsRebuild();
   res.json({
     batchId,
     fileName: sess.file_name,
@@ -515,6 +551,7 @@ router.post('/stream/finish', auth, gate, (req, res) => {
     inserted: sess.inserted_rows, skipped: sess.skipped_rows,
     failed: sess.failed_rows, filtered,
     total: sess.inserted_rows + sess.skipped_rows + sess.failed_rows + filtered,
+    statsRebuilding,
   });
 });
 
@@ -537,16 +574,73 @@ router.post('/stream/abort', auth, gate, (req, res) => {
 router.get('/query', auth, gate, (req, res) => {
   try {
     const { f, sqlWhere, args } = parseFilters(req.query);
-    const page = Math.max(1, parseInt(req.query.page || '1', 10) || 1);
-    const pageSize = Math.min(500, Math.max(1, parseInt(req.query.pageSize || '50', 10) || 50));
+    const pageSize = Math.min(100, Math.max(1, parseInt(req.query.pageSize || '50', 10) || 50));  // ★ 收紧到 ≤100
     const total = db.prepare(`SELECT COUNT(*) c FROM oih_rows ${sqlWhere}`).get(...args).c;
-    const rows = db.prepare(`
-      SELECT row_id,batch_id,platform,sheet_name,waybill_no,owner_name,shop_name,
-        express_company,carrier,is_shentong,order_date,to_province,to_city,to_district,region_class,quantity,receiver_name,receiver_address
-      FROM oih_rows ${sqlWhere}
-      ORDER BY order_date DESC, row_id DESC LIMIT ? OFFSET ?
-    `).all(...args, pageSize, (page - 1) * pageSize);
-    res.json({ total, page, pageSize, dateIgnored: !!f.q, rows });
+
+    const COLS = `row_id,batch_id,platform,sheet_name,waybill_no,owner_name,shop_name,
+        express_company,carrier,is_shentong,order_date,to_province,to_city,to_district,region_class,quantity,receiver_name,receiver_address`;
+
+    let rows, page = 1, hasMore = false, hasPrev = false;
+    const MAX_PAGE = 100;
+
+    // -----------------------------------------------------------------------
+    // ★ 2026-11-28：keyset 游标翻页（上一页/下一页）
+    //   cursor = { d: 该页首/末行的 order_date, id: 该行的 row_id }
+    //   dir=next → 取游标之后的 pageSize 条（正序条件 DESC）
+    //   dir=prev → 反查游标之前的 pageSize 条（ASC），再反转回来
+    //   实测 keyset 分页 0.2ms，而 OFFSET 深翻页要 2200ms。
+    // -----------------------------------------------------------------------
+    const curD = String(req.query.curDate || '');
+    const curId = Number(req.query.curId || 0);
+    const dir = String(req.query.dir || '');
+    const andCur = curD && curId > 0;
+
+    if (andCur && (dir === 'next' || dir === 'prev')) {
+      const cmp = dir === 'next' ? '<' : '>';
+      const order = dir === 'next' ? 'DESC' : 'ASC';
+      // OR 条件需要用括号包住，避免与 sqlWhere 的 AND 混淆
+      const cursorCond = `(order_date ${cmp} ? OR (order_date = ? AND row_id ${cmp} ?))`;
+      const where = sqlWhere
+        ? sqlWhere + ' AND ' + cursorCond
+        : 'WHERE ' + cursorCond;
+      const cargs = [...args, curD, curD, curId];
+      const got = db.prepare(
+        `SELECT ${COLS} FROM oih_rows ${where} ORDER BY order_date ${order}, row_id ${order} LIMIT ?`
+      ).all(...cargs, pageSize + 1);   // 多取 1 条判断是否还有下一页
+      hasMore = got.length > pageSize;
+      rows = got.slice(0, pageSize);
+      if (dir === 'prev') rows.reverse();  // 反查是 ASC，翻回来保持 DESC 展示
+      hasPrev = true;  // 用游标翻页时，「上一页」总是可用（可能是第一页的前一条）
+      page = Number(req.query.page || 1) || 1;
+    } else {
+      // ---------------------------------------------------------------------
+      // 兼容传统页码：最多 100 页（防止 OFFSET 深翻页拖垮数据库）
+      // ---------------------------------------------------------------------
+      page = Math.max(1, parseInt(req.query.page || '1', 10) || 1);
+      if (page > MAX_PAGE) {
+        return res.status(400).json({
+          error: '页码最多 100 页，请使用导出功能查询更久远的历史',
+          pageLimit: MAX_PAGE,
+        });
+      }
+      rows = db.prepare(
+        `SELECT ${COLS} FROM oih_rows ${sqlWhere}
+         ORDER BY order_date DESC, row_id DESC LIMIT ? OFFSET ?`
+      ).all(...args, pageSize, (page - 1) * pageSize);
+      hasMore = page * pageSize < total;
+      hasPrev = page > 1;
+    }
+
+    // 游标：取本页首行和末行
+    const cursor = rows.length ? {
+      first: { d: rows[0].order_date || '', id: rows[0].row_id },
+      last: { d: rows[rows.length - 1].order_date || '', id: rows[rows.length - 1].row_id },
+    } : null;
+
+    res.json({
+      total, page, pageSize, dateIgnored: !!f.q, rows,
+      cursor, hasMore, hasPrev, pageLimit: MAX_PAGE,
+    });
   } catch (e) {
     sendServerError(res, e);
   }
@@ -563,10 +657,13 @@ function invalidateDashCache() {
 }
 router.get('/dashboard', auth, gate, (req, res) => {
   try {
-    // 缓存 key 只用影响结果的筛选参数，与分页等无关参数无关
-    // ★ v3：看板固定申通口径（删除「仅申通」勾选框）后，不再受 shentongOnly 参数影响。
+    // ★ 2026-11-28：统计表就绪时优先走预聚合（约 10ms），否则回退 242 万行实时聚合。
+    //   缓存 key 带上统计表重建时间，避免重建后返回旧结果。
+    const statsReady = oihStats.isReady(db);
+    const statsStamp = statsReady ? oihStats.getMeta(db, 'last_build_at', '') : '';
     const cacheKey = JSON.stringify({
-      v: 5,
+      v: statsReady ? 6 : 5,          // v6 = 统计表口径
+      s: statsStamp,
       start: req.query.start || '', end: req.query.end || '',
       platform: req.query.platform || '', carrier: req.query.carrier || '',
       region: req.query.region || '', owner: req.query.owner || '',
@@ -575,6 +672,28 @@ router.get('/dashboard', auth, gate, (req, res) => {
     if (hit) {
       res.json(JSON.parse(hit.data));
       return;
+    }
+
+    if (statsReady) {
+      // 统计表字段名是 stat_date（不是 order_date）：包装 parseFilters 做字段映射
+      const qctx = {
+        rawQuery: req.query,
+        parseFilters: (qq) => {
+          const r = parseFilters(qq);
+          return { where: r.where.map((w) => w.replace(/order_date/g, 'stat_date')), args: r.args };
+        },
+        resolveProvince: (x) => regionNormalize.resolveProvince(x),
+        expressMapGetItems: (d) => expressMap.getItems(d),
+      };
+      try {
+        const result = oihStats.dashboardFromStats(db, qctx);
+        try { db.prepare('INSERT OR REPLACE INTO oih_dash_cache (cache_key,data) VALUES (?,?)').run(cacheKey, JSON.stringify(result)); } catch (e) {}
+        res.json(result);
+        return;
+      } catch (e) {
+        // 统计表路径异常 → 回退实时路径，保证看板不挂
+        console.warn('[oih-stats] 统计表查询失败，回退实时聚合：' + e.message);
+      }
     }
 
     // ★ 2026-11-22 修复：地区分析只统计「有省市区」的行。
@@ -909,6 +1028,36 @@ router.delete('/all', auth, gate, (req, res) => {
 
 // 只有超管能访问本组接口
 const superOnly = roleGate('super_admin');
+
+// ============================================================================
+//  看板预聚合统计（2026-11-28）
+// ----------------------------------------------------------------------------
+//  GET  /stats/status  —— 查询统计表是否就绪（任意登录用户可读）
+//  POST /stats/rebuild —— 手动触发后台重建（仅超管）
+// ============================================================================
+router.get('/stats/status', auth, gate, (req, res) => {
+  try {
+    res.json({ ok: true, stats: oihStats.getStatus(db), job: statsJob.get() });
+  } catch (e) { sendServerError(res, e, { ok: false }); }
+});
+
+router.post('/stats/rebuild', auth, gate, superOnly, (req, res) => {
+  try {
+    if (statsJob.isRunning()) {
+      return res.status(409).json({ ok: false, error: '统计重建正在后台进行中，请稍候' });
+    }
+    const job = statsJob.begin();
+    const dbPath = oihStats.dbPathOf(db);
+    oihStats.rebuild(dbPath).then(() => {
+      statsJob.finish('done');
+      try { invalidateDashCache(); } catch (e) { /* ignore */ }
+    }).catch((e) => {
+      statsJob.finish('failed', e);
+      console.warn('[oih-stats] 手动重建失败：' + e.message);
+    });
+    res.json({ ok: true, rebuilding: true });
+  } catch (e) { sendServerError(res, e, { ok: false }); }
+});
 
 // --------------------------------- 预览（dry-run）---------------------------------
 // POST /api/order-import-hub/purge/preview

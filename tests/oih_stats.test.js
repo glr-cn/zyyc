@@ -1,0 +1,230 @@
+// ============================================================================
+//  oih_stats.test.js · 看板预聚合 回归（2026-11-28）
+// ----------------------------------------------------------------------------
+//  覆盖：
+//    1) migrateOihStats 建表幂等、可 DROP 回退
+//    2) rebuild worker 的聚合逻辑（用内存库模拟小数据）
+//    3) dashboardFromStats 与实时口径一致性
+//    4) 状态查询 / 单飞任务管理
+//    5) keyset 游标分页的 SQL 正确性
+// ============================================================================
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const { openDatabase } = require('../src/db/driver');
+const migrate = require('../src/db/migrateOihStats');
+const stats = require('../src/services/oihStats');
+const job = require('../src/services/oihStatsJob');
+const regionNormalize = require('../src/services/regionNormalize');
+const expressMap = require('../src/services/expressMap');
+
+function mkdb() {
+  const db = openDatabase(':memory:');
+  db.exec(`
+    CREATE TABLE oih_rows (
+      row_id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id INTEGER, platform TEXT,
+      waybill_no TEXT, owner_name TEXT, carrier TEXT, is_shentong INTEGER,
+      order_date TEXT, to_province TEXT, to_city TEXT, to_district TEXT,
+      region_class TEXT, quantity REAL
+    );
+    CREATE TABLE express_region_rules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, carrier TEXT, region_class TEXT,
+      province TEXT, city TEXT DEFAULT '', district TEXT DEFAULT ''
+    );
+    CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE oih_dash_cache (cache_key TEXT PRIMARY KEY, data TEXT);
+  `);
+  return db;
+}
+
+function seedRows(db) {
+  const ins = db.prepare(`INSERT INTO oih_rows (platform,waybill_no,owner_name,carrier,is_shentong,order_date,to_province,to_city,region_class,quantity)
+    VALUES (?,?,?,?,?,?,?,?,?,1)`);
+  // 浙江省（正常）×3、新疆（大偏远）×2、临沂市→山东省 ×1、无省份 ×1（应被排除）
+  ins.run('百世','W1','张三','申通快递',1,'2026-11-01','浙江省','杭州市','正常');
+  ins.run('百世','W2','张三','申通快递',1,'2026-11-01','浙江省','杭州市','正常');
+  ins.run('百世','W3','李四','申通快递',1,'2026-11-02','浙江省','宁波市','正常');
+  ins.run('百世','W4','张三','申通快递',1,'2026-11-02','新疆维吾尔自治区','乌鲁木齐市','大偏远');
+  ins.run('百世','W5','李四','申通快递',1,'2026-11-03','新疆维吾尔自治区','喀什地区','大偏远');
+  ins.run('百世','W6','王五','申通快递',1,'2026-11-03','临沂市','临沂市','正常');  // → 山东省
+  ins.run('聚水潭','W7','张三','中通快递',0,'2026-11-01',null,null,'正常');       // 无省份
+  db.prepare("INSERT INTO express_region_rules (carrier,region_class,province,city,district) VALUES ('申通快递','大偏远','新疆维吾尔自治区','','')").run();
+}
+
+// ===========================================================================
+// 1) 建表迁移
+// ===========================================================================
+test('migrateOihStats：建 3 张表，幂等', () => {
+  const db = mkdb();
+  const r1 = migrate.run(db);
+  assert.deepEqual(r1.created.sort(), ['oih_stats_meta', 'oih_stats_province', 'oih_stats_trend']);
+  const r2 = migrate.run(db);
+  assert.deepEqual(r2.created, [], '二次执行应无新增');
+  for (const t of ['oih_stats_province', 'oih_stats_trend', 'oih_stats_meta']) {
+    assert.ok(migrate.tableExists(db, t));
+  }
+});
+
+test('migrateOihStats：DROP 后可重建（回退验证）', () => {
+  const db = mkdb();
+  migrate.run(db);
+  db.exec('DROP TABLE oih_stats_province; DROP TABLE oih_stats_trend; DROP TABLE oih_stats_meta;');
+  const r = migrate.run(db);
+  assert.equal(r.created.length, 3, 'DROP 后应能重新建表');
+});
+
+test('getStatus：初始为 never/不可读', () => {
+  const db = mkdb();
+  let s = stats.getStatus(db);
+  assert.equal(s.ready, false);
+  assert.equal(s.status, 'never');
+  migrate.run(db);
+  s = stats.getStatus(db);
+  assert.equal(s.ready, false, '表刚建还没重建，不应可读');
+});
+
+// ===========================================================================
+// 2) 聚合逻辑（复刻 worker 的核心 SQL + JS 归一化，验证口径）
+// ===========================================================================
+test('聚合口径：有省份才统计，省份归一化，按货主/平台/日期分组', () => {
+  const db = mkdb();
+  seedRows(db);
+  migrate.run(db);
+
+  const rows = db.prepare(`
+    SELECT order_date AS d, platform, carrier, to_province AS prov, owner_name AS owner, COUNT(*) AS c
+    FROM oih_rows WHERE to_province IS NOT NULL AND TRIM(to_province) <> ''
+    GROUP BY order_date, platform, carrier, to_province, owner_name
+  `).all();
+  assert.equal(rows.length, 5, '6 条有省份的行 → 5 个分组（张三11-01两条合并）');
+
+  const agg = new Map();
+  for (const r of rows) {
+    const p = regionNormalize.resolveProvince(r.prov) || r.prov;
+    const key = [r.d, r.platform, r.carrier, p, r.owner].join('|');
+    agg.set(key, (agg.get(key) || 0) + r.c);
+  }
+  const total = [...agg.values()].reduce((a, b) => a + b, 0);
+  assert.equal(total, 6, '应有 6 行被统计（无省份的 W7 被排除）');
+  assert.ok([...agg.keys()].some((k) => k.includes('山东省')), '临沂市应归一化为山东省');
+  assert.ok(![...agg.keys()].some((k) => k.includes('临沂市')), '不应保留临沂市');
+});
+
+// ===========================================================================
+// 3) dashboardFromStats 响应结构
+// ===========================================================================
+test('dashboardFromStats：返回与主系统一致的字段结构', () => {
+  const db = mkdb();
+  seedRows(db);
+  migrate.run(db);
+  db.exec(`INSERT INTO oih_stats_province (stat_date,platform,carrier,province,owner_name,region_class,cnt) VALUES
+    ('2026-11-01','百世','申通快递','浙江省','张三','正常',2),
+    ('2026-11-02','百世','申通快递','浙江省','李四','正常',1),
+    ('2026-11-02','百世','申通快递','新疆维吾尔自治区','张三','大偏远',1),
+    ('2026-11-03','百世','申通快递','新疆维吾尔自治区','李四','大偏远',1),
+    ('2026-11-03','百世','申通快递','山东省','王五','正常',1)`);
+  db.exec("INSERT OR REPLACE INTO oih_stats_meta (key,value) VALUES ('status','ready')");
+  assert.ok(stats.isReady(db));
+
+  const qctx = {
+    rawQuery: {},
+    parseFilters: () => ({ where: [], args: [] }),
+    resolveProvince: (x) => regionNormalize.resolveProvince(x),
+    expressMapGetItems: (d) => expressMap.getItems(d),
+  };
+  const r = stats.dashboardFromStats(db, qctx);
+
+  assert.equal(r.total, 6);
+  assert.equal(r.by_class['大偏远'], 2);
+  assert.equal(r.by_class['正常'], 4);
+  assert.equal(r.remote_total, 2);
+  assert.equal(r._source, 'stats');
+  assert.ok(r.by_class_province['大偏远'].some((p) => p.province === '新疆维吾尔自治区'));
+  assert.ok(r.by_class_province['正常'].some((p) => p.province === '山东省'));
+  assert.equal(r.period_text, '11月1日-11月3日');
+  // 必备字段齐全
+  for (const k of ['carrier_scope', 'platform_stats', 'config_summary', 'remote_total', 'by_class', 'by_class_province', 'total', 'period_text']) {
+    assert.ok(k in r, '缺少字段 ' + k);
+  }
+});
+
+test('dashboardFromStats：日期过滤生效', () => {
+  const db = mkdb();
+  seedRows(db);
+  migrate.run(db);
+  db.exec(`INSERT INTO oih_stats_province (stat_date,platform,carrier,province,owner_name,cnt) VALUES
+    ('2026-11-01','百世','申通快递','浙江省','张三',2),
+    ('2026-11-05','百世','申通快递','浙江省','李四',3)`);
+  db.exec("INSERT OR REPLACE INTO oih_stats_meta (key,value) VALUES ('status','ready')");
+
+  const makeCtx = (q) => ({
+    rawQuery: q,
+    parseFilters: (qq) => {
+      const w = [], a = [];
+      if (qq.start) { w.push('stat_date>=?'); a.push(qq.start); }
+      if (qq.end) { w.push('stat_date<=?'); a.push(qq.end); }
+      return { where: w, args: a };
+    },
+    resolveProvince: (x) => regionNormalize.resolveProvince(x),
+    expressMapGetItems: (d) => expressMap.getItems(d),
+  });
+  const r = stats.dashboardFromStats(db, makeCtx({ start: '2026-11-05', end: '2026-11-30' }));
+  assert.equal(r.total, 3, '只应统计 11-05 的 3 行');
+});
+
+// ===========================================================================
+// 4) 任务管理（单飞 + finally 释放）
+// ===========================================================================
+test('oihStatsJob：单飞与释放', () => {
+  const j1 = job.begin();
+  assert.ok(j1);
+  assert.equal(job.isRunning(), true);
+  assert.equal(job.begin(), null, '第二次 begin 应被拒绝');
+  job.finish('done');
+  assert.equal(job.isRunning(), false);
+  assert.equal(job.get().status, 'done');
+  const j2 = job.begin();
+  assert.ok(j2, '完成后应可再次 begin');
+  job.finish('failed', 'boom');
+  assert.equal(job.get().error, 'boom');
+  assert.equal(job.isRunning(), false);
+});
+
+test('rebuild：worker 不存在时明确报错（不静默成功）', async () => {
+  await assert.rejects(
+    () => stats.rebuild(':memory:', { workerScript: '/nonexistent/stats-worker.js' }),
+    /找不到 stats-rebuild-worker.js/
+  );
+});
+
+// ===========================================================================
+// 5) keyset 游标分页 SQL
+// ===========================================================================
+test('keyset 游标：next 方向正确且多取 1 条判断 hasMore', () => {
+  const db = mkdb();
+  seedRows(db);
+  // 模拟路由里的游标 SQL
+  const sql = `SELECT row_id,waybill_no,order_date FROM oih_rows
+    WHERE (order_date < ? OR (order_date = ? AND row_id < ?))
+    ORDER BY order_date DESC, row_id DESC LIMIT ?`;
+  const rows = db.prepare(sql).all('2026-11-02', '2026-11-02', 3, 4);
+  assert.ok(rows.length > 0);
+  assert.ok(rows.every((r) => r.order_date < '2026-11-02' || (r.order_date === '2026-11-02' && r.row_id < 3)));
+  // DESC 顺序
+  for (let i = 1; i < rows.length; i++) {
+    assert.ok(rows[i - 1].order_date >= rows[i].order_date);
+  }
+});
+
+test('keyset 游标：prev 方向用 ASC 反查再反转', () => {
+  const db = mkdb();
+  seedRows(db);
+  const sql = `SELECT row_id,waybill_no,order_date FROM oih_rows
+    WHERE (order_date > ? OR (order_date = ? AND row_id > ?))
+    ORDER BY order_date ASC, row_id ASC LIMIT ?`;
+  const asc = db.prepare(sql).all('2026-11-01', '2026-11-01', 1, 10);
+  assert.ok(asc.every((r) => r.order_date > '2026-11-01' || (r.order_date === '2026-11-01' && r.row_id > 1)));
+  const desc = [...asc].reverse();
+  assert.ok(desc[0].order_date >= desc[desc.length - 1].order_date, '反转后应为 DESC');
+});

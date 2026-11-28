@@ -314,6 +314,9 @@ function runMigrations() {
     // 2026-11-28：订单导入历史清理配套——oih_batches 补 purged_rows / purged_at
     //   （纯 ADD COLUMN，保留 inserted_rows 原值，供「已清理」标注用）
     require('./migrateOihPurge').run(c, { verbose: true });
+    // 2026-11-28：看板预聚合统计表（只 CREATE TABLE IF NOT EXISTS，秒开不阻塞；
+    //   复合索引与首次全量重建由 stats-rebuild-worker 子进程异步执行）
+    require('./migrateOihStats').run(c, { verbose: true });
 
     // customers 异常预警
     try {

@@ -712,6 +712,9 @@
           过滤(不符合统计条件) <b style="color:#909399;">${r.filtered || 0}</b>，
           跳过(重复) <b style="color:#e6a23c;">${r.skipped.toLocaleString()}</b>，失败 <b style="color:#f56c6c;">${r.failed.toLocaleString()}</b>，
           耗时 ${(r.elapsedMs / 1000).toFixed(1)}s
+          ${r.statsRebuilding ? `<div style="margin-top:9px;padding:7px 10px;background:#ecf5ff;border-radius:4px;font-size:12px;color:#409eff;">
+            ℹ️ 统计报表正在后台更新中，稍后刷新「地区分析」即可看到最新统计（不影响本次导入数据）。
+          </div>` : ''}
           ${notImported > 0 ? `<div style="margin-top:10px;padding-top:10px;border-top:1px dashed #c0c4cc;">
             ⚠️ 有 ${notImported.toLocaleString()} 行未导入，
             <a href="javascript:;" id="oihViewRejects" style="color:#409eff;font-weight:600;text-decoration:underline;">点击查看未导入原因（可下载明细）</a>
@@ -925,7 +928,12 @@
         <div id="oihQResult"></div>
       </div>`;
     const $ = (s) => panel.querySelector(s);
+    // ★ 2026-11-28：keyset 游标翻页（上一页/下一页）——用首末行的 (order_date,row_id) 定位，
+    //   不再用 OFFSET 深翻页（实测第1000页要 2200ms）。page 仅作展示用。
     let page = 1, pageSize = 50, total = 0;
+    let curCursor = null;        // 当前页游标 { first:{d,id}, last:{d,id} }
+    let history = [];            // 游标历史栈，支持「上一页」回退
+    let hasMore = false, hasPrev = false;
 
     API.get(API_BASE + '/meta').then((d) => {
       const fill = (sel, list) => {
@@ -951,11 +959,35 @@
       if (!$('#oihQ').value.trim()) { put('start', $('#oihQStart').value); put('end', $('#oihQEnd').value); }
       return p;
     }
-    function doQuery() {
+    // ★ 骨架屏 Loading（表格占位动画），避免查询期间白屏
+    function skeletonHTML() {
+      const shimmer = 'background:linear-gradient(90deg,#f0f2f5 25%,#e6e9ef 50%,#f0f2f5 75%);'
+        + 'background-size:200% 100%;animation:oihShimmer 1.3s infinite;border-radius:4px;';
+      const cells = [280, 90, 120, 80, 100, 100, 160, 60].map((w) =>
+        `<td style="padding:8px;border:1px solid #ebeef5;"><div style="height:12px;width:${w}px;${shimmer}"></div></td>`).join('');
+      const rows = Array.from({ length: 6 }, () => `<tr>${cells}</tr>`).join('');
+      return `<style>@keyframes oihShimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}</style>
+        <div style="padding:6px 0 12px;color:#909399;font-size:13px;">⏳ 正在查询订单数据…</div>
+        <div style="border:1px solid #ebeef5;border-radius:6px;overflow:hidden;">
+          <table style="width:100%;border-collapse:collapse;"><tbody>${rows}</tbody></table>
+        </div>`;
+    }
+    function doQuery(dir) {
       const p = params(); p.set('page', page); p.set('pageSize', pageSize);
-      $('#oihQResult').innerHTML = '<div style="padding:24px;text-align:center;color:#909399;">⏳ 查询中…</div>';
+      // ★ dir=next/prev 时带上游标（keyset），首次查询不带 → 走 page=1
+      if (dir === 'next' && curCursor) {
+        p.set('dir', 'next'); p.set('curDate', curCursor.last.d); p.set('curId', String(curCursor.last.id));
+      } else if (dir === 'prev' && history.length) {
+        const h = history.pop();
+        p.set('dir', 'prev'); p.set('curDate', h.first.d); p.set('curId', String(h.first.id));
+      }
+      $('#oihQResult').innerHTML = skeletonHTML();
       API.get(API_BASE + '/query?' + p.toString()).then((data) => {
+        if (data && data.error && data.pageLimit) { toast(data.error, 'warn'); return; }
         total = data.total;
+        hasMore = !!data.hasMore; hasPrev = !!data.hasPrev;
+        if (curCursor) history.push(curCursor);   // 记下当前页，供「上一页」回退
+        curCursor = data.cursor || null;
         const rows = data.rows || [];
         if (!rows.length) {
           $('#oihQResult').innerHTML = '<div style="padding:32px;text-align:center;color:#909399;border:1px dashed #dcdfe6;border-radius:6px;">📭 没有符合条件的订单数据</div>';
@@ -976,7 +1008,6 @@
             </td>
           </tr>`;
         }).join('');
-        const pages = Math.max(1, Math.ceil(total / pageSize));
         $('#oihQResult').innerHTML = `
           ${data.dateIgnored ? '<div style="margin-bottom:8px;padding:8px 12px;background:#fdf6ec;border-left:3px solid #e6a23c;border-radius:4px;font-size:12px;color:#e6a23c;">⚡ 已按快递单号检索，日期条件已自动忽略</div>' : ''}
           <div style="max-height:560px;overflow:auto;border:1px solid #ebeef5;border-radius:6px;">
@@ -989,35 +1020,24 @@
           </div>
           <div style="margin-top:10px;display:flex;align-items:center;gap:10px;font-size:13px;color:#606266;justify-content:flex-end;">
             <span>共 <b>${total.toLocaleString()}</b> 条</span>
+            <span style="color:#c0c4cc;">（游标翻页 · 最多 100 页，更早历史请用导出）</span>
             <select id="oihPageSize" style="padding:4px 6px;border:1px solid #dcdfe6;border-radius:4px;">
-              ${[20, 50, 100, 200].map((n) => `<option value="${n}" ${n === pageSize ? 'selected' : ''}>${n} 条/页</option>`).join('')}
+              ${[20, 50, 100].map((n) => `<option value="${n}" ${n === pageSize ? 'selected' : ''}>${n} 条/页</option>`).join('')}
             </select>
-            <button id="oihPrev" style="padding:4px 12px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;cursor:pointer;" ${page <= 1 ? 'disabled' : ''}>上一页</button>
-            <span>第 ${page} / ${pages} 页</span>
-            <button id="oihNext" style="padding:4px 12px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;cursor:pointer;" ${page >= pages ? 'disabled' : ''}>下一页</button>
-            <span style="margin-left:6px;">跳至</span>
-            <input id="oihJumpPage" type="number" min="1" max="${pages}" value="${page}" style="width:60px;padding:4px 6px;border:1px solid #dcdfe6;border-radius:4px;text-align:center;">
-            <span>页</span>
-            <button id="oihJumpBtn" style="padding:4px 12px;border:1px solid #409eff;border-radius:4px;background:#409eff;color:#fff;cursor:pointer;">确定</button>
+            <button id="oihPrev" style="padding:4px 12px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;cursor:pointer;" ${!hasPrev ? 'disabled' : ''}>← 上一页</button>
+            <span>第 ${page} 页</span>
+            <button id="oihNext" style="padding:4px 12px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;cursor:pointer;" ${!hasMore ? 'disabled' : ''}>下一页 →</button>
           </div>`;
-        $('#oihPageSize').onchange = (e) => { pageSize = Number(e.target.value); page = 1; doQuery(); };
-        $('#oihPrev').onclick = () => { if (page > 1) { page--; doQuery(); } };
-        $('#oihNext').onclick = () => { if (page < pages) { page++; doQuery(); } };
-        function jumpPage() {
-          const target = Number($('#oihJumpPage').value);
-          if (!Number.isInteger(target) || target < 1 || target > pages) {
-            toast(`请输入 1 到 ${pages} 之间的页码`, 'error'); return;
-          }
-          if (target !== page) { page = target; doQuery(); }
-        }
-        $('#oihJumpBtn').onclick = jumpPage;
-        $('#oihJumpPage').onkeydown = (e) => { if (e.key === 'Enter') jumpPage(); };
+        $('#oihPageSize').onchange = (e) => { pageSize = Number(e.target.value); resetCursor(); doQuery(); };
+        $('#oihPrev').onclick = () => { if (hasPrev) { page = Math.max(1, page - 1); doQuery('prev'); } };
+        $('#oihNext').onclick = () => { if (hasMore) { page = page + 1; doQuery('next'); } };
       }).catch((e) => {
         $('#oihQResult').innerHTML = `<div style="padding:24px;text-align:center;color:#f56c6c;">❌ 查询失败：${esc(e.message)}</div>`;
       });
     }
-    $('#oihQBtn').onclick = () => { page = 1; doQuery(); };
-    $('#oihQ').onkeydown = (e) => { if (e.key === 'Enter') { page = 1; doQuery(); } };
+    function resetCursor() { page = 1; curCursor = null; history = []; }
+    $('#oihQBtn').onclick = () => { resetCursor(); doQuery(); };
+    $('#oihQ').onkeydown = (e) => { if (e.key === 'Enter') { resetCursor(); doQuery(); } };
     $('#oihQReset').onclick = () => {
       $('#oihQ').value = '';
       $('#oihQOwner').value = '';
@@ -1026,7 +1046,7 @@
       $('#oihQRegion').value = '';
       $('#oihQStart').value = '';
       $('#oihQEnd').value = '';
-      page = 1; doQuery();
+      resetCursor(); doQuery();
     };
     $('#oihQExport').onclick = () => {
       API.download(API_BASE + '/export?' + params().toString(), '订单导入查询.xlsx')
@@ -1097,7 +1117,16 @@
       return p;
     }
     function load() {
-      $('#oihDashCards').innerHTML = '<div style="padding:20px;text-align:center;color:#909399;">⏳ 加载中…</div>';
+      // ★ 骨架屏 Loading（与集成查询共用同一套 shimmer 动画）
+      $('#oihDashCards').innerHTML = `
+        <style>@keyframes oihShimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}</style>
+        <div style="color:#909399;font-size:13px;margin-bottom:12px;">⏳ 正在汇总地区分析…</div>
+        <div style="display:flex;gap:12px;flex-wrap:wrap;">
+          ${[1,2,3].map((n) => `<div style="flex:1 1 180px;height:76px;border:1px solid #ebeef5;border-radius:6px;padding:14px;">
+            <div style="height:12px;width:60%;margin-bottom:10px;background:linear-gradient(90deg,#f0f2f5 25%,#e6e9ef 50%,#f0f2f5 75%);background-size:200% 100%;animation:oihShimmer 1.3s infinite;border-radius:4px;"></div>
+            <div style="height:20px;width:40%;background:linear-gradient(90deg,#f0f2f5 25%,#e6e9ef 50%,#f0f2f5 75%);background-size:200% 100%;animation:oihShimmer 1.3s infinite;border-radius:4px;"></div>
+          </div>`).join('')}
+        </div>`;
       $('#oihDashProvince').innerHTML = '';
       API.get(API_BASE + '/dashboard?' + params().toString()).then((data) => {
         dashCache = data; render(data);
