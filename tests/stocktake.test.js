@@ -112,7 +112,9 @@ test('buildPrintHtml 每页重复页眉页脚 + 序号 + 边框 + 实盘数/差�
   assert.ok(html.includes('<th>序号</th>'), '序号列');
   assert.ok(html.includes('实盘数') && html.includes('差异'), '实盘数/差异表头');
   // 表格边框
-  assert.ok(/th,td\{border:1px solid/.test(html), '边框');
+  // ★ 2026-11-28：打印模板已从 px 迁移到 mm（A4 物理尺寸更精确，见 stocktake.js 的
+  //   PRINT_STYLE）。原断言 `th,td{border:1px solid` 属旧模板遗留，改为校验 mm 边框。
+  assert.ok(/th,td\{border:0?\.\d+mm solid/.test(html), '边框（mm 单位）');
   // A4 与页边距
   assert.ok(html.includes('@page{size:A4 portrait;margin:5mm;}'), 'A4 纸张');
 });
@@ -162,24 +164,30 @@ test('斑马线样式（白/中度灰）+ 打印强制输出背景色', () => {
   assert.ok(html.includes('print-color-adjust:exact'), '打印强制输出背景色');
 });
 
-test('打印：禁止换行 + 货物代码/条码/名称缩小字号填充单元格 + 行高压到18px', () => {
+test('打印：禁止换行 + 货物代码/条码/名称缩小字号填充单元格 + 行高适配 50 行', () => {
   const rows = [{ location: 'JX-1', goods_code: 'CODE-1', goods_barcode: '6901234567890', goods_name: 'a', purpose: '拣选库位', stock_qty: 1, avail_qty: 1 }];
   const html = S.buildPrintHtml([rows], 'X', 't', null, '', '');
   assert.ok(html.includes('white-space:nowrap'), '禁止换行');
   assert.ok(!html.includes('word-break:break-all'), '不用 break-all');
-  // ★ 50 行适配：行高 18px + 内边距收紧
-  assert.ok(html.includes('height:18px'), '行高压到 18px（每张 A4 装 50 行）');
-  assert.ok(html.includes('padding:0 2px'), '内边距收紧');
-  // ★ 货物代码 cd / 货物条码 bc / 货物名称 nm 缩小字号填充单元格
-  assert.ok(html.includes('td.cd{font-size:9px'), '货物代码缩小字号(9px)填充');
-  assert.ok(html.includes('td.bc{font-size:9px'), '货物条码缩小字号(9px)填充');
-  assert.ok(html.includes('td.nm{font-size:10px'), '货物名称左对齐+缩小');
+  // ★ 50 行适配：行高 5mm + 内边距 0.5mm 收紧
+  //   2026-11-28：模板已由 px 迁移到 mm。原断言 height:18px / padding:0 2px 属旧模板。
+  //   换算关系：5mm ≈ 18.9px（96dpi），即行高意图未变；A4 可用高约 272mm，
+  //   272 / 5mm ≈ 54 行 > 50 行，所以「每张 A4 装 50 行」的设计目标依然成立。
+  assert.ok(/th,td\{[^}]*height:5mm/.test(html), '行高 5mm（≈18.9px，每张 A4 装 50 行）');
+  assert.ok(/th,td\{[^}]*padding:0 0\.5mm/.test(html), '内边距收紧到 0.5mm');
+  // ★ 货物代码 cd / 货物条码 bc / 货物名称 nm 缩小字号填充单元格（3.2mm ≈ 12px）
+  assert.ok(html.includes('td.cd{font-size:3.2mm'), '货物代码缩小字号(3.2mm)填充');
+  assert.ok(html.includes('td.bc{font-size:3.2mm'), '货物条码缩小字号(3.2mm)填充');
+  assert.ok(html.includes('td.nm{font-size:3.2mm'), '货物名称左对齐+缩小');
   assert.ok(html.includes('class="cd">CODE-1'), '货物代码带 cd 类');
   assert.ok(html.includes('class="bc">6901234567890'), '货物条码带 bc 类');
   // ★ 需求3：内容超出单元格时自动缩小字号的脚本注入
-  assert.ok(html.includes('td.nm,td.cd,td.bc'), '自动缩字脚本选中名称/代码/条码单元格');
+  //   2026-11-28：脚本同样由 px 迁移到 mm —— 选择器改为 cellsCls 数组，
+  //   字号用 mm 逐级递减（MAX_FS=4.2 → MIN_FS=1.6，步长 0.1）。
+  assert.ok(html.includes('cellsCls=["td.nm","td.cd","td.bc"]'), '自动缩字脚本选中名称/代码/条码单元格');
   assert.ok(html.includes('scrollWidth>c.clientWidth'), '按实际溢出判定缩字');
-  assert.ok(html.includes('c.style.fontSize=fs+"px"'), '动态设置缩小后的字号');
+  assert.ok(html.includes('c.style.fontSize=MAX_FS+"mm"'), '初始字号按 mm 设置');
+  assert.ok(html.includes('c.style.fontSize=(cur-STEP)+"mm"'), '按 mm 逐步缩小字号');
 });
 
 test('打印页脚：页码下盘点人 / 打印方式下盘点时间 / 批次下复核人', () => {
