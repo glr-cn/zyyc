@@ -456,6 +456,12 @@ router.post('/', (req, res) => {
   const b = req.body || {};
   const vals = {};
   for (const f of FIELDS) vals[f] = clean(b[f]);
+  // ★ 2026-11-28 第一批：日期日历校验（与导入路径 :235 同口径）。
+  //   允许空串（新增行默认空草稿，字段填全后才通过归档校验）；
+  //   但只要填了值，就必须是真实存在的日历日（2026-02-30 / 2026-13-01 一律拒绝）。
+  if (vals.transfer_date && !isValidYMD(vals.transfer_date)) {
+    return res.status(400).json({ error: '日期格式不合法，应为 YYYY-MM-DD（如 2025-01-01）' });
+  }
   const by = operatorName(req);
   const info = db.prepare(
     `INSERT INTO ${TABLE} (transfer_date, out_owner, out_no, in_owner, in_no, pieces, filled_by, filled_by_id)
@@ -476,6 +482,10 @@ router.put('/:id', (req, res) => {
   const b = req.body || {};
   const vals = {};
   for (const f of FIELDS) vals[f] = clean(b[f]);
+  // ★ 2026-11-28 第一批：日期日历校验（与 POST / 同口径，空串仍放行）
+  if (vals.transfer_date && !isValidYMD(vals.transfer_date)) {
+    return res.status(400).json({ error: '日期格式不合法，应为 YYYY-MM-DD（如 2025-01-01）' });
+  }
   // ★ 必填项校验：允许存空草稿（新增行默认空），但 PUT 明确拒绝缺必填的行——
   //   前端失焦自动保存会在字段填全后才通过；空字段允许暂存，归档时统一强制校验。
   db.prepare(

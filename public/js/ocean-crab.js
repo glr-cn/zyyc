@@ -743,9 +743,7 @@
     async function reload(date) {
       try {
         const url = date ? '/ocean-crab/archives?date=' + encodeURIComponent(date) : '/ocean-crab/archives';
-        console.log('[归档记录] reload 请求:', url);
         const res = await window.API.get(url);
-        console.log('[归档记录] reload 响应:', res);
         archiverList = res.rows || [];
       } catch (e) {
         console.error('[归档记录] reload 失败:', e);

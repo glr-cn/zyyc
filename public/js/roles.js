@@ -87,7 +87,6 @@ window.ERP_PAGES.roles = function (host) {
       // 后端返回全部角色（含超级管理员、内置只读、以及所有自定义角色），前端不再做硬编码过滤。
       // 历史遗留的 admin/operator/viewer 旧内置角色已由 migrateRolesCleanup 在启动时清理。
       const rows = rowsRaw;
-      console.log('[roles] 角色列表加载成功，共', rows.length, '个角色:', r);
       body.innerHTML = rows.length
         ? rows.map(rowHtml).join('')
         : '<tr><td colspan="5" class="empty">暂无角色</td></tr>';
@@ -145,7 +144,6 @@ window.ERP_PAGES.roles = function (host) {
         API.get('/menus/tree'),
         API.get('/roles/' + role.role_id + '/menus'),
       ]);
-      console.log('[roles] 权限树返回:', tr, '已授权菜单:', granted);
       // 数据兜底（核心）：赋值给树组件前做类型校验，null/undefined/对象一律强制为 []
       // 兼容两种后端结构：{ data: [...] } 直接数组，或 { data: { menuList: [...] } }
       const menuList = normalizeArray(tr && tr.data, (d) => d.menuList || d.menus || d.tree);

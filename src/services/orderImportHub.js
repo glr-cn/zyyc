@@ -12,6 +12,7 @@
 
 const xlsx = require('xlsx');
 const regionNormalize = require('./regionNormalize');
+const { isValidYMD } = require('../utils/date'); // ★ 第一批：统一日历校验
 
 // ----------------------------------------------------------------------------
 // 1. 平台识别
@@ -372,7 +373,13 @@ function cellDate(v) {
   if (!s) return '';
   // 2026/11/19 8:18:17 / 2026-11-19 08:25:53 / 2026/11/19
   const m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
-  if (m) return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+  if (m) {
+    const out = `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+    // ★ 2026-11-28 第一批：真实日历校验（2026-02-30 / 2026-13-01 一律返回空串，
+    //   与 src/utils/excel.js:120 同口径）。此前只补零不判真假，非法日期会原样入库
+    //   污染地区看板统计口径。返回 '' 后调用方 `cellDate(...) || null` 会落 NULL。
+    return isValidYMD(out) ? out : '';
+  }
   return s.length <= 20 ? s : '';
 }
 

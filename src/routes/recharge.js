@@ -64,6 +64,11 @@ function parseTime(v) {
   if (!/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/.test(s)) throw new Error('时间格式应为 YYYY-MM-DD HH:mm');
   // ★ 第四批：日期部分必须真实合法（2026-02-30 拦截），错误文案保持不变
   if (!isValidYMD(s.slice(0, 10))) throw new Error('时间格式应为 YYYY-MM-DD HH:mm');
+  // ★ 2026-11-28 第一批：时分也必须真实合法。原正则只保证「两位数字」，
+  //   25:99 / 24:00 这类值能直接落库，污染 recharge_time / issue_time 的排序与区间筛选。
+  const hh = Number(s.slice(11, 13));
+  const mm = Number(s.slice(14, 16));
+  if (!(hh >= 0 && hh <= 23) || !(mm >= 0 && mm <= 59)) throw new Error('时间格式应为 YYYY-MM-DD HH:mm');
   return s.replace('T', ' ');
 }
 function floorCount(amount, price) {

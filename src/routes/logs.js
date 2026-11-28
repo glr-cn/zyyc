@@ -10,6 +10,7 @@ const db = require('../db');
 const { auth } = require('../middleware/auth');
 const { hasMenuPerm } = require('../middleware/rbac');
 const { escLike } = require('../utils/likeEscape');
+const { isValidYMD } = require('../utils/date'); // ★ 第一批：查询日期真实日历校验
 
 router.use(auth);
 
@@ -87,8 +88,12 @@ router.get('/', (req, res) => {
   const page = Math.max(1, parseInt(req.query.page || '1', 10) || 1);
   const pageSize = Math.min(100, Math.max(1, parseInt(req.query.pageSize || '20', 10) || 20));
 
-  if (dateFrom && !DATE_RE.test(dateFrom)) return res.status(400).json({ error: '开始日期格式应为 YYYY-MM-DD' });
-  if (dateTo && !DATE_RE.test(dateTo)) return res.status(400).json({ error: '结束日期格式应为 YYYY-MM-DD' });
+  // ★ 2026-11-28 第一批：格式 + 真实日历双重校验。
+  //   原 DATE_RE 只判「四位-两位-两位」，2026-13-01 / 2026-02-30 能进 WHERE 子句，
+  //   查询固然走索引不报错，但结果恒为空，用户会误以为「这段时间没有日志」。
+  //   这里直接返回 400 + 原错误文案（前端已按该文案提示），语义更诚实。
+  if (dateFrom && !(DATE_RE.test(dateFrom) && isValidYMD(dateFrom))) return res.status(400).json({ error: '开始日期格式应为 YYYY-MM-DD' });
+  if (dateTo && !(DATE_RE.test(dateTo) && isValidYMD(dateTo))) return res.status(400).json({ error: '结束日期格式应为 YYYY-MM-DD' });
   if (action && !ACTIONS.includes(action)) return res.status(400).json({ error: '操作类型参数非法' });
 
   const where = [];
