@@ -219,6 +219,25 @@ test('processImport: 多 Sheet 工作簿选店管家 → 只导入店管家 Shee
   db.close();
 });
 
+// ---------- 2.5 非法日历：行级错误，绝不回退当天（第四批红线） ----------
+test('★ 第四批：Excel 填写 2026-02-30 → 行级错误阻断，不落库、不回退当天', () => {
+  const db = setupDb();
+  const buf = xlsxBuf(
+    ['快递单号', '客户', '发货件数', '出库日期'],
+    [['770356000999991', '测试客户', 1, '2026-02-30'], ['770356000999992', '测试客户', 1, '2026/02/28']]
+  );
+  const r = processImport({ db, req: REQ, fileBuf: buf, platform: '百世WMS' });
+  assert.equal(r.success, 1, '仅合法日期那行入库');
+  assert.equal(r.failed, 1, '非法日期行失败');
+  assert.ok(r.failures.some(f => /日期非法/.test(f.reason)), '错误文案含「日期非法」');
+  assert.ok(!r.failures.some(f => /日期非法/.test(f.reason) && /2026-02-28/.test(f.reason)), '合法行未被误伤');
+  const bad = db.prepare('SELECT order_no FROM orders WHERE order_no=?').get('770356000999991');
+  assert.equal(bad, undefined, '非法日期行未落库');
+  const good = db.prepare('SELECT order_date FROM orders WHERE order_no=?').get('770356000999992');
+  assert.equal(good.order_date, '2026-02-28', '合法行按 Excel 日期入库');
+  db.close();
+});
+
 // ---------- 3. 端到端：导入 → 查询 ----------
 test('端到端：申通式文件导入 → 订单查询按快递单号立即检索命中（忽略日期）', () => {
   const db = setupDb();

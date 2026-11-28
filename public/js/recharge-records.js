@@ -14,6 +14,17 @@
   const $ = (host, id) => host.querySelector('#' + String(id).replace(/^#/, ''));
   const esc = (s) => (window.ERP && typeof ERP.esc === 'function')
     ? ERP.esc(s) : String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  // ★ 第四批：提交前统一日历校验（datetime-local 的日期部分），错误文案与后端一致
+  function timeCalendarError(v) {
+    const d = String(v || '').slice(0, 10);
+    if (!d) return '';
+    if (typeof window !== 'undefined' && window.ERP && typeof window.ERP.validateYMD === 'function') return window.ERP.validateYMD(d, '时间');
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d);
+    if (!m) return '时间格式应为 YYYY-MM-DD HH:mm';
+    const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return (dt.getFullYear() === Number(m[1]) && dt.getMonth() === Number(m[2]) - 1 && dt.getDate() === Number(m[3]))
+      ? '' : '时间格式应为 YYYY-MM-DD HH:mm';
+  }
   function toast(msg, kind) {
     if (window.ERP && typeof ERP.toast === 'function') ERP.toast(msg, kind);
     else alert(msg);
@@ -622,6 +633,8 @@
         if (!(Number(amount) > 0)) { errEl.textContent = '充值金额必须大于 0'; errEl.style.display = 'block'; return; }
         if (!(price > 0)) { errEl.textContent = '请先选择' + (isCustomer ? '客户快递配置' : '快递公司') + '，或手动填写大于 0 的单价'; errEl.style.display = 'block'; return; }
         if (!time) { errEl.textContent = '请填写充值时间'; errEl.style.display = 'block'; return; }
+        const tErr = timeCalendarError(time);
+        if (tErr) { errEl.textContent = tErr; errEl.style.display = 'block'; el.querySelector('#f_time').classList.add('st-qty-invalid'); return; }
         // OCR 识别预留：识别失败/金额不一致时仍允许手动录入保存，不阻断兜底。
         const fd = new FormData();
         fd.append('scope', scope);
@@ -664,6 +677,8 @@
         const qty = val(el, 'f_qty'); const time = (val(el, 'f_time') || '').replace('T', ' ');
         if (!(Number.isInteger(Number(qty)) && Number(qty) > 0)) throw new Error('领用数量必须为正整数');
         if (!time) throw new Error('请填写领用时间');
+        const tErr = timeCalendarError(time);
+        if (tErr) throw new Error(tErr);
         const body = { quantity: qty, issue_time: time, remark: val(el, 'f_remark') };
         if (issue) await API.put(BASE + '/issues/' + issue.issue_id, body);
         else {

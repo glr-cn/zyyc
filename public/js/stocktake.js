@@ -244,7 +244,9 @@
   }
 
   // ★ 2026-11-28：日期规范化（/ . 中文年月日 → -）+ 合法性校验（与后端 utils/date 同口径）
+  // ★ 第四批：单一来源委托 window.ERP（core.js），保留等价 fallback 以兼容 Node vm 测试桩。
   function normalizeDateInput(v) {
+    if (typeof window !== 'undefined' && window.ERP && typeof window.ERP.normalizeYMD === 'function') return window.ERP.normalizeYMD(v);
     if (v == null) return '';
     let s = String(v).trim();
     if (!s) return '';
@@ -254,6 +256,7 @@
     return s.replace(/[\/.]/g, '-');
   }
   function isValidYMD(s) {
+    if (typeof window !== 'undefined' && window.ERP && typeof window.ERP.isValidYMD === 'function') return window.ERP.isValidYMD(s);
     if (s == null || s === '') return false;
     const str = String(s).trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
@@ -263,6 +266,7 @@
     return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d;
   }
   function dateError(v, label, opts) {
+    if (typeof window !== 'undefined' && window.ERP && typeof window.ERP.validateYMD === 'function') return window.ERP.validateYMD(v, label, opts);
     const name = label || '日期';
     if (v == null || String(v).trim() === '') return (opts && opts.allowBlank) ? '' : (name + '不能为空');
     if (!isValidYMD(normalizeDateInput(v))) return name + '格式不合法，应为 YYYY-MM-DD（如 2025-01-01）';

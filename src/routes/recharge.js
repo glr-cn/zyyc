@@ -18,6 +18,7 @@ const { menuGate, readonlyGate } = require('../middleware/rbac');
 const { writeLog } = require('../services/auditLog');
 const { escLike } = require('../utils/likeEscape');
 const { sendServerError } = require('../utils/errorResponse');
+const { isValidYMD } = require('../utils/date'); // ★ 第四批：统一日历校验
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 
@@ -61,6 +62,8 @@ function parseAmount(v) {
 function parseTime(v) {
   const s = clean(v);
   if (!/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/.test(s)) throw new Error('时间格式应为 YYYY-MM-DD HH:mm');
+  // ★ 第四批：日期部分必须真实合法（2026-02-30 拦截），错误文案保持不变
+  if (!isValidYMD(s.slice(0, 10))) throw new Error('时间格式应为 YYYY-MM-DD HH:mm');
   return s.replace('T', ' ');
 }
 function floorCount(amount, price) {

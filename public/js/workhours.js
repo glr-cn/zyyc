@@ -1698,6 +1698,21 @@ function createWorkhoursPage(warehouse, opts) {
       };
       function payloadOf() { return inlinePayloadOf(tr); }
       async function persist(archive, explicit) {
+        // ★ 第四批：提交前统一日历拦截（前端即时反馈，不等后端报错）
+        const dateStr = String(val('date') || tr.dataset.rowDate || '').trim();
+        if (dateStr) {
+          const derr = (typeof window !== 'undefined' && window.ERP && window.ERP.validateYMD)
+            ? window.ERP.validateYMD(dateStr, '日期')
+            : (/^\d{4}-\d{2}-\d{2}$/.test(dateStr) && !isNaN(Date.parse(dateStr + 'T00:00:00Z'))
+                && new Date(dateStr + 'T00:00:00Z').toISOString().slice(0, 10) === dateStr
+                ? '' : '日期格式不合法，应为 YYYY-MM-DD');
+          if (derr) {
+            const dEl = tr.querySelector('[data-if="date"]');
+            if (dEl) dEl.classList.add('st-qty-invalid');
+            if (explicit) errAlert('校验未通过', derr);
+            return false;
+          }
+        }
         const main = Number(val('main_hours')) || 0;
         const other = Number(val('other_hours')) || 0;
         const remark = (val('remark') || '').trim();
@@ -2076,10 +2091,23 @@ function createWorkhoursPage(warehouse, opts) {
       // ★ 修复：readonly「查看」模式下 saveBtn 已被移除，必须判空再绑定（否则点击查看即抛 TypeError）
       const saveBtn = modal.querySelector('#saveBtn');
       if (saveBtn) saveBtn.onclick = async () => {
+        // ★ 第四批：弹窗保存前统一日历拦截
+        const dateVal = modal.querySelector('#f_date').value;
+        const derr = (typeof window !== 'undefined' && window.ERP && window.ERP.validateYMD)
+          ? window.ERP.validateYMD(dateVal, '日期')
+          : (/^\d{4}-\d{2}-\d{2}$/.test(dateVal) && new Date(dateVal + 'T00:00:00Z').toISOString().slice(0, 10) === dateVal
+              ? '' : '日期格式不合法，应为 YYYY-MM-DD');
+        if (derr) {
+          const fErr = modal.querySelector('#f_err');
+          if (fErr) fErr.textContent = derr;
+          modal.querySelector('#f_date').classList.add('st-qty-invalid');
+          errAlert('校验未通过', derr);
+          return;
+        }
         const payload = {
           warehouse: state.warehouse, work_type: workType,
           unit: modal.querySelector('#f_unit') ? (modal.querySelector('#f_unit').value || null) : null,
-          date: modal.querySelector('#f_date').value,
+          date: dateVal,
           main_hours: modal.querySelector('#f_main').value,
           other_hours: modal.querySelector('#f_other').value,
           remark: (modal.querySelector('#f_remark').value || '').trim() || null,

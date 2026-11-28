@@ -384,7 +384,12 @@ function processImport({ db, req, fileBuf, platform, manualColumnMap }) {
     let qty = Number(qtyRaw);
     if (qtyRaw === '' || qtyRaw == null || isNaN(qty) || qty <= 0) { qty = 1; }
     const finalUnit = unit || '件';
+    // ★ 第四批：日期先判空再解析。填写了非法日历（如 2026-02-30）→ parseDate 返回 null，
+    //   必须报行级错误阻断该行，绝不能静默回退当天（会造成账目错乱且极难排查）。
+    //   仅「原单元格为空」才沿用旧的回退当天行为（历史兼容，不改变既有语义）。
+    const dateHasValue = dateRaw != null && String(dateRaw).trim() !== '';
     let date = parseDate(dateRaw);
+    if (!date && dateHasValue) return failures.push({ row: excelRow, orderNo, reason: '日期非法：' + String(dateRaw).trim() });
     if (!date) date = localToday();
 
     // 地区分类（就写 orders.region_class，不上报给前端）

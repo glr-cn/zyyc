@@ -38,4 +38,17 @@ function validateYMD(v, label, opts) {
   return '';
 }
 
-module.exports = { normalizeYMD, isValidYMD, validateYMD };
+// 宽松归一化：仅把 / . 中文年月日换成 -，不做日历合法性判断。
+// 用于「查询参数归一化」等只读路径：历史库若已有 2026-02-30 这类脏数据，
+// 仍要能按用户输入查出来（查不到就返回空结果），绝不能因格式问题抛错。
+function normalizeQueryDate(v) {
+  if (v == null) return '';
+  let s = String(v).trim();
+  if (!s) return '';
+  s = s.replace(/[T\s].*$/, '');
+  const m = s.match(/^(\d{4})\s*[年\-\/.]\s*(\d{1,2})\s*[月\-\/.]\s*(\d{1,2})\s*日?$/);
+  if (m) return m[1] + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[3]).padStart(2, '0');
+  return s.replace(/[\/.]/g, '-');
+}
+
+module.exports = { normalizeYMD, isValidYMD, validateYMD, normalizeQueryDate };

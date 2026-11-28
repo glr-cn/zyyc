@@ -2,6 +2,7 @@
 // 维度：warehouse(五大仓) × work_type(发货/收货/库内/后勤/退货)
 // ★ 2026-11-25：退货仓作为第 5 个仓库加入；退货工时只在退货仓使用（work_type='退货'，项目仅退货整理/单位包裹）。
 const round3 = require('../utils/round');
+const { normalizeYMD, isValidYMD } = require('../utils/date'); // ★ 第四批：统一日期校验
 
 const WAREHOUSES = ['龙湖仓', '佳新仓', '速远仓', '开元仓', '退货仓'];
 const WORK_TYPES = ['发货', '收货', '库内', '后勤', '退货'];
@@ -170,13 +171,13 @@ function customerBelongs(cust, warehouse) {
 // 校验：返回 errorMessage 字符串，或 null 表示通过。db 用于客户名关联校验。
 // opts.allowInactiveCust=true：编辑历史工时且客户未变更时，允许保留已删除/停用客户关联。
 function validateByType(name, b, db, opts = {}) {
-  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
   if (!b.warehouse || !WAREHOUSES.includes(b.warehouse)) return '仓库非法（应为 龙湖仓/佳新仓/速远仓/开元仓/退货仓）';
   if (!WORK_TYPES.includes(name)) return '工时类型非法';
   // ★ 退货工时只在退货仓录入；普通仓不接受退货类型，退货仓也不接受其他类型
   if (name === '退货' && b.warehouse !== '退货仓') return '退货工时只能在退货仓录入';
   if (name !== '退货' && b.warehouse === '退货仓') return '退货仓只能录入退货工时';
-  if (!b.date || !DATE_RE.test(b.date)) return '日期格式应为 YYYY-MM-DD';
+  // ★ 第四批：格式 + 真实日历双重校验（/ . 分隔自动归一化），错误文案保持不变
+  if (!b.date || !isValidYMD(normalizeYMD(b.date))) return '日期格式应为 YYYY-MM-DD';
 
   const m = b.main_hours != null ? Number(b.main_hours) : 0;
   const o = b.other_hours != null ? Number(b.other_hours) : 0;

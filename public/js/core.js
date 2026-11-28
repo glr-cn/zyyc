@@ -157,12 +157,41 @@
     return (m ? n.slice(0, m.index) : n) + '_' + stamp() + (m ? n.slice(m.index) : '.xlsx');
   }
 
+  // ★ 第四批：统一日期规范化 + 真实日历校验（与 src/utils/date.js 同口径）
+  function normalizeYMD(v) {
+    if (v == null) return '';
+    let s = String(v).trim();
+    if (!s) return '';
+    s = s.replace(/[T\s].*$/, '');
+    const m = s.match(/^(\d{4})\s*[年\-\/.]\s*(\d{1,2})\s*[月\-\/.]\s*(\d{1,2})\s*日?$/);
+    if (m) return m[1] + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[3]).padStart(2, '0');
+    return s.replace(/[\/.]/g, '-');
+  }
+  function isValidYMD(s) {
+    if (s == null || s === '') return false;
+    const str = String(s).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
+    const y = Number(str.slice(0, 4)), mo = Number(str.slice(5, 7)), d = Number(str.slice(8, 10));
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+    const dt = new Date(y, mo - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d;
+  }
+  function validateYMD(v, label, opts) {
+    const name = label || '日期';
+    if (v == null || String(v).trim() === '') return (opts && opts.allowBlank) ? '' : (name + '不能为空');
+    if (!isValidYMD(normalizeYMD(v))) return name + '格式不合法，应为 YYYY-MM-DD（如 2025-01-01）';
+    return '';
+  }
+
   root.ERP.stamp = stamp;
   root.ERP.stampedName = stampedName;
   root.ERP.promptPassword = promptPassword;
   root.ERP.promptNumericCode = promptNumericCode;
   root.ERP.esc = esc;
   root.ERP.escapeHtml = esc; // 第三批：纯别名，供各页面统一委托（与 esc 同一函数，零行为变化）
+  root.ERP.normalizeYMD = normalizeYMD; // 第四批：统一日期口径
+  root.ERP.isValidYMD = isValidYMD;
+  root.ERP.validateYMD = validateYMD;
   root.ERP.fmt = fmt;
   root.ERP.today = today;
   root.ERP.writeImageToClipboard = writeImageToClipboard;

@@ -68,7 +68,7 @@ test('[Step B] 独立页面 label-designer/index.html 保持原样（不被误�
 
 test('[Step B] app.html 与 _page_loader.js 版本号已升级', () => {
   const html = fs.readFileSync(path.join(root, 'public/app.html'), 'utf8');
-  assert.ok(html.includes('js/core.js?v=16'), 'core.js 应升到 v=16');
+  assert.ok(html.includes('js/core.js?v=17'), 'core.js 应升到 v=17');
   assert.ok(html.includes('js/_page_loader.js?v=38'), '_page_loader.js 应升到 v=38');
   const loader = fs.readFileSync(path.join(root, 'public/js/_page_loader.js'), 'utf8');
   const bv = Number((loader.match(/BUILD_VERSION = 'v=(\d+)'/) || [])[1] || 0);

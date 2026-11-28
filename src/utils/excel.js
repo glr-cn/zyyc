@@ -1,5 +1,6 @@
 // Excel 读取助手：首个工作表 → 对象数组；表头容错匹配；日期解析
 const xlsx = require('xlsx');
+const { isValidYMD } = require('./date'); // ★ 第四批：统一日历校验
 
 // 字段别名（表头容错：中英文、大小写、WMS/打单系统原始列名）
 // ★ WMS/打单系统 8 家适配：百世wms/旺店通wms/吉客云/快麦/多多打单/聚水潭/店管家/风速
@@ -113,7 +114,10 @@ function parseDate(v, date1904) {
   if (!s) return null;
   const m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
   if (m) {
-    return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+    const out = `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+    // ★ 第四批：非法日历（2026-02-30 / 2026-13-01）返回 null，调用方据此抛行级错误，
+    //   绝不允许静默回退当天造成账目错乱。
+    return isValidYMD(out) ? out : null;
   }
 
   return null;

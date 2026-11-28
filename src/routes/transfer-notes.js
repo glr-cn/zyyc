@@ -13,6 +13,7 @@ const { auth } = require('../middleware/auth');
 const { menuGate, readonlyGate } = require('../middleware/rbac');
 const { writeLog } = require('../services/auditLog');
 const { escLike } = require('../utils/likeEscape');
+const { normalizeYMD, isValidYMD } = require('../utils/date'); // ★ 第四批：统一日历校验
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
@@ -205,17 +206,14 @@ router.post('/import', (req, res, next) => {
   const dataRows = rows.slice(1);
   if (!dataRows.length) return res.status(400).json({ error: 'Excel 没有数据行' });
 
-  // 日期规范化：Excel cellDates 返回 Date，需转 YYYY-MM-DD
+  // 日期规范化：Excel cellDates 返回 Date，需转 YYYY-MM-DD（★ 第四批：统一走 utils/date）
   function normDate(v) {
     if (v == null || v === '') return '';
     if (v instanceof Date) {
+      if (isNaN(v.getTime())) return '';
       return v.getFullYear() + '-' + String(v.getMonth() + 1).padStart(2, '0') + '-' + String(v.getDate()).padStart(2, '0');
     }
-    const s = String(v).trim();
-    // 兼容 2026/11/26 → 2026-11-26
-    const m = s.match(/^(\d{4})[\/.](\d{1,2})[\/.](\d{1,2})$/);
-    if (m) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
-    return s;
+    return normalizeYMD(v);
   }
 
   // 解析每行成中间对象（带 line、vals）
@@ -233,6 +231,11 @@ router.post('/import', (req, res, next) => {
     };
     // 跳过全空行
     if (!vals.transfer_date && !vals.out_no && !vals.in_no) continue;
+    // ★ 第四批：填写了日期但非法日历（2026-02-30）→ 行级错误阻断，不落库
+    if (vals.transfer_date && !isValidYMD(vals.transfer_date)) {
+      parsed.push({ line: excelRow, raw, vals, fail: '日期非法：' + vals.transfer_date });
+      continue;
+    }
     const miss = missingRequired(vals);
     if (miss.length) {
       parsed.push({
