@@ -94,6 +94,20 @@ test('静态断言：菜单种子、路由挂载、前端注册齐全', () => {
   assert.match(page, /ERP_PAGES\[PAGE\]\s*=\s*mount/, '页面脚本已注册 mount');
 });
 
+test('事故根治：迁移在 listen 前同步执行，充值迁移已入快照清单', () => {
+  const server = fs.readFileSync(path.join(ROOT, 'src/server.js'), 'utf8');
+  // db.runMigrations(); 必须出现在 app.listen(PORT...) 之前（不能藏在 listen 回调的 setImmediate 里）
+  // 用带分号/参数的调用签名定位真实代码，避开注释里的同名说明文字
+  const migAt = server.indexOf('db.runMigrations();');
+  const listenAt = server.indexOf('app.listen(PORT');
+  assert.ok(migAt >= 0 && listenAt >= 0, 'server 同时含同步迁移与 listen');
+  assert.ok(migAt < listenAt, 'db.runMigrations(); 必须在 app.listen(PORT) 之前同步执行');
+  // 快照清单必须包含充值两张表的迁移（否则迁移前不留回滚点）
+  const snap = fs.readFileSync(path.join(ROOT, 'src/db/preMigrateSnapshot.js'), 'utf8');
+  assert.match(snap, /'migrateRecharge\.js'/, '快照清单含 migrateRecharge.js');
+  assert.match(snap, /'migrateRechargeSoftDelete\.js'/, '快照清单含 migrateRechargeSoftDelete.js');
+});
+
 test('路由源码：导出路径在 /:id 前，图片校验、BLOB 读取齐全', () => {
   const route = fs.readFileSync(path.join(ROOT, 'src/routes/recharge.js'), 'utf8');
   assert.ok(route.indexOf("router.get('/records/export'") < route.indexOf("router.put('/records/:id'"),

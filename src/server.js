@@ -608,6 +608,30 @@ process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 // 被 require 时仅导出 app（供测试/挂载复用，避免重复 listen）
 if (require.main === module) {
   const PORT = process.env.PORT || 3000;
+
+  // ★ 2026-11-28 事故根治：迁移必须在 app.listen() 之前【同步】完成。
+  //   原实现把 db.runMigrations() 放进 listen 回调的 setImmediate（异步），
+  //   导致「端口已开、健康检查已过，但表结构(如 is_deleted 列)尚未就绪」的窗口——
+  //   线上发布后首屏点「充值记录」列表直接 500（no such column: is_deleted）。
+  //   充值模块迁移（migrateRecharge / migrateRechargeSoftDelete）虽幂等且仅毫秒级，
+  //   但绝不能赌时序：宁可启动慢 0.1 秒，也不允许表结构未就绪就对外服务。
+  //   全部迁移同步跑完后再 listen，从根上消灭这个窗口。
+  {
+    // _bak 表残留自愈必须先于迁移（ALTER RENAME 中间态恢复）
+    try {
+      const { restoreFromBakTables } = require('./db/dbPath');
+      const bakResult = restoreFromBakTables(db);
+      if (bakResult.restored.length > 0) {
+        console.warn(`[bak-restore] 启动时自动恢复了 ${bakResult.restored.length} 个表：`, bakResult.restored.join(', '));
+      }
+    } catch (e) {
+      console.warn('[bak-restore] 执行异常（不阻断启动）:', e.message);
+    }
+    const t0 = Date.now();
+    db.runMigrations();
+    console.log(`[db-migrate] ✅ 启动前同步迁移完成（耗时 ${Date.now() - t0}ms）`);
+  }
+
   server = app.listen(PORT, '0.0.0.0', () => {
     const uptime = () => `${Math.round((Date.now() - START_TIME) / 1000)}s`;
     if (IS_DEV) {
@@ -625,25 +649,8 @@ if (require.main === module) {
       console.log(`[env] production`);
       console.log(`[perf] compression=on staticCache=24h+immutable apiCache=no-store reqTimeout=30s sqliteQueryTimeout=15s`);
     }
-    // ★ 异步跑 migration：TraeSite 启动超时 30 秒，同步 migration 在 WASM 驱动下 20+ 秒会超时。
-    // 端口先 listen → 健康检查通过 → migration 在后台继续跑（幂等，用户首次请求时表结构已就绪）。
+    // ★ 迁移已在 listen 之前同步完成（见上方）；此处只做与表结构无关的后台清理。
     setImmediate(() => {
-      // ★ 2026-11-20 紧急加固：在跑迁移脚本之前，先检查 _bak 表残留并自动恢复
-      // （迁移 ALTER TABLE RENAME 的中间态残留 → customers 空但 customers_bak 有数据）
-      try {
-        const { restoreFromBakTables } = require('./db/dbPath');
-        const bakResult = restoreFromBakTables(db);
-        if (bakResult.restored.length > 0) {
-          console.warn(`[bak-restore] 启动时自动恢复了 ${bakResult.restored.length} 个表：`, bakResult.restored.join(', '));
-        }
-      } catch (e) {
-        console.warn('[bak-restore] 执行异常（不阻断启动）:', e.message);
-      }
-
-      const t0 = Date.now();
-      db.runMigrations();
-      console.log(`[db-migrate] ✅ 后台迁移完成（耗时 ${Date.now() - t0}ms）`);
-
       // ★ 回收站：启动时立即清理一次超过 30 天的过期快照，之后每 6 小时清理一次
       try {
         const recycleSvc = require('./services/recycleService');
