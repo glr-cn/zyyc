@@ -385,4 +385,5 @@ module.exports = {
   recalcOrders,
   recalcOihRows,
   recalcOrdersByRange,
+  makeLegacy,
 };

@@ -17,6 +17,7 @@ const regionNormalize = require('../services/regionNormalize');
 
 const router = express.Router();
 const crypto = require('crypto');
+const path = require('path');
 // ★ 高危清空（删批次/清空全部）：任何人须在请求体带 opPassword 才允许执行（前端弹窗只是体验层）
 const { checkOpPasscode } = require('../services/opPasscode');
 const { sendServerError } = require('../utils/errorResponse');
@@ -30,6 +31,8 @@ const { backupWholeDb } = require('../db/safety');
 // ★ 2026-11-28：看板预聚合统计（异步重建，明细查询不受影响）
 const oihStats = require('../services/oihStats');
 const statsJob = require('../services/oihStatsJob');
+// ★ 2026-11-28：手动重新归类（按日期范围按最新规则重跑分类，>2万行走子进程）
+const reclassJob = require('../services/oihReclassifyJob');
 // 分片上传：单片上限 8MB（远低于常见网关 10~20MB 限制）
 const CHUNK_LIMIT = 8 * 1024 * 1024;
 // ★ 2026-11-28 第二批：整文件上传 200MB → 30MB。
@@ -1282,6 +1285,216 @@ router.post('/vacuum', auth, gate, superOnly, (req, res) => {
   } catch (e) {
     sendServerError(res, e, { ok: false });
   }
+});
+
+// ============================================================================
+//  手动重新归类（2026-11-28）
+// ----------------------------------------------------------------------------
+//  业务场景：偏远地区规则 / 物流映射更新后，历史导入订单的分类不自动更新
+//  （saveRules 只按快递公司全量重算 region_class，且物流映射改动完全不触发重算）。
+//  本接口按日期范围把 oih_rows 的 carrier / is_shentong / region_class
+//  按最新规则整体重跑一遍（判定链路与导入时完全一致）。
+//
+//  性能：
+//    · ≤ 2 万行 → 同步单事务直接跑（HTTP 内完成，<10s）
+//    · > 2 万行 → 子进程 scripts/reclassify-worker.js 异步分批（1 万行/事务），
+//      前端轮询 /refresh-classification/status 看进度
+//
+//  权限：仅 super_admin + 操作口令（与删除批次/清空全部一致）。
+//  联动：完成后 invalidateMeta()（清看板缓存）+ triggerStatsRebuild()（重建统计表）。
+// ============================================================================
+
+const RECLASS_SYNC_LIMIT = 20000;      // 超过则走子进程（用户确认：主线程不阻塞）
+const RECLASS_MAX_SPAN_DAYS = 366;     // 防误操作全表
+
+// 同步路径核心：与 recalcOrdersByRange 同构，但作用于 oih_rows 且三字段一起重算
+function reclassifyRangeSync(start, end) {
+  const mapResolve = expressMap.createResolver(db);
+  const resolveRule = expressRegion.createResolver(db);
+  const legacy = expressRegion.makeLegacy(db);
+  const rows = db.prepare(`
+    SELECT row_id, platform, sheet_name, waybill_no, express_company,
+           carrier, is_shentong, to_province, to_city, to_district, region_class
+    FROM oih_rows WHERE order_date >= ? AND order_date <= ?
+  `).all(start, end);
+  const upd = db.prepare('UPDATE oih_rows SET carrier=?, is_shentong=?, region_class=? WHERE row_id=?');
+  let updated = 0;
+  db.exec('BEGIN');
+  try {
+    for (const r of rows) {
+      const carrier2 = hub.normalizeCarrier(r.express_company, r.platform, r.waybill_no, mapResolve);
+      const st2 = hub.isShentong(carrier2) ? 1 : 0;
+      const cls2 = hub.classify(
+        { province: r.to_province, city: r.to_city, district: r.to_district },
+        carrier2 || r.carrier,
+        resolveRule, legacy
+      );
+      if (carrier2 !== r.carrier || st2 !== r.is_shentong || cls2 !== r.region_class) {
+        upd.run(carrier2, st2, cls2, r.row_id);
+        updated++;
+      }
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch (e2) { /* ignore */ }
+    throw e;
+  }
+  return { total: rows.length, updated };
+}
+
+// 异步路径：拉起子进程，解析 stdout 进度行 → 任务状态；完成后触发联动更新
+function spawnReclassifyWorker(dbPath, start, end, onDone) {
+  const { spawn } = require('child_process');
+  const worker = path.join(__dirname, '..', '..', 'scripts', 'reclassify-worker.js');
+  const child = spawn(process.execPath, [worker, dbPath, start, end], {
+    cwd: path.dirname(worker),
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  let stderrTail = '';
+  if (child.stderr) {
+    child.stderr.on('data', (d) => {
+      stderrTail = (stderrTail + d.toString()).slice(-4000);
+    });
+  }
+  if (child.stdout) {
+    let buf = '';
+    child.stdout.on('data', (d) => {
+      buf += d.toString();
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        if (line === 'RECLASSIFY_OK') continue;
+        try {
+          const p = JSON.parse(line);
+          reclassJob.setProgress(p.processed, p.total, p.updated,
+            '已处理 ' + Number(p.processed).toLocaleString('en-US') + ' / ' + Number(p.total).toLocaleString('en-US') + ' 单');
+        } catch (e) { /* 非进度行忽略 */ }
+      }
+    });
+  }
+  child.on('close', (code) => {
+    if (code === 0) onDone(null);
+    else onDone(new Error('重算子进程异常退出（code=' + code + '）：' + (stderrTail.split('\n').filter(Boolean).pop() || '无错误详情')));
+  });
+  return child;
+}
+
+function afterReclassifyDone(invalidate) {
+  // 清看板缓存 + 筛选项缓存，并后台重建统计表（与导入完成后的联动一致）
+  if (invalidate) { try { invalidateMeta(); } catch (e) { /* ignore */ } }
+  triggerStatsRebuild();
+}
+
+// 行数预估（弹窗内提示「范围共 N 单」；轻量 COUNT，登录即可查）
+router.get('/refresh-classification/count', auth, gate, (req, res) => {
+  try {
+    const start = String(req.query.start || '').trim();
+    const end = String(req.query.end || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || start > end) {
+      return res.json({ ok: true, total: 0 });
+    }
+    let total = 0;
+    try {
+      total = db.prepare('SELECT COUNT(*) c FROM oih_rows WHERE order_date >= ? AND order_date <= ?')
+        .get(start, end).c;
+    } catch (e) { total = 0; }
+    res.json({ ok: true, total, asyncThreshold: RECLASS_SYNC_LIMIT });
+  } catch (e) { sendServerError(res, e, { ok: false }); }
+});
+
+router.post('/refresh-classification', auth, gate, superOnly, (req, res) => {
+  try {
+    const b = req.body || {};
+    if (!checkOpPasscode(b.opPassword)) {
+      return res.status(403).json({ ok: false, error: '刷新订单分类需要输入正确的确认口令' });
+    }
+    const start = String(b.startDate || '').trim();
+    const end = String(b.endDate || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end)) {
+      return res.status(400).json({ ok: false, error: '请选择有效的开始/结束日期' });
+    }
+    if (start > end) {
+      return res.status(400).json({ ok: false, error: '开始日期不能晚于结束日期' });
+    }
+    const spanDays = Math.round((new Date(end) - new Date(start)) / 86400000) + 1;
+    if (spanDays > RECLASS_MAX_SPAN_DAYS) {
+      return res.status(400).json({ ok: false, error: '日期范围不能超过 366 天，请缩小范围分批刷新' });
+    }
+
+    // ★ 任务锁：任何范围、任何模式，同一时刻只允许一个刷新任务
+    if (reclassJob.isRunning()) {
+      return res.status(409).json({ ok: false, error: '系统正在刷新中，请稍后' });
+    }
+
+    let tableExists = true;
+    try { db.prepare('SELECT 1 FROM oih_rows LIMIT 1').get(); } catch (e) { tableExists = false; }
+    if (!tableExists) {
+      return res.json({ ok: true, noop: true, message: '暂无导入数据，无需刷新' });
+    }
+
+    const total = db.prepare(
+      'SELECT COUNT(*) c FROM oih_rows WHERE order_date >= ? AND order_date <= ?'
+    ).get(start, end).c;
+    if (!total) {
+      return res.json({ ok: true, noop: true, message: '所选日期范围内没有订单数据' });
+    }
+
+    const dbPath = oihStats.dbPathOf(db);
+    const job = reclassJob.begin({ start, end, total });
+
+    if (total <= RECLASS_SYNC_LIMIT) {
+      // ---- 同步路径：单事务，HTTP 直接返回结果 ----
+      try {
+        reclassJob.update({ phase: 'reclassify', message: '正在重算（共 ' + total + ' 单，同步执行）…' });
+        const r = reclassifyRangeSync(start, end);
+        reclassJob.finish('done', { result: { mode: 'sync', total: r.total, updated: r.updated } });
+        afterReclassifyDone(true);
+        try {
+          audit.writeLog(req, {
+            table: 'oih_rows', module: '其他业务', action: 'update',
+            content: { kind: 'oih-reclassify', mode: 'sync', start, end, total: r.total, updated: r.updated },
+          });
+        } catch (e) { /* 审计失败不阻断 */ }
+        return res.json({ ok: true, mode: 'sync', total: r.total, updated: r.updated });
+      } catch (e) {
+        reclassJob.finish('failed', { error: e });
+        return sendServerError(res, e, { ok: false });
+      }
+    }
+
+    // ---- 异步路径：子进程分批，前端轮询进度 ----
+    reclassJob.update({ phase: 'reclassify', message: '正在重算（共 ' + total + ' 单，后台执行）…' });
+    spawnReclassifyWorker(dbPath, start, end, (err) => {
+      if (err) {
+        reclassJob.finish('failed', { error: err });
+        console.error('[oih-reclassify] 失败：', err.message);
+        return;
+      }
+      reclassJob.finish('done', { result: { mode: 'async', start, end } });
+      afterReclassifyDone(true);
+      try {
+        audit.writeLog(req, {
+          table: 'oih_rows', module: '其他业务', action: 'update',
+          content: { kind: 'oih-reclassify', mode: 'async', start, end, total },
+        });
+      } catch (e) { /* ignore */
+      }
+      console.log('[oih-reclassify] 后台重算完成 ' + start + ' ~ ' + end);
+    });
+    return res.json({ ok: true, mode: 'async', jobId: job.id, total });
+  } catch (e) { sendServerError(res, e, { ok: false }); }
+});
+
+// 任务状态轮询：running 时带进度，结束后带结果/错误（保留最后一次状态供前端收尾展示）
+router.get('/refresh-classification/status', auth, gate, superOnly, (req, res) => {
+  try {
+    const j = reclassJob.get();
+    if (!j) return res.json({ ok: true, running: false });
+    return res.json({ ok: true, running: j.status === 'running', job: j });
+  } catch (e) { sendServerError(res, e, { ok: false }); }
 });
 
 module.exports = router;

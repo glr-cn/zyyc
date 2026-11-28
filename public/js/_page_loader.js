@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=215'; // 2026-11-28 → 充值记录第二阶段批次一：按月对账报表（只读聚合 + 快递流水 + 导出）
+  const BUILD_VERSION = 'v=216'; // 2026-11-28 → 「集成查询」新增手动刷新订单分类（按日期范围重跑 carrier/is_shentong/region_class，>2万行后台子进程）
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

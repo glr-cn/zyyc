@@ -924,6 +924,8 @@
           <button id="oihQBtn" style="${BTN_PRIMARY}">🔍 查询</button>
           <button id="oihQReset" style="${BTN_GHOST}">↩ 重置</button>
           <button id="oihQExport" style="${BTN_GHOST}">⬇ 导出</button>
+          <!-- ★ 2026-11-28：手动重新归类（仅超管可见，onclick 时再校验一次） -->
+          <button id="oihQReclass" style="${BTN_GHOST};border-color:#e6a23c;color:#e6a23c;display:none;">🔄 刷新订单分类</button>
         </div>
         <div id="oihQResult"></div>
       </div>`;
@@ -1052,7 +1054,186 @@
       API.download(API_BASE + '/export?' + params().toString(), '订单导入查询.xlsx')
         .catch((e) => toast('导出失败：' + e.message, 'error'));
     };
+    // ★ 2026-11-28：手动重新归类入口（仅超管显示）
+    const reclassBtn = $('#oihQReclass');
+    if (isSuperAdmin()) {
+      reclassBtn.style.display = '';
+      reclassBtn.onclick = () => openReclassDialog(() => { resetCursor(); doQuery(); });
+    }
     doQuery();
+  }
+
+  // =========================================================================
+  // 手动重新归类（2026-11-28）
+  //  · 弹窗：日期范围（复用页面同款 date input）+ 加粗警告 + 操作口令
+  //  · ≤2万行同步返回；>2万行轮询 /refresh-classification/status 进度
+  //  · 409 = 已有任务在跑；failed = 子进程异常（明确报错，不让业务员傻等）
+  // =========================================================================
+  function openReclassDialog(afterDone) {
+    const { box, close } = makeMask(560);
+    box.appendChild(modalHead('🔄 刷新订单分类 · 重新归类', close));
+
+    const body = document.createElement('div');
+    body.style.cssText = 'padding:18px;';
+    const today = new Date();
+    const monthAgo = new Date(today.getTime() - 29 * 86400000);
+    const dstr = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    body.innerHTML = `
+      <div style="background:#fdf6ec;border-left:4px solid #e6a23c;padding:10px 14px;border-radius:4px;
+                  font-size:13px;color:#8a6d3b;line-height:1.8;margin-bottom:16px;">
+        ⚠️ <b>此操作将根据最新的偏远地区和物流规则，重新计算所选日期范围内的订单分类，可能需要几十秒，请耐心等待。</b><br>
+        <b style="color:#c45656;">刷新期间请勿在「偏远地区/物流设置」页修改规则，否则可能导致部分数据使用新旧混合规则计算！</b>
+      </div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px;">
+        <span style="font-size:13px;color:#606266;">日期范围（必填）</span>
+        <input id="__rcStart" type="date" value="${dstr(monthAgo)}" style="padding:6px 8px;border:1px solid #dcdfe6;border-radius:4px;font-size:13px;">
+        <span style="color:#909399;">~</span>
+        <input id="__rcEnd" type="date" value="${dstr(today)}" style="padding:6px 8px;border:1px solid #dcdfe6;border-radius:4px;font-size:13px;">
+        <span id="__rcCount" style="font-size:12px;color:#909399;"></span>
+      </div>
+      <div style="border:1px solid #fbc4c4;background:#fffafa;border-radius:6px;padding:14px;margin-bottom:4px;">
+        <div style="font-size:13px;color:#606266;line-height:1.9;margin-bottom:10px;">
+          此操作会批量改写订单的分类字段，请输入操作口令确认：
+        </div>
+        <input id="__rcPwd" type="password" placeholder="操作口令" autocomplete="off"
+               style="width:100%;padding:8px 11px;border:1px solid #dcdfe6;border-radius:5px;font-size:14px;">
+        <div id="__rcErr" style="color:#f56c6c;font-size:12px;min-height:16px;margin-top:8px;"></div>
+      </div>`;
+    box.appendChild(body);
+
+    const foot = document.createElement('div');
+    foot.style.cssText = 'padding:14px 18px;border-top:1px solid #ebeef5;display:flex;'
+      + 'justify-content:flex-end;gap:10px;';
+    foot.innerHTML = '<button type="button" id="__rcCancel" style="' + BTN_GHOST + '">取消</button>'
+      + '<button type="button" id="__rcGo" style="background:#e6a23c;color:#fff;border:none;'
+      + 'border-radius:4px;padding:8px 20px;font-size:14px;cursor:pointer;">确认更新</button>';
+    box.appendChild(foot);
+
+    const startEl = body.querySelector('#__rcStart');
+    const endEl = body.querySelector('#__rcEnd');
+    const cntEl = body.querySelector('#__rcCount');
+    const pwdEl = body.querySelector('#__rcPwd');
+    const errEl = body.querySelector('#__rcErr');
+    const goBtn = foot.querySelector('#__rcGo');
+    foot.querySelector('#__rcCancel').onclick = close;
+
+    // 日期变化 → 预估行数提示（让业务员知道量级；接口失败静默）
+    let cntTimer = null;
+    const askCount = () => {
+      clearTimeout(cntTimer);
+      cntTimer = setTimeout(() => {
+        const s = startEl.value, e2 = endEl.value;
+        if (!s || !e2 || s > e2) { cntEl.textContent = ''; return; }
+        const p = new URLSearchParams({ start: s, end: e2 });
+        API.get(API_BASE + '/refresh-classification/count?' + p.toString())
+          .then((d) => { cntEl.textContent = d && d.total != null ? ('范围共 ' + fmtNum(d.total) + ' 单' + (d.total > 20000 ? '（将后台执行）' : '')) : ''; })
+          .catch(() => {});
+      }, 300);
+    };
+    startEl.onchange = askCount; endEl.onchange = askCount; askCount();
+
+    goBtn.onclick = async () => {
+      errEl.textContent = '';
+      const s = startEl.value, e2 = endEl.value;
+      if (!s || !e2) { errEl.textContent = '请选择日期范围'; return; }
+      if (s > e2) { errEl.textContent = '开始日期不能晚于结束日期'; return; }
+      const pwd = pwdEl.value;
+      if (!pwd) { errEl.textContent = '请输入操作口令'; return; }
+      goBtn.disabled = true;
+      goBtn.textContent = '提交中…';
+      try {
+        const r = await API.post(API_BASE + '/refresh-classification', { startDate: s, endDate: e2, opPassword: pwd });
+        if (r.noop) {
+          close();
+          toast(r.message || '没有需要刷新的数据', 'info');
+          return;
+        }
+        if (r.mode === 'sync') {
+          close();
+          toast('✅ 刷新完成：共 ' + fmtNum(r.total) + ' 单，更新 ' + fmtNum(r.updated) + ' 单（统计表正在后台重建）', 'success');
+          if (afterDone) afterDone();
+          return;
+        }
+        // async：关弹窗换进度条
+        openReclassProgress(r.jobId, r.total, afterDone, close);
+      } catch (e) {
+        errEl.textContent = e.message || '提交失败';
+        goBtn.disabled = false;
+        goBtn.textContent = '确认更新';
+      }
+    };
+  }
+
+  // 进度弹窗（async 模式轮询；failed 红色醒目提示，绝不傻等）
+  function openReclassProgress(jobId, total, afterDone, parentClose) {
+    if (parentClose) parentClose();
+    const { box, close } = makeMask(560);
+    box.appendChild(modalHead('🔄 正在重新归类', close));
+    const body = document.createElement('div');
+    body.style.cssText = 'padding:22px 18px;';
+    body.innerHTML = `
+      <div id="__rpMsg" style="font-size:14px;color:#303133;margin-bottom:14px;">准备中…</div>
+      <div style="height:10px;background:#e4ecfa;border-radius:5px;overflow:hidden;">
+        <div id="__rpBar" style="height:100%;width:0;background:linear-gradient(90deg,#409eff,#67c23a);
+                                  border-radius:5px;transition:width .25s;"></div>
+      </div>
+      <div id="__rpPct" style="font-size:12px;color:#909399;margin-top:8px;text-align:right;">0%</div>
+      <div id="__rpDetail" style="font-size:12px;color:#909399;margin-top:14px;line-height:1.8;"></div>`;
+    box.appendChild(body);
+    const foot = document.createElement('div');
+    foot.style.cssText = 'padding:14px 18px;border-top:1px solid #ebeef5;display:flex;justify-content:flex-end;';
+    foot.innerHTML = '<button type="button" id="__rpClose" style="' + BTN_GHOST + '">关闭</button>';
+    box.appendChild(foot);
+
+    const msgEl = body.querySelector('#__rpMsg');
+    const barEl = body.querySelector('#__rpBar');
+    const pctEl = body.querySelector('#__rpPct');
+    const detEl = body.querySelector('#__rpDetail');
+    foot.querySelector('#__rpClose').onclick = () => { stop(); close(); };
+
+    let timer = null, stopped = false;
+    const stop = () => { stopped = true; if (timer) { clearInterval(timer); timer = null; } };
+
+    const onDone = (j) => {
+      stop();
+      if (j.status === 'failed') {
+        msgEl.textContent = '❌ 刷新失败：' + (j.error || '子进程异常退出，请稍后重试');
+        msgEl.style.color = '#f56c6c';
+        barEl.style.background = '#f56c6c';
+        barEl.style.width = '100%';
+        pctEl.textContent = '';
+        detEl.textContent = '本次失败不会损坏数据：已完成批次保留，未处理部分未改动，可直接重试。';
+        return;
+      }
+      barEl.style.width = '100%';
+      pctEl.textContent = '100%';
+      msgEl.textContent = '✅ 刷新完成';
+      msgEl.style.color = '#67c23a';
+      detEl.textContent = '统计表正在后台重建，稍后地区分析将展示最新结果。';
+      if (afterDone) afterDone();
+    };
+
+    const poll = async () => {
+      if (stopped) return;
+      try {
+        const s = await API.get(API_BASE + '/refresh-classification/status');
+        if (stopped) return;
+        const j = s.job;
+        if (!j) { stop(); msgEl.textContent = '❌ 任务已丢失（服务可能重启过），请重新提交'; return; }
+        if (j.progress && j.progress.total) {
+          barEl.style.width = j.progress.pct + '%';
+          pctEl.textContent = j.progress.pct + '%';
+          msgEl.textContent = j.message || '正在重算…';
+          detEl.textContent = '已处理 ' + fmtNum(j.progress.processed) + ' / ' + fmtNum(j.progress.total)
+            + ' 单，已更新 ' + fmtNum(j.progress.updated) + ' 单';
+        } else if (j.message) {
+          msgEl.textContent = j.message;
+        }
+        if (j.status !== 'running') onDone(j);
+      } catch (e) { /* 单次失败不终止，继续轮询 */ }
+    };
+    poll();
+    timer = setInterval(poll, 1000);
   }
 
   // =========================================================================
