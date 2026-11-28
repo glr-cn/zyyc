@@ -299,7 +299,7 @@
         + '<button id="stkSearch" class="primary">查询</button><button id="stkExport" class="ghost">导出库存统计</button>'
         + '</div></div>'
         + '<div class="rc-card"><div class="rc-card-title">库存统计（客户 + 快递） <span class="hint">实时汇总：累计充值 − 累计领用</span></div><div id="cusStock"></div></div>'
-        + '<div class="rc-card"><div class="rc-card-title">📅 按月对账报表 <span class="hint">财务结账：期初结余 / 本月充值 / 本月领用 / 期末结余 · 含退款红冲</span></div>'
+        + '<div class="rc-card"><div class="rc-card-title">📅 按月对账报表 <span class="hint">财务结账：期初结余 / 本月充值 / 本月领用 / 期末结余</span></div>'
         + '<div class="rc-filter">'
         + '<label>对账月份 <input id="mnMonth" type="month" value="' + (sub.monthly.month || '') + '"></label>'
         + '<label>或时间段 <span class="drp-wrap" id="mnDrpSlot"></span></label>'
