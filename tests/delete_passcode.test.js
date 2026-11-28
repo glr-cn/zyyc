@@ -121,8 +121,12 @@ test('前端：指定功能统一用随机4位数字验证（4 个删除 + 3 个
   assert.match(oc, /ERP\.promptNumericCode\('清空未归档订单 · 随机数字验证'/, '蟹卡清空未归档订单');
 });
 
-test('口令服务单一来源仍为 BEST，且口令不写入审计/日志', () => {
+test('口令服务单一来源仍回退 BEST，且口令不写入审计/日志', () => {
   const svc = read('src/services/opPasscode.js');
-  assert.match(svc, /process\.env\.ERP_OP_PASSCODE \|\| 'BEST'/);
+  // ★ 2026-11-28 第三批：改为「显式配置优先、非生产回退 BEST、生产缺失即 FATAL」。
+  //   这里断言常量仍以 BEST 作为非生产回退值（不直接匹配 `process.env.X || 'BEST'` 字面量）。
+  assert.match(svc, /CONFIGURED \|\| 'BEST'/, '非生产环境仍回退 BEST');
+  assert.match(svc, /ERP_OP_PASSCODE/, '必须从环境变量读取口令');
+  assert.match(svc, /isProduction\(\)/, '生产环境必须显式配置口令（缺失即 FATAL）');
   assert.match(svc, /不记录进审计日志/);
 });

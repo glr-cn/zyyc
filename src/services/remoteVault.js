@@ -26,6 +26,7 @@ const { pipeline } = require('stream/promises');
 const crypto = require('crypto');
 const { openDatabase } = require('../db/driver');
 const { BIZ_TABLES } = require('../db/restoreGuard');
+const { isProduction, fatalMissingSecret } = require('../utils/env'); // ★ 第三批：生产环境强校验
 
 // ★ 2026-11-23 迁移阿里云后：保险库默认从本机生产站点拉取（走 127.0.0.1 不耗公网流量）；
 //   旧值 https://zuoyong.traesite.cn（TraeSite）已停用。需要指定其它来源用 opts.base 或 ERP_BASE_URL。
@@ -122,7 +123,18 @@ function md5(file) {
 async function pullAndArchive(opts = {}) {
   const base = opts.base || DEFAULT_BASE;
   const user = opts.user || process.env.ERP_USER || 'admin';
-  const pass = opts.pass || process.env.ERP_PASS || 'admin123';
+  // ★ 2026-11-28 第三批：生产环境必须显式提供线上口令（ERP_PASS 或 opts.pass），
+  //   不再回退公开的 admin123。非生产（test/本地）仍回退，保证测试与本地演练可用。
+  const envPass = process.env.ERP_PASS || '';
+  let pass = opts.pass || envPass;
+  if (!pass) {
+    if (isProduction()) {
+      throw fatalMissingSecret('ERP_PASS',
+        '该口令用于「保险库」从线上拉取数据备份。请写入 /etc/light-erp.env 后重启。');
+    }
+    pass = 'admin123';
+    console.warn('[security][WARN] 保险库拉取使用默认口令 admin123（仅限非生产环境）。');
+  }
   const outDir = opts.outDir || path.join(__dirname, '..', '..', 'data', 'vault');
   const keep = Math.max(1, Number(opts.keep) || 7);
   fs.mkdirSync(outDir, { recursive: true });

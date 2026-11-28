@@ -7,11 +7,30 @@
 //  · decrypt 失败返回空串，绝不把密文/异常抛给前端。
 // ============================================================================
 const crypto = require('crypto');
+const { isProduction } = require('../utils/env');
 
 const MAGIC = 'v1';
+const FALLBACK_SECRET = 'light-erp-dev-shop-crypto-fallback-key-2026';
+
+// ★ 2026-11-28 第三批：生产环境禁止使用源码里的公开 fallback 密钥。
+//   原实现 `ERP_JWT_SECRET || 'light-erp-dev-...'`，一旦生产漏配 JWT 密钥，
+//   店铺凭证会用公开字符串加密（等于明文）。这里改为生产直接抛错。
+//   密钥仍然从 ERP_JWT_SECRET 派生，因此【更换 JWT 密钥会导致已有密文无法解密】
+//   ——本校验只在缺失时报错，不改变派生算法，避免破坏存量数据。
+function keySecret() {
+  const s = process.env.ERP_JWT_SECRET;
+  if (s && String(s).length) return s;
+  if (isProduction()) {
+    const err = new Error('[security][FATAL] 生产环境缺少 ERP_JWT_SECRET，无法为店铺凭证派生加密密钥。' +
+      '请写入 /etc/light-erp.env 后重启。如确需放行，设置 ERP_ALLOW_WEAK_SECRETS=1。');
+    err.code = 'ERP_FATAL_MISSING_SECRET';
+    throw err;
+  }
+  return FALLBACK_SECRET;
+}
+
 function getKey() {
-  const secret = process.env.ERP_JWT_SECRET || 'light-erp-dev-shop-crypto-fallback-key-2026';
-  return crypto.createHash('sha256').update(secret, 'utf8').digest();
+  return crypto.createHash('sha256').update(keySecret(), 'utf8').digest();
 }
 
 function encrypt(plain) {
