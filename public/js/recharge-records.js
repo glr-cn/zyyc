@@ -513,10 +513,9 @@
         + '<span class="toolbar-spacer"></span>'
         + '<button id="cusAddLink" class="ghost">⚙️ 客户快递配置</button>'
         + '<button id="cusAddIssue" class="ghost">+ 面单领用</button>'
-        + '<button id="cusAddRecord" class="primary">+ 新增充值</button>'
-        + '<button id="cusExport" class="ghost">导出充值记录</button>'
++ '<button id="cusExport" class="ghost">导出充值记录</button>'
         + '</div></div>'
-        + '<div class="rc-card"><div class="rc-card-title">🎯 选择客户 + 快递 <span class="hint">点选后点「+ 新增充值」，在筛选卡与流水之间展开录入表单</span></div>'
+        + '<div class="rc-card"><div class="rc-card-title">🎯 选择客户 + 快递 <span class="hint">点击即展开录入卡（再点收起，点其他项自动切换）；右上角可维护配置 / 面单领用</span></div>'
         + '<div class="rc-chips" id="cusQuickChips"></div></div>'
         + '<div class="tabs rc-subtabs">'
         + '<button class="tab active" data-sub="recharge">充值记录</button>'
@@ -560,13 +559,13 @@
         + '<hr class="rc-sep">'
         + '</div>'
         + '<div class="rc-card-title" style="margin-bottom:8px">库存统计（客户 + 快递） <span class="hint">实时汇总：累计充值 − 累计领用</span></div><div id="cusStock"></div></div>'
-        + '<div class="rc-card"><div class="rc-card-title">📅 按月对账报表 <span class="hint">财务结账：期初结余 / 本月充值 / 本月领用 / 期末结余</span></div>'
+        + '<div class="rc-card"><div class="rc-card-title">📅 按月对账报表 <span class="hint">财务结账：期初结余 / 本月充值 / 本月领用 / 期末结余 · 选定区间自动生成</span></div>'
         + '<div class="rc-filter">'
         + '<label>对账月份 <input id="mnMonth" type="month" value="' + (sub.monthly.month || '') + '"></label>'
         + '<label>或时间段 <span class="drp-wrap" id="mnDrpSlot"></span></label>'
         + '<label>维度 <select id="mnDim"><option value="customer">客户 + 快递</option><option value="express">快递公司流水</option></select></label>'
-        + '<button id="mnSearch" class="primary">生成对账</button><button id="mnExport" class="ghost">导出 Excel</button>'
-        + '</div><div class="hint" style="margin-top:8px">💡 选择「对账月份」按月结账；或用「时间段」自定义。快递公司无领用记录，仅看充值金额流水。</div>'
+        + '<button id="mnExport" class="ghost">导出 Excel</button>'
+        + '</div><div class="hint" style="margin-top:8px">💡 选择「对账月份」按月结账；或用「时间段」自定义，选定后自动生成。快递公司无领用记录，仅看充值金额流水。</div>'
         + '<div id="mnResult" style="margin-top:12px"></div></div>'
         + '</div>';
       bind();
@@ -575,7 +574,7 @@
       if (mDrp && mDrp.destroy) mDrp.destroy();
       recDrp = makeDrp($(hostEl, 'cusDrpSlot'), st, () => { st.page = 1; loadRecords(); });
       issDrp = makeDrp($(hostEl, 'issDrpSlot'), sub.issue, () => { sub.issue.page = 1; loadIssues(); });
-      mDrp = makeDrp($(hostEl, 'mnDrpSlot'), sub.monthly, () => { /* 对账需点按钮生成，避免切换即请求 */ });
+      mDrp = makeDrp($(hostEl, 'mnDrpSlot'), sub.monthly, () => { syncMonthlyInputs(); loadMonthly(); }); // ★ 日期选定自动生成对账
       Promise.all([loadCustomers(), loadLinks()]).then(() => { loadRecords(); loadIssues(); loadStock(); });
       const mnBox = $(hostEl, 'mnResult');
       if (mnBox) mnBox.innerHTML = emptyState('请选择对账月份或时间段', '选择后点击「生成对账」，财务可导出 Excel 直接发送');
@@ -593,17 +592,24 @@
         };
       });
       $(hostEl, 'cusAddLink').onclick = () => linkManager();
-      // ★ 快捷选择 chips：事件委托绑在容器上（loadLinks 重绘 innerHTML 只换子节点，容器监听不丢）
+      // ★ 即点即录（2026-11-29 客户充值向快递充值看齐）：点客户+快递 chip 高亮并直接展开
+      //   单行内联录入卡；再点同一 chip 收起；点其他 chip 录入卡自动切换重载
       const cusQuick = $(hostEl, 'cusQuickChips');
+      let inlineLinkId = null; // 当前录入卡对应的 客户+快递 配置
       cusQuick.onclick = (ev) => {
         const chip = ev.target.closest('.rc-chip');
         if (!chip) return;
+        const id = chip.dataset.id;
+        if (inlineLinkId === id) { // 再点收起
+          chip.classList.remove('active');
+          inlineLinkId = null;
+          const c = $(hostEl, 'rcInlineFormCus');
+          if (c) c.innerHTML = '';
+          return;
+        }
         cusQuick.querySelectorAll('.rc-chip.active').forEach((c) => c.classList.remove('active'));
-        chip.classList.add('active'); // 高亮反馈 + recordInline 读取此 active 项预填
-      };
-      $(hostEl, 'cusAddRecord').onclick = () => {
-        const active = $(hostEl, 'cusQuickChips') && $(hostEl, 'cusQuickChips').querySelector('.rc-chip.active');
-        if (!active) { toast('请先在上方点选客户快递', 'error'); return; }
+        chip.classList.add('active');
+        inlineLinkId = id;
         recordInline('customer');
       };
       $(hostEl, 'cusAddIssue').onclick = () => issueForm(null);
@@ -656,12 +662,11 @@
       $(hostEl, 'stkExport').onclick = () => doExport({
         customer_id: $(hostEl, 'stkFCustomer').value, carrier: $(hostEl, 'stkFCarrier').value.trim(),
       }, 'stock/export', '充值库存统计.xlsx');
-      // ★ 2026-11-29 即选即搜：日期切换联动刷新（月份输入 change 联动，维度 select 联动）
+      // ★ 2026-11-29 即选即搜：月份/维度/日期切换自动生成对账（原「生成对账」按钮已删除）
       const mnMonth = $(hostEl, 'mnMonth');
       if (mnMonth) mnMonth.onchange = () => { syncMonthlyInputs(); loadMonthly(); };
       const mnDim = $(hostEl, 'mnDim');
       if (mnDim) mnDim.onchange = () => { syncMonthlyInputs(); loadMonthly(); };
-      $(hostEl, 'mnSearch').onclick = () => { syncMonthlyInputs(); loadMonthly(); };
       $(hostEl, 'mnExport').onclick = () => {
         syncMonthlyInputs();
         doExport(monthlyParams(), 'stock/monthly/export',
@@ -710,7 +715,7 @@
           const activeId = prev ? Number(prev.dataset.id) : null;
           quick.innerHTML = st.links.map((l) => '<button type="button" class="rc-chip' + (l.link_id === activeId ? ' active' : '') + '" data-id="' + l.link_id + '" data-price="' + l.current_price + '" data-name="' + esc(l.customer_name + ' · ' + l.carrier) + '">'
             + esc(l.customer_name) + ' · ' + esc(l.carrier) + '<span class="rc-chip-price">¥' + num(l.current_price, 4) + '</span></button>').join('')
-            || emptyState('暂无配置', '点击「⚙️ 客户快递配置」新增');
+            || emptyState('暂无配置', '点击「⚙️ 客户快递配置」新增后，点击 chip 即点即录');
         }
         window.__rcLkReload && window.__rcLkReload();
       } catch (e) { toast(e.message || '加载客户快递配置失败', 'error'); }
@@ -778,7 +783,7 @@
         if (!box) return;
         let html = '';
         if (!r.data || !r.data.length) {
-          html = emptyState('暂无客户充值记录', '暂无数据，点击右上角「+ 新增充值」开始录入');
+          html = emptyState('暂无客户充值记录', '点击上方「客户 + 快递」chip 即点即录，或先在「⚙️ 客户快递配置」里建档');
         } else {
           html = '<table class="grid"><thead><tr><th>充值时间</th><th>客户</th><th>快递</th><th class="num">总金额</th><th class="num">单价(快照)</th>'
             + '<th class="num">充值单号</th><th>截图</th><th>备注</th><th style="width:210px" class="ops-head">操作</th></tr></thead><tbody>'
@@ -1268,7 +1273,8 @@
 
   // ============================================================
   //  内联录入卡片（不弹窗）：在筛选卡与流水之间展开的浅蓝输入卡片
-  //  交互逻辑与 recordForm 弹窗完全一致（解锁/Escape/chips/图片三入口）
+  //  ★ 2026-11-29 客户充值即点即录：单行版——锁定主界面点选的「客户+快递」chip，
+  //    卡内不再平铺 chips；结构与快递批量录入卡对齐（标题栏右侧按钮组 + 只读提示行）
   // ============================================================
   async function recordInline(scope) {
     const containerId = scope === 'express' ? 'rcInlineForm' : 'rcInlineFormCus';
@@ -1277,44 +1283,37 @@
     const scopeName = scope === 'express' ? '快递充值' : '客户充值';
     try {
       container.innerHTML = ''; // 先清空，防止重复展开叠加
-      // 拉数据 + 预选：主界面快捷 chips 区已选中的项
-      let chipsHtml;
-      let preActive = null;
-      if (scope === 'express') {
-        const r = await API.get(BASE + '/companies');
-        preActive = $(host, 'expQuickChips') && $(host, 'expQuickChips').querySelector('.rc-chip.active');
-        const preId = preActive ? preActive.dataset.id : null;
-        chipsHtml = (r.data || []).map((c) => '<button type="button" class="rc-chip' + (preId === String(c.company_id) ? ' active' : '') + '" data-id="' + c.company_id + '" data-price="' + c.current_price + '" data-name="' + esc(c.company_name) + '">'
-          + esc(c.company_name) + '<span class="rc-chip-price">¥' + num(c.current_price, 4) + '</span></button>').join('');
-      } else {
-        const [lr, cr] = await Promise.all([API.get(BASE + '/links'), API.get(BASE + '/customers')]);
-        window.__rcCustomers = cr.data || []; // 预热缓存，供其他表单使用
-        const links = lr.data || [];
-        preActive = $(host, 'cusQuickChips') && $(host, 'cusQuickChips').querySelector('.rc-chip.active');
-        const preId = preActive ? preActive.dataset.id : null;
-        chipsHtml = links.map((l) => '<button type="button" class="rc-chip' + (preId === String(l.link_id) ? ' active' : '') + '" data-id="' + l.link_id + '" data-price="' + l.current_price + '" data-name="' + esc(l.customer_name) + ' · ' + esc(l.carrier) + '">'
-          + esc(l.customer_name) + ' · ' + esc(l.carrier) + '<span class="rc-chip-price">¥' + num(l.current_price, 4) + '</span></button>').join('');
-      }
+      // ★ 锁定主界面 active chip（与快递批量录入卡同一模式：不拉全量、不平铺）
+      const pre = $(host, scope === 'express' ? 'expQuickChips' : 'cusQuickChips')
+        && $(host, scope === 'express' ? 'expQuickChips' : 'cusQuickChips').querySelector('.rc-chip.active');
+      if (!pre) { container.innerHTML = ''; return; } // 无选中（chip 点击即展开，理论不会发生）
+      const linkId = pre.dataset.id;
+      const linkName = pre.dataset.name || pre.textContent.replace(/¥[\d.]+$/, '').trim();
+      const linkPrice = pre.dataset.price;
       const isCustomer = scope === 'customer';
-      const selId = isCustomer ? 'f_link' : 'f_company';
       const dropzoneHtml = '<div class="rc-dropzone full" id="f_dropzone">'
         + '<div class="rc-dz-icon">📎</div>'
         + '<div class="rc-dz-main">点击选择文件，或将图片<b>拖拽至此</b>，或按 <b>Ctrl+V</b> 粘贴</div>'
         + '<div class="rc-dz-sub">支持 JPG / PNG / GIF / WEBP / BMP，≤ 5MB</div>'
         + '</div>';
       container.innerHTML = '<div class="rc-inline-card">'
-        + '<div class="rc-card-title">📝 录入充值 · ' + scopeName + '<button class="close" type="button" id="rcInlineClose" style="margin-left:auto">×</button></div>'
-        + '<div class="rc-field"><span>' + (isCustomer ? '客户+快递 *' : '快递公司 *') + '</span><div class="rc-chips" id="' + selId + '">' + chipsHtml + '</div></div>'
+        + '<div class="rc-card-title">📝 录入充值 · ' + scopeName
+        + '<span style="margin-left:auto;display:inline-flex;gap:8px;align-items:center">'
+        + '<button class="ghost" type="button" id="f_cancel" style="margin:0">取消</button>'
+        + '<button class="primary" type="button" id="f_save" style="margin:0">确认添加</button>'
+        + '<button class="close" type="button" id="rcInlineClose" title="收起录入卡">×</button>'
+        + '</span></div>'
+        + '<div class="rc-field"><span>当前录入' + (isCustomer ? '客户+快递' : '快递公司') + '</span><div class="rc-price-hint" id="f_link_lock" style="font-weight:600;font-size:14px">'
+        + (isCustomer ? '👤 ' : '📦 ') + esc(linkName) + '（当前单价 ¥' + num(Number(linkPrice), 4) + '，可解锁修改）</div></div>'
         + field('充值时间 *', '<input id="f_time" type="datetime-local" value="' + nowLocal() + '">')
         + field('充值单号 *', '<input id="f_count" type="number" step="1" min="1" placeholder="请填写购买的面单号数量（正整数）">')
-        + field('单价（点击可解锁修改）', '<input id="f_price" type="number" step="0.0001" min="0.0001" readonly placeholder="选中快递后自动填入，点击解锁可改">'
+        + field('单价（点击可解锁修改）', '<input id="f_price" type="number" step="0.0001" min="0.0001" readonly placeholder="自动填入当前价，点击解锁可改">'
           + '<div class="rc-price-hint" id="f_price_hint">🔒 只读 · 单击输入框解锁修改</div>')
         + '<div class="rc-calc full">总金额（单号 × 单价） = ¥<b id="f_calc">0.00</b></div>'
         + field('打款截图', '<input id="f_image" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" style="display:none">' + dropzoneHtml)
         + '<div class="rc-preview full" id="f_preview"></div>'
         + field('备注', '<textarea id="f_remark"></textarea>')
         + '<div class="err full" style="display:none"></div>'
-        + '<div class="mg-toolbar" style="margin-bottom:0"><button class="ghost" type="button" id="f_cancel">取消</button><button class="primary" type="button" id="f_save">保存</button></div>'
         + '</div>';
 
       // 平滑滚动到表单，确保用户看得到刚展开的录入卡片
@@ -1322,7 +1321,6 @@
 
       const countEl = container.querySelector('#f_count');
       const priceEl = container.querySelector('#f_price');
-      const chipsEl = container.querySelector('#' + selId);
       const calcEl = container.querySelector('#f_calc');
       const preview = container.querySelector('#f_preview');
       const errEl = container.querySelector('.err');
@@ -1341,11 +1339,14 @@
       container.querySelector('#rcInlineClose').onclick = collapse;
       container.querySelector('#f_cancel').onclick = collapse;
 
-      // ---- 与弹窗一致的核心交互 ----
+      // ---- 锁定的客户+快递（只读提示行携带 dataset，供保存与 Esc 锁回取值）----
+      const lockEl = container.querySelector('#f_link_lock');
+      lockEl.dataset.id = linkId;
+      lockEl.dataset.price = linkPrice;
+      lockEl.dataset.name = linkName;
       function currentPrice() {
         if (priceEl && priceEl.value.trim()) return Number(priceEl.value);
-        const active = chipsEl && chipsEl.querySelector('.rc-chip.active');
-        return active ? Number(active.dataset.price || 0) : 0;
+        return Number(lockEl.dataset.price || 0);
       }
       function recalc() {
         const c = Number(countEl.value), p = currentPrice();
@@ -1355,27 +1356,12 @@
       priceEl.onclick = function () { this.removeAttribute('readonly'); this.focus(); this.select(); };
       priceEl.oninput = recalc;
       priceEl.onkeydown = function (e) {
-        if (e.key === 'Escape') {
-          const active = chipsEl.querySelector('.rc-chip.active');
-          this.value = active ? (Number(active.dataset.price || 0) || '') : '';
+        if (e.key === 'Escape') { // 锁回当前配置默认价并重算
+          this.value = Number(lockEl.dataset.price || 0) || '';
           this.setAttribute('readonly', '');
           recalc();
         }
       };
-      chipsEl.onclick = (ev) => {
-        const chip = ev.target.closest('.rc-chip');
-        if (!chip) return;
-        chipsEl.querySelectorAll('.rc-chip.active').forEach((c) => c.classList.remove('active'));
-        chip.classList.add('active');
-        priceEl.value = Number(chip.dataset.price || 0);
-        priceEl.setAttribute('readonly', ''); // 重新锁回只读，防误改
-        recalc();
-      };
-      // 预选 chip 时自动带出单价（与点击 chips 一致）
-      if (preActive) {
-        priceEl.value = Number(preActive.dataset.price || 0);
-        recalc();
-      }
       recalc();
 
       function handleImageFile(f) {
@@ -1433,7 +1419,7 @@
       }
       document.addEventListener('paste', onPaste);
 
-      // ---- 保存（校验链与弹窗一致）----
+      // ---- 确认添加（校验链与弹窗一致；客户/快递由锁定的只读提示行携带）----
       container.querySelector('#f_save').onclick = async () => {
         errEl.style.display = 'none';
         const countRaw = countEl.value.trim();
@@ -1441,18 +1427,17 @@
         const price = currentPrice();
         const time = (container.querySelector('#f_time').value || '').replace('T', ' ');
         if (!(Number.isInteger(count) && count > 0)) { errEl.textContent = '充值单号必须为正整数'; errEl.style.display = 'block'; return; }
-        if (!(price > 0)) { errEl.textContent = '请先点选' + (isCustomer ? '客户快递配置' : '快递公司') + '，或解锁单价手动填写大于 0 的值'; errEl.style.display = 'block'; return; }
+        if (!(price > 0)) { errEl.textContent = '单价必须大于 0：可点击单价输入框解锁修改'; errEl.style.display = 'block'; return; }
         if (!time) { errEl.textContent = '请填写充值时间'; errEl.style.display = 'block'; return; }
         const tErr = timeCalendarError(time);
         if (tErr) { errEl.textContent = tErr; errEl.style.display = 'block'; container.querySelector('#f_time').classList.add('st-qty-invalid'); return; }
-        const activeChip = chipsEl.querySelector('.rc-chip.active');
-        if (!activeChip) { errEl.textContent = '请先点选' + (isCustomer ? '客户快递配置' : '快递公司'); errEl.style.display = 'block'; return; }
+        if (!lockEl || !lockEl.dataset.id) { errEl.textContent = '录入卡未锁定' + (isCustomer ? '客户快递' : '快递公司') + '，请重新点击顶部 chip'; errEl.style.display = 'block'; return; }
 
         const fd = new FormData();
         fd.append('scope', scope);
-        fd.append(isCustomer ? 'link_id' : 'company_id', activeChip.dataset.id);
+        fd.append(isCustomer ? 'link_id' : 'company_id', lockEl.dataset.id);
         fd.append('waybill_count', count);
-        fd.append('unit_price', priceEl && priceEl.value.trim() ? priceEl.value.trim() : '');
+        fd.append('unit_price', priceEl && priceEl.value.trim() ? priceEl.value.trim() : ''); // 空串=后端取当前价
         fd.append('recharge_time', time);
         fd.append('remark', container.querySelector('#f_remark').value.trim());
         if (pickedFile) fd.append('image', pickedFile);
@@ -1466,7 +1451,7 @@
           toast('已保存，充值 ' + count + ' 个单号' + (r && r.data && r.data.amount != null ? '，总金额 ¥' + amt(r.data.amount) : ''));
         } catch (e) {
           errEl.textContent = e.message || '保存失败'; errEl.style.display = 'block';
-          btn.disabled = false; btn.textContent = '保存';
+          btn.disabled = false; btn.textContent = '确认添加';
         }
       };
     } catch (e) {
