@@ -27,6 +27,11 @@ ok(/\.rc-del'\)\.onclick = \(\) => \{\s*row\.remove\(\);\s*recalcAll\(\);/.test(
 // ⑥ 即点即录：点快递公司 chip 直接展开录入卡（无 +新增充值 按钮）
 ok(!src.includes('expAddRecord'), '+ 新增充值按钮已移除（即点即录）');
 ok(/inlineCompanyId === id[\s\S]{0,400}recordInlineBatch\(\)/.test(src), '点公司 chip → recordInlineBatch（再点收起）');
+// ⑥b 录入卡锁定单公司：卡内不得再平铺快递 chips（用户 2026-11-29 红框反馈）
+ok(!/id="b_company">' \+ chipsHtml/.test(src), '卡内快递 chips 平铺区已移除');
+ok(/当前录入快递/.test(src) && /当前单价/.test(src), '改为只读提示行「当前录入快递 + 当前单价」');
+ok(!/companies\.map\(\(c\) => '<button type="button" class="rc-chip multi/.test(src), 'recordInlineBatch 不再拉全量 companies 平铺按钮');
+ok(/await loadBoundShops\(\);/.test(src), '展开即按锁定公司自动加载店铺行（无参调用）');
 // ⑦ 录入卡自动列绑定店铺行（loadBoundShops 直接 addRow，不经勾选）
 ok(/shops\.forEach\(\(s\) => addRow\(s\)\)/.test(src), 'loadBoundShops 自动为每个绑定店铺生成行');
 // ⑧ 金额统一 1 位小数（amt）用于行金额/合计/toast/流水金额列
