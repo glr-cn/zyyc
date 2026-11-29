@@ -31,6 +31,14 @@
     const pad = (x) => String(x).padStart(2, '0');
     return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
   }
+  // ---------- 通用：防抖（即选即搜关键字输入，2026-11-29 交互升级） ----------
+  // 返回防抖后的函数；表单销毁时调用 .cancel() 清掉挂起的定时器，避免对已卸载 DOM 发请求
+  function debounce(fn, wait) {
+    let t = null;
+    const d = function () { const args = arguments, self = this; clearTimeout(t); t = setTimeout(() => fn.apply(self, args), wait); };
+    d.cancel = () => clearTimeout(t);
+    return d;
+  }
   function timeCalendarError(v) {
     const d = String(v || '').slice(0, 10);
     if (!d) return '';
@@ -82,8 +90,8 @@
       '.rc-filter label{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--muted);}',
       '.rc-filter input,.rc-filter select{padding:7px 10px;border:1px solid var(--line);border-radius:6px;min-width:150px;}',
       '.rc-filter .drp-wrap{min-width:250px;}',
-      '.rc-empty{padding:34px 12px;text-align:center;color:var(--muted);}',
-      '.rc-empty-icon{font-size:34px;line-height:1;margin-bottom:10px;opacity:.65;}',
+      '.rc-empty{padding:18px 12px;text-align:center;color:var(--muted);}',
+      '.rc-empty-icon{font-size:30px;line-height:1;margin-bottom:6px;opacity:.65;}',
       '.rc-empty-text{font-size:14px;color:var(--text);margin-bottom:4px;}',
       '.rc-empty-hint{font-size:13px;color:var(--muted);}',
       '.rc-ops{white-space:nowrap;}',
@@ -115,6 +123,10 @@
       '.rc-dropzone .rc-dz-sub{font-size:12px;opacity:.8;margin-top:2px;}',
       // ★ 数据面板分隔线（查询筛选 ↑ / 数据列表 ↓ 合并在同一卡片内）
       '.rc-sep{border:none;border-top:1px solid var(--line);margin:12px 0;}',
+      // ★ 2026-11-29 即选即搜改造：筛选区=数据工具栏（贴表头，去大标题）；分隔线贴近表格
+      '.rc-toolbar{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px;}',
+      '.rc-toolbar .rc-sep{width:100%;margin:4px 0 10px;}',
+      '.rc-toolbar .hint-sp{flex:1;}',
       // ★ 表格融入卡片外壳（2026-11-29 视觉双卡修复）：.grid 自带外框+圆角，
       //   套在 rc-card 内形成"卡中卡"双线缝隙 —— 卡内一律去自身外框
       '.rc-card .grid{border:none;border-radius:0;background:transparent;}',
@@ -149,6 +161,7 @@
   function createExpress(hostEl) {
     const st = { companies: [], shops: [], q: '', dateFrom: '', dateTo: '', dateMode: 'day', companyId: '', shopId: '', page: 1, pageSize: 20, total: 0 };
     let drp = null;
+    let expQDeb = null; // 关键字防抖句柄（shell 重绘时 cancel 旧定时器）
 
     function shell() {
       hostEl.innerHTML = ''
@@ -164,16 +177,18 @@
         + '<button id="expAddCompanySub" class="ghost" style="margin-left:6px">⚙️ 快递公司</button></div>'
         + '<div class="rc-chips" id="expQuickChips"></div></div>'
         + '<div id="rcInlineForm"></div>'
-        + '<div class="rc-card"><div class="rc-card-title">查询筛选</div>'
-        + '<div class="rc-filter">'
+        // ★ 2026-11-29 即选即搜：去「查询筛选」大标题，筛选控件=表格顶部数据工具栏；
+        //   去「查询」按钮（select change / 日期联动 / 关键字 400ms 防抖实时刷新），仅留重置与导出
+        + '<div class="rc-card">'
+        + '<div class="rc-toolbar">'
         + '<label>快递公司 <select id="expFCompany"><option value="">全部</option></select></label>'
         + '<label>店铺 <select id="expFShop"><option value="">全部</option><option value="none">未指定</option></select></label>'
         + '<label>充值时间 <span class="drp-wrap" id="expDrpSlot"></span></label>'
-        + '<label>关键字 <input id="expFQ" placeholder="公司/备注"></label>'
-        + '<button id="expSearch" class="primary">查询</button><button id="expReset" class="ghost">重置</button>'
-        + '</div>'
-        // ★ 查询筛选与数据列表合并为同一数据面板卡片（用户 2026-11-29：两张卡割裂感强）
+        + '<label>关键字 <input id="expFQ" placeholder="公司/备注（输入后自动搜索）"></label>'
+        + '<span class="hint-sp"></span>'
+        + '<button id="expReset" class="ghost">重置</button><button id="expExport" class="ghost">导出 Excel</button>'
         + '<hr class="rc-sep">'
+        + '</div>'
         + '<div class="rc-card-title" style="margin-bottom:8px">充值记录 <span class="hint" id="expCount"></span></div>'
         + '<div id="expRecords"></div></div>';
       bind();
@@ -209,12 +224,16 @@
         inlineCompanyId = id;
         recordInlineBatch();
       };
-      $(hostEl, 'expSearch').onclick = () => {
-        st.companyId = $(hostEl, 'expFCompany').value;
-        st.shopId = $(hostEl, 'expFShop').value;
-        st.q = $(hostEl, 'expFQ').value.trim();
-        st.page = 1; loadRecords();
-      };
+      // ★ 即选即搜（2026-11-29）：select change 直接刷新；关键字 400ms 防抖；
+      //   任何条件变更页码强制回第 1 页；原「查询」按钮已删除
+      const expFCompany = $(hostEl, 'expFCompany');
+      if (expFCompany) expFCompany.onchange = () => { st.companyId = expFCompany.value; st.page = 1; loadRecords(); };
+      const expFShop = $(hostEl, 'expFShop');
+      if (expFShop) expFShop.onchange = () => { st.shopId = expFShop.value; st.page = 1; loadRecords(); };
+      if (expQDeb) expQDeb.cancel();
+      expQDeb = debounce(() => { st.q = ($(hostEl, 'expFQ').value || '').trim(); st.page = 1; loadRecords(); }, 400);
+      const expFQ = $(hostEl, 'expFQ');
+      if (expFQ) expFQ.oninput = expQDeb;
       $(hostEl, 'expReset').onclick = () => {
         st.companyId = ''; st.shopId = ''; st.dateFrom = ''; st.dateTo = ''; st.q = ''; st.page = 1;
         $(hostEl, 'expFCompany').value = ''; $(hostEl, 'expFShop').value = ''; $(hostEl, 'expFQ').value = '';
@@ -481,6 +500,7 @@
       monthly: { mode: 'month', month: '', dateFrom: '', dateTo: '', dateMode: 'day', dim: 'customer' },
     };
     let recDrp = null, issDrp = null, mDrp = null;
+    let cusQDeb = null, issCarDeb = null, stkCarDeb = null; // 关键字/快递输入防抖句柄
 
     function shell() {
       hostEl.innerHTML = ''
@@ -500,38 +520,41 @@
         + '<button class="tab" data-sub="stock">库存统计</button>'
         + '</div>'
         + '<div id="cusSubRecharge" class="rc-panel">'
-        + '<div class="rc-card"><div class="rc-card-title">查询筛选</div><div class="rc-filter">'
+        // ★ 2026-11-29 即选即搜：去「查询筛选」大标题与「查询」按钮，筛选控件=数据工具栏
+        + '<div class="rc-card">'
+        + '<div class="rc-toolbar">'
         + '<label>客户 <select id="cusFCustomer"><option value="">全部</option></select></label>'
         + '<label>快递 <select id="cusFLink"><option value="">全部</option></select></label>'
         + '<label>充值时间 <span class="drp-wrap" id="cusDrpSlot"></span></label>'
-        + '<label>关键字 <input id="cusFQ" placeholder="客户/快递/备注"></label>'
-        + '<button id="cusSearch" class="primary">查询</button><button id="cusReset" class="ghost">重置</button>'
+        + '<label>关键字 <input id="cusFQ" placeholder="客户/快递/备注（输入后自动搜索）"></label>'
+        + '<span class="hint-sp"></span>'
+        + '<button id="cusReset" class="ghost">重置</button><button id="cusExport" class="ghost">导出充值记录</button>'
+        + '<hr class="rc-sep">'
         + '</div>'
         + '<div id="rcInlineFormCus"></div>'
-        // ★ 查询筛选与数据列表合并为同一数据面板卡片
-        + '<hr class="rc-sep">'
         + '<div class="rc-card-title" style="margin-bottom:8px">客户充值记录 <span class="hint" id="cusCount"></span></div><div id="cusRecords"></div></div>'
         + '</div>'
         + '<div id="cusSubIssue" class="rc-panel" style="display:none;">'
-        + '<div class="rc-card"><div class="rc-card-title">查询筛选</div><div class="rc-filter">'
+        + '<div class="rc-card">'
+        + '<div class="rc-toolbar">'
         + '<label>客户 <select id="issFCustomer"><option value="">全部</option></select></label>'
-        + '<label>快递 <input id="issFCarrier" placeholder="快递名称"></label>'
+        + '<label>快递 <input id="issFCarrier" placeholder="快递名称（输入后自动搜索）"></label>'
         + '<label>领用时间 <span class="drp-wrap" id="issDrpSlot"></span></label>'
-        + '<button id="issSearch" class="primary">查询</button><button id="issReset" class="ghost">重置</button>'
-        + '<button id="issExport" class="ghost">导出</button>'
-        + '</div>'
-        // ★ 合并为同一数据面板卡片
+        + '<span class="hint-sp"></span>'
+        + '<button id="issReset" class="ghost">重置</button><button id="issExport" class="ghost">导出</button>'
         + '<hr class="rc-sep">'
+        + '</div>'
         + '<div class="rc-card-title" style="margin-bottom:8px">面单领用记录 <span class="hint" id="issCount"></span></div><div id="cusIssues"></div></div>'
         + '</div>'
         + '<div id="cusSubStock" class="rc-panel" style="display:none;">'
-        + '<div class="rc-card"><div class="rc-card-title">查询筛选</div><div class="rc-filter">'
+        + '<div class="rc-card">'
+        + '<div class="rc-toolbar">'
         + '<label>客户 <select id="stkFCustomer"><option value="">全部</option></select></label>'
-        + '<label>快递 <input id="stkFCarrier" placeholder="快递名称"></label>'
-        + '<button id="stkSearch" class="primary">查询</button><button id="stkExport" class="ghost">导出库存统计</button>'
-        + '</div>'
-        // ★ 合并为同一数据面板卡片
+        + '<label>快递 <input id="stkFCarrier" placeholder="快递名称（输入后自动搜索）"></label>'
+        + '<span class="hint-sp"></span>'
+        + '<button id="stkReset" class="ghost">重置</button><button id="stkExport" class="ghost">导出库存统计</button>'
         + '<hr class="rc-sep">'
+        + '</div>'
         + '<div class="rc-card-title" style="margin-bottom:8px">库存统计（客户 + 快递） <span class="hint">实时汇总：累计充值 − 累计领用</span></div><div id="cusStock"></div></div>'
         + '<div class="rc-card"><div class="rc-card-title">📅 按月对账报表 <span class="hint">财务结账：期初结余 / 本月充值 / 本月领用 / 期末结余</span></div>'
         + '<div class="rc-filter">'
@@ -580,12 +603,15 @@
         recordInline('customer');
       };
       $(hostEl, 'cusAddIssue').onclick = () => issueForm(null);
-      $(hostEl, 'cusSearch').onclick = () => {
-        st.customerId = $(hostEl, 'cusFCustomer').value;
-        st.linkId = $(hostEl, 'cusFLink').value;
-        st.q = $(hostEl, 'cusFQ').value.trim();
-        st.page = 1; loadRecords();
-      };
+      // ★ 即选即搜（2026-11-29）：select change 直接刷新；关键字 400ms 防抖；页码强制回 1
+      const cusFCustomer = $(hostEl, 'cusFCustomer');
+      if (cusFCustomer) cusFCustomer.onchange = () => { st.customerId = cusFCustomer.value; st.page = 1; loadRecords(); };
+      const cusFLink = $(hostEl, 'cusFLink');
+      if (cusFLink) cusFLink.onchange = () => { st.linkId = cusFLink.value; st.page = 1; loadRecords(); };
+      if (cusQDeb) cusQDeb.cancel();
+      cusQDeb = debounce(() => { st.q = ($(hostEl, 'cusFQ').value || '').trim(); st.page = 1; loadRecords(); }, 400);
+      const cusFQ = $(hostEl, 'cusFQ');
+      if (cusFQ) cusFQ.oninput = cusQDeb;
       $(hostEl, 'cusReset').onclick = () => {
         st.customerId = ''; st.linkId = ''; st.dateFrom = ''; st.dateTo = ''; st.q = ''; st.page = 1;
         ['cusFCustomer', 'cusFLink', 'cusFQ'].forEach((id) => { const e = $(hostEl, id); if (e) e.value = ''; });
@@ -596,11 +622,12 @@
         scope: 'customer', customer_id: st.customerId, link_id: st.linkId,
         dateFrom: st.dateFrom, dateTo: st.dateTo, q: st.q,
       }, 'records/export', '客户充值记录.xlsx');
-      $(hostEl, 'issSearch').onclick = () => {
-        sub.issue.customerId = $(hostEl, 'issFCustomer').value;
-        sub.issue.carrier = $(hostEl, 'issFCarrier').value.trim();
-        sub.issue.page = 1; loadIssues();
-      };
+      const issFCustomer = $(hostEl, 'issFCustomer');
+      if (issFCustomer) issFCustomer.onchange = () => { sub.issue.customerId = issFCustomer.value; sub.issue.page = 1; loadIssues(); };
+      if (issCarDeb) issCarDeb.cancel();
+      issCarDeb = debounce(() => { sub.issue.carrier = ($(hostEl, 'issFCarrier').value || '').trim(); sub.issue.page = 1; loadIssues(); }, 400);
+      const issFCarrier = $(hostEl, 'issFCarrier');
+      if (issFCarrier) issFCarrier.oninput = issCarDeb;
       $(hostEl, 'issReset').onclick = () => {
         ['issFCustomer', 'issFCarrier'].forEach((id) => { const e = $(hostEl, id); if (e) e.value = ''; });
         sub.issue.customerId = ''; sub.issue.carrier = ''; sub.issue.dateFrom = ''; sub.issue.dateTo = ''; sub.issue.page = 1;
@@ -611,10 +638,25 @@
         customer_id: sub.issue.customerId, carrier: sub.issue.carrier,
         dateFrom: sub.issue.dateFrom, dateTo: sub.issue.dateTo,
       }, 'issues/export', '面单领用记录.xlsx');
-      $(hostEl, 'stkSearch').onclick = () => loadStock();
+      const stkFCustomer = $(hostEl, 'stkFCustomer');
+      if (stkFCustomer) stkFCustomer.onchange = () => loadStock(); // 库存无分页，无页码重置
+      if (stkCarDeb) stkCarDeb.cancel();
+      stkCarDeb = debounce(() => loadStock(), 400);
+      const stkFCarrier = $(hostEl, 'stkFCarrier');
+      if (stkFCarrier) stkFCarrier.oninput = stkCarDeb;
+      $(hostEl, 'stkReset').onclick = () => {
+        const a = $(hostEl, 'stkFCustomer'); if (a) a.value = '';
+        const b = $(hostEl, 'stkFCarrier'); if (b) b.value = '';
+        loadStock();
+      };
       $(hostEl, 'stkExport').onclick = () => doExport({
         customer_id: $(hostEl, 'stkFCustomer').value, carrier: $(hostEl, 'stkFCarrier').value.trim(),
       }, 'stock/export', '充值库存统计.xlsx');
+      // ★ 2026-11-29 即选即搜：日期切换联动刷新（月份输入 change 联动，维度 select 联动）
+      const mnMonth = $(hostEl, 'mnMonth');
+      if (mnMonth) mnMonth.onchange = () => { syncMonthlyInputs(); loadMonthly(); };
+      const mnDim = $(hostEl, 'mnDim');
+      if (mnDim) mnDim.onchange = () => { syncMonthlyInputs(); loadMonthly(); };
       $(hostEl, 'mnSearch').onclick = () => { syncMonthlyInputs(); loadMonthly(); };
       $(hostEl, 'mnExport').onclick = () => {
         syncMonthlyInputs();

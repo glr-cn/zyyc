@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=236'; // 2026-11-29 → 充值记录页视觉双卡修复：卡内 .grid 去外框融入卡片 + 快递分页容器与 cus/iss 统一
+  const BUILD_VERSION = 'v=237'; // 2026-11-29 → 充值记录页即选即搜改造：去查询按钮/select change+400ms防抖实时刷新/去筛选大标题数据工具栏/空状态贴紧工具栏
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {
