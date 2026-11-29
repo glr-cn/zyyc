@@ -57,6 +57,15 @@ ok(!/expAddRecord|btnAddRecord/.test(src), '无已删按钮（+新增充值）�
 ok(/const seq = \+\+loadSeq;[\s\S]{0,400}if \(seq !== loadSeq\) return;/.test(src), 'loadBoundShops 竞态序号防护');
 // ⑨ 汇总逻辑监听行变化：recalcAll 遍历全部 .rc-batch-row
 ok(/function recalcAll\(\) \{[\s\S]{0,120}querySelectorAll\('\.rc-batch-row'\)[\s\S]{0,400}#b_nrows[\s\S]{0,200}#b_tcount[\s\S]{0,200}#b_tamount/.test(src), 'recalcAll 汇总行数/总单号/总金额');
+// ⑩ 空行跳过 + 二次确认（2026-11-29 财务反馈：某店铺今天没充值不该拦整批）
+ok(/skipped\+\+; continue;/ .test(src), '批量保存：单号空/0 的行跳过计数（skipped++）而非整批拦截');
+ok(/请至少填写一行有效的充值单号/.test(src), '全部为空/0 时前端提示「请至少填写一行有效的充值单号」');
+ok(/有 ' \+ skipped \+ ' 行未填写或填为 0，将被跳过且不会保存，是否继续？/.test(src), '部分行被跳过时二次确认文案');
+ok(/if \(ok\) collapse\(\);/.test(src), '客户单行：单号空/0 确认跳过后直接收起表单（不发请求）');
+// ⑪ 合计位置：紧贴明细行（#b_rows）下方，截图/备注在其后
+//   （注意：b_dropzone 首次出现在模板前的 dropzoneHtml 变量里，比较须用模板内的锚点）
+ok(src.indexOf('rc-batch-total full') > src.indexOf('<div id="b_rows">')
+  && src.indexOf('rc-batch-total full') < src.indexOf("field('打款截图（整批共用）'"), '合计条位于明细行与打款截图之间');
 
 // ⑧ 数值公式行为验证（与页面 JS 同构）
 function rowAmount(cRaw, pRaw, dPrice) {
@@ -68,6 +77,10 @@ assert.strictEqual(rowAmount('500', '2.4000', 2.4), 1200, '500×2.4=1200');
 assert.strictEqual(rowAmount('500', '', 2.4), 1200, '空单价回退默认价');
 assert.strictEqual(rowAmount('', '2.4', 2.4), 0, '空单号为 0');
 ok(true, '公式行为：500 × 2.4000 = ¥1200.00；空单价回退默认价；空单号计 0');
+function keepRow(cRaw) { const c = Number(String(cRaw).trim()); return Number.isInteger(c) && c > 0; }
+assert.strictEqual(['500', '', '0', '200'].filter(keepRow).length, 2, '["500","","0","200"] 过滤后剩 2 行');
+assert.deepStrictEqual(['', '0', ' 0 '].filter(keepRow), [], '全空/0 → 过滤后为空 → 阻断保存');
+ok(true, '空行过滤行为：空串/0/空白跳过，有效行保留');
 
 console.log(failures === 0 ? '\n✅ 批量录入行计算回归全部通过' : '\n❌ ' + failures + ' 项失败');
 process.exit(failures === 0 ? 0 : 1);

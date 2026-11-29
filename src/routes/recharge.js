@@ -268,7 +268,12 @@ router.post('/records/batch', upload.single('image'), (req, res) => {
     if (!Array.isArray(rows) || rows.length === 0) {
       const e = new Error('批量录入至少需要一行数据'); e.code = 400; throw e;
     }
-    if (rows.length > 50) { const e = new Error('单次批量最多 50 行'); e.code = 400; throw e; }
+    if (rows.length > 50) { const e = new Error('单次批量最多 50 行'); e.code = 400; throw e; }    // ★ 财务反馈：某店铺今天没充值（单号留空/0）是常态 —— 后端同口径过滤
+    //   waybill_count <= 0 的行，全部过滤后为空才 400（与前端"跳过空行+二次确认"对齐）
+    rows = rows.filter((r) => r && Number(r.waybill_count) > 0);
+    if (rows.length === 0) {
+      const e = new Error('请至少填写一行有效的充值单号'); e.code = 400; throw e;
+    }
     db.exec('BEGIN IMMEDIATE');
     const created = [];
     try {

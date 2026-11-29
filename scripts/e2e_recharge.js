@@ -52,6 +52,24 @@ async function main() {
   // 1. 创建快递公司
   const c1 = await post('/api/recharge/companies', { company_name: 'E2E快递', current_price: 1 });
   assert.ok(c1.company_id);
+  // 1b. 批量录入空行过滤（2026-11-29 财务反馈：单号空/0 跳过，全空 400）
+  //   /records/batch 挂 upload.single('image')，只收 multipart —— 与前端 FormData 同构发送
+  const postForm = async (url, fd) => {
+    const r = await fetch(base + url, { method: 'POST', headers: { 'X-ERP-Token': token }, body: fd });
+    const j = await r.json().catch(() => ({})); return { ok: r.ok, status: r.status, j };
+  };
+  const mkBatchFd = (rows) => { const fd = new FormData(); fd.append('rows', JSON.stringify(rows)); return fd; };
+  const b1 = await postForm('/api/recharge/records/batch', mkBatchFd([
+    { company_id: c1.company_id, waybill_count: 0, recharge_time: '2026-11-28 09:00' },
+    { company_id: c1.company_id, waybill_count: 7, recharge_time: '2026-11-28 09:00' },
+    { company_id: c1.company_id, waybill_count: '', recharge_time: '2026-11-28 09:00' },
+  ]));
+  assert.ok(b1.ok, '部分空行批量应成功：' + JSON.stringify(b1.j));
+  assert.equal(b1.j.records.length, 1, '0/空单号行被过滤，只落 1 行');
+  assert.equal(b1.j.records[0].waybill_count, 7);
+  const bAllEmpty = await postForm('/api/recharge/records/batch', mkBatchFd([{ company_id: c1.company_id, waybill_count: 0, recharge_time: '2026-11-28 09:00' }]));
+  assert.ok(!bAllEmpty.ok && bAllEmpty.status === 400, '全空行应 400');
+  assert.match(bAllEmpty.j.error || bAllEmpty.j.message || '', /至少填写一行有效/, '全空行 400 文案');
   // 2. 创建充值记录（录单号 5 个 × 单价 1 → 金额反算 5.00）
   const r1 = await post('/api/recharge/records', { scope: 'express', company_id: c1.company_id, waybill_count: 5, recharge_time: '2026-11-28 09:00', remark: 'e2e' });
   assert.equal(r1.waybill_count, 5);
@@ -89,7 +107,7 @@ async function main() {
   assert.equal(mnRow.month_issue, 30, '本月领用 30');
   assert.equal(mnRow.closing, 70, '期末 = 100 - 30 = 70');
   const mnExp = mn.express.find((x) => x.company_name === 'E2E快递');
-  assert.equal(mnExp.month_amount, 11, '快递公司本月充值金额 = 5 + 6（反算金额）');
+  assert.equal(mnExp.month_amount, 18, '快递公司本月充值金额 = 5 + 6 + 7（反算金额，含批量过滤后落库的行）');
   // 6c. 月报导出 Excel（双 Sheet）
   const mnr = await fetch(base + '/api/recharge/stock/monthly/export?month=2026-11', { headers: H });
   assert.equal(mnr.status, 200);

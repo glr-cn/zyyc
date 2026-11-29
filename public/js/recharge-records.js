@@ -1426,7 +1426,12 @@
         const count = Number(countRaw);
         const price = currentPrice();
         const time = (container.querySelector('#f_time').value || '').replace('T', ' ');
-        if (!(Number.isInteger(count) && count > 0)) { errEl.textContent = '充值单号必须为正整数'; errEl.style.display = 'block'; return; }
+        // ★ 财务反馈：单号留空/0 常见于「点开看看又不想录」——弹确认后直接收起，不发请求
+        if (!(Number.isInteger(count) && count > 0)) {
+          const ok = await confirmDialog('跳过本次录入', '当前单号为空或为 0，确认跳过录入？');
+          if (ok) collapse();
+          return;
+        }
         if (!(price > 0)) { errEl.textContent = '单价必须大于 0：可点击单价输入框解锁修改'; errEl.style.display = 'block'; return; }
         if (!time) { errEl.textContent = '请填写充值时间'; errEl.style.display = 'block'; return; }
         const tErr = timeCalendarError(time);
@@ -1503,11 +1508,12 @@
         + '<div class="rc-field"><span>当前录入快递</span><div class="rc-price-hint" id="b_company" style="font-weight:600;font-size:14px">📦 '
         + esc(companyName) + '（当前单价 ¥' + num(Number(companyPrice), 4) + '，店铺行单价默认取此价，可解锁修改）</div></div>'
         + field('充值时间 *（整批共用）', '<input id="b_time" type="datetime-local" value="' + nowLocal() + '">')
-        + '<div class="rc-field"><span>分行明细 *（已自动列出该公司绑定的店铺，填「充值单号」即可；行可点 ✕ 移除）</span>'
+        + '<div class="rc-field"><span>分行明细 *（已自动列出该公司绑定的店铺，填「充值单号」即可；行可点 ✕ 移除；没充值的店铺留空即可，保存时自动跳过）</span>'
         + '<div class="rc-batch-head"><span>店铺</span><span>充值单号</span><span>单价（可解锁）</span><span>行金额</span><span></span></div>'
         + '<div id="b_rows"><div class="rc-price-hint" style="padding:8px 0">正在加载绑定店铺…</div></div>'
-        + '<div class="rc-price-hint" id="b_shops_hint"></div></div>'
+        // ★ 合计紧贴明细表下方（用户 2026-11-29：填完最后一行往下一扫即见合计），其下才是截图/备注
         + '<div class="rc-batch-total full">共 <b id="b_nrows">0</b> 行 · 总单号 <b id="b_tcount">0</b> · 总金额 ¥<b id="b_tamount">0.0</b></div>'
+        + '<div class="rc-price-hint" id="b_shops_hint"></div></div>'
         + field('打款截图（整批共用）', '<input id="b_image" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" style="display:none">' + dropzoneHtml)
         + '<div class="rc-preview full" id="b_preview"></div>'
         + field('备注（整批共用）', '<textarea id="b_remark"></textarea>')
@@ -1693,18 +1699,18 @@
         if (!time) { errEl.textContent = '请填写充值时间'; errEl.style.display = 'block'; return; }
         const tErr = timeCalendarError(time);
         if (tErr) { errEl.textContent = tErr; errEl.style.display = 'block'; container.querySelector('#b_time').classList.add('st-qty-invalid'); return; }
+        // ★ 财务反馈：某店铺今天没充值（单号留空或 0）是常态，不再整批拦截 ——
+        //   过滤掉单号 <= 0 的行并二次确认；全空才阻断。
         const payload = [];
+        let skipped = 0;
         for (const row of rows) {
           const countRaw = row.querySelector('.rc-bcount').value.trim();
           const count = Number(countRaw);
-          if (!(Number.isInteger(count) && count > 0)) {
-            errEl.textContent = '「' + row.dataset.shopName + '」充值单号必须为正整数';
-            errEl.style.display = 'block'; row.querySelector('.rc-bcount').focus(); return;
-          }
+          if (!(Number.isInteger(count) && count > 0)) { skipped++; continue; } // 空行/0 值：跳过
           const pEl = row.querySelector('.rc-bprice');
           const price = pEl.value.trim() ? Number(pEl.value) : Number(row.dataset.price || 0);
           if (!(price > 0)) {
-            errEl.textContent = '「' + row.dataset.shopName + '」单价必须大于 0';
+            errEl.textContent = '「' + row.dataset.shopName + '」单价必须大于 0（该行已填单号，需修正单价或清空单号跳过）';
             errEl.style.display = 'block'; pEl.focus(); return;
           }
           payload.push({
@@ -1714,6 +1720,12 @@
             unit_price: pEl.value.trim() ? pEl.value.trim() : '', // 空串=后端取当前价
             recharge_time: time,
           });
+        }
+        if (payload.length === 0) { errEl.textContent = '请至少填写一行有效的充值单号'; errEl.style.display = 'block'; return; }
+        if (skipped > 0) {
+          const ok = await confirmDialog('跳过未填写的店铺行',
+            '有 ' + skipped + ' 行未填写或填为 0，将被跳过且不会保存，是否继续？');
+          if (!ok) return;
         }
         const fd = new FormData();
         fd.append('rows', JSON.stringify(payload));
@@ -1726,7 +1738,7 @@
           const r = await API.upload(BASE + '/records/batch', fd);
           collapse();
           loadRecordsFor('express');
-          toast('已保存整批 ' + payload.length + ' 行，总单号 ' + (r && r.data ? r.data.total_count : '') + '，总金额 ¥' + amt(r && r.data ? r.data.total_amount : 0));
+          toast('已保存 ' + payload.length + ' 行，总单号 ' + (r && r.data ? r.data.total_count : '') + '，总金额 ¥' + amt(r && r.data ? r.data.total_amount : 0));
         } catch (e) {
           errEl.textContent = e.message || '保存失败'; errEl.style.display = 'block';
           btn.disabled = false; btn.textContent = '确认添加';

@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=239'; // 2026-11-29 → 客户充值即点即录：点「客户+快递」chip 展开单行内联录入卡（再点收起/切换重载）、去 +新增充值按钮、去「生成对账」按钮自动生成、月报日期联动
+  const BUILD_VERSION = 'v=240'; // 2026-11-29 → 财务录入优化：批量录入空行/0跳过+二次确认（前端过滤+后端400兜底）、客户单行空单号确认跳过收起、合计条紧贴明细行下方
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {
