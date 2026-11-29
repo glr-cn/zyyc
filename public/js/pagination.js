@@ -76,11 +76,17 @@
 
     const sel = host.querySelector('[data-pgn="size"]');
     const inp = host.querySelector('[data-pgn="jump"]');
+    // ★ 2026-11-29 判空兜底：host.innerHTML 渲染后节点理论上必在，
+    //   但异常环境下（扩展/DOM 被外部改写）不得抛 null 异常中断页面
+    if (!sel || !inp) return;
 
     sel.onchange = function () { onChange(1, Number(sel.value)); }; // 条数变化 → 重置第 1 页
-    host.querySelector('[data-pgn="prev"]').onclick = function () { if (cur > 1) onChange(cur - 1, pageSize); };
-    host.querySelector('[data-pgn="next"]').onclick = function () { if (cur < pages) onChange(cur + 1, pageSize); };
-    host.querySelector('[data-pgn="go"]').onclick = doJump;
+    const prevBtn = host.querySelector('[data-pgn="prev"]');
+    const nextBtn = host.querySelector('[data-pgn="next"]');
+    const goBtn = host.querySelector('[data-pgn="go"]');
+    if (prevBtn) prevBtn.onclick = function () { if (cur > 1) onChange(cur - 1, pageSize); };
+    if (nextBtn) nextBtn.onclick = function () { if (cur < pages) onChange(cur + 1, pageSize); };
+    if (goBtn) goBtn.onclick = doJump;
     inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') doJump(); });
 
     function doJump() {

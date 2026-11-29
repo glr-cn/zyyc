@@ -401,8 +401,12 @@
       _selectedFiles = [];
       fileInput.value = '';
       renderFileList();
-      panel.querySelector('#odProgress').style.display = 'none';
-      panel.querySelector('#odResult').style.display = 'none';
+      // ★ 2026-11-29 判空兜底：panel 若已被重建/移除（keep-alive 悬空闭包），
+      //   querySelector 返回 null 时不得抛 Cannot read properties of null
+      const progEl = panel.querySelector('#odProgress');
+      const resultEl = panel.querySelector('#odResult');
+      if (progEl) progEl.style.display = 'none';
+      if (resultEl) resultEl.style.display = 'none';
       updateSubmitEnabled();
     };
   }
@@ -883,6 +887,7 @@
     const panel = document.querySelector('.od-panel[data-panel="dashboard"]');
     if (!panel) return;
     const card = panel.children[0];
+    if (!card) return;   // ★ 2026-11-29 判空兜底：面板结构未就绪时直接跳过
     const qs = (sel) => card.querySelector(sel);
 
     const month = qs('#dashMonth')?.value || ''; // YYYY-MM
@@ -914,7 +919,8 @@
 
   function renderDashboard(data) {
     const panel = document.querySelector('.od-panel[data-panel="dashboard"]');
-    const card = panel.children[0];
+    const card = panel && panel.children[0];
+    if (!card) return;   // ★ 2026-11-29 判空兜底：面板已卸载时跳过渲染
     const cardsWrap = card.querySelector('#dashCards');
     const provinceWrap = card.querySelector('#dashProvinceBlocks');
 

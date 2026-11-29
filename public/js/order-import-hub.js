@@ -938,6 +938,7 @@
     API.get(API_BASE + '/meta').then((d) => {
       const fill = (sel, list) => {
         const el = $(sel);
+        if (!el) return;   // ★ 2026-11-29 判空兜底：面板结构未就绪时跳过填充
         (list || []).forEach((v) => { const o = document.createElement('option'); o.value = v; o.textContent = v; el.appendChild(o); });
       };
       fill('#oihQOwner', d.owners); fill('#oihQPlatform', d.platforms);
