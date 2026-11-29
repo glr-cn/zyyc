@@ -4,9 +4,9 @@
 //  ★ UI：向 workhours.js 看齐——顶部标准 Tab + 右上固定操作按钮 +
 //        查询区 .card 包裹 + DateRangePicker 日期组件 + 空状态美化 +
 //        表格末尾「操作」列（编辑/删除/查看凭证图）。
-//  ★ 快照：单价取录入时当前单价（可人工调整），折算=floor(金额/单价)；
-//        编辑金额需二次确认（会改变库存），按原快照单价重算折算。
-//  ★ OCR：上传图片后显示「识别中...」loading，前端 mock 预填金额（可人工改）。
+//  ★ 快照：录入单号数（正整数），单价快照带出（只读可解锁手改），金额=单号×单价后端反算快照；
+//        编辑单号需二次确认（会改变库存），按原快照单价反算金额。
+//  ★ 图片：点击/粘贴/拖拽三入口，仅凭证留存预览（OCR 已按业务精简移除）。
 //  ★ 图片：FormData 上传 → BLOB 入库；列表缩略图走带鉴权 /image/:id。
 // ============================================================
 (function () {
@@ -88,15 +88,13 @@
       '.rc-ops button{margin-right:5px;}',
       '.rc-thumb{width:38px;height:38px;object-fit:cover;border-radius:4px;cursor:zoom-in;border:1px solid var(--line);}',
       '.rc-subtabs{margin-bottom:14px;}',
-      '.rc-ocr{margin-top:6px;padding:9px 11px;border:1px dashed var(--line);border-radius:6px;background:#f8fafc;font-size:13px;color:var(--muted);}',
-      '.rc-ocr .spin{display:inline-block;width:12px;height:12px;border:2px solid #c9d4e4;border-top-color:var(--primary);border-radius:50%;animation:rcspin .7s linear infinite;vertical-align:-2px;margin-right:6px;}',
-      '@keyframes rcspin{to{transform:rotate(360deg);}}',
-      '.rc-ocr b{color:var(--primary);}',
       '.rc-warn{background:#fff7e6;border:1px solid #ffd591;color:#ad4e00;border-radius:6px;padding:9px 11px;font-size:13px;margin:8px 0;}',
       '.rc-field{display:flex;flex-direction:column;gap:5px;margin-bottom:11px;}',
       '.rc-field>span{font-size:13px;color:var(--muted);}',
       '.rc-field input,.rc-field select,.rc-field textarea{padding:8px 10px;border:1px solid var(--line);border-radius:6px;}',
       '.rc-calc{padding:9px 11px;background:#f0f6ff;border-radius:6px;color:#2f6fed;font-size:13px;}',
+      // ★ 充值单号口径：单价只读提示
+      '.rc-price-hint{font-size:12px;color:var(--muted);margin-top:4px;}',
       // ★ 充值表单交互升级：快递公司 chips 单选 + 图片粘贴/拖拽虚线框
       '.rc-chips{display:flex;flex-wrap:wrap;gap:8px;}',
       '.rc-chip{padding:7px 14px;border:1.5px solid var(--line);border-radius:999px;background:var(--panel);cursor:pointer;font-size:13px;color:var(--text);user-select:none;transition:all .15s;}',
@@ -218,8 +216,8 @@
         if (!r.data || !r.data.length) {
           html = emptyState('暂无充值记录', '暂无数据，点击右上角「+ 新增充值」开始录入');
         } else {
-          html = '<table class="grid"><thead><tr><th>充值时间</th><th>快递公司</th><th class="num">金额</th><th class="num">单价(快照)</th>'
-            + '<th class="num">折算单号</th><th>截图</th><th>备注</th><th>录入人</th><th style="width:210px" class="ops-head">操作</th></tr></thead><tbody>'
+          html = '<table class="grid"><thead><tr><th>充值时间</th><th>快递公司</th><th class="num">总金额</th><th class="num">单价(快照)</th>'
+            + '<th class="num">充值单号</th><th>截图</th><th>备注</th><th>录入人</th><th style="width:210px" class="ops-head">操作</th></tr></thead><tbody>'
             + r.data.map((x) => '<tr>'
               + '<td>' + esc(x.recharge_time) + '</td>'
               + '<td>' + esc(x.company_name) + '</td>'
@@ -464,8 +462,8 @@
         if (!r.data || !r.data.length) {
           html = emptyState('暂无客户充值记录', '暂无数据，点击右上角「+ 新增充值」开始录入');
         } else {
-          html = '<table class="grid"><thead><tr><th>充值时间</th><th>客户</th><th>快递</th><th class="num">金额</th><th class="num">单价(快照)</th>'
-            + '<th class="num">折算单号</th><th>截图</th><th>备注</th><th style="width:210px" class="ops-head">操作</th></tr></thead><tbody>'
+          html = '<table class="grid"><thead><tr><th>充值时间</th><th>客户</th><th>快递</th><th class="num">总金额</th><th class="num">单价(快照)</th>'
+            + '<th class="num">充值单号</th><th>截图</th><th>备注</th><th style="width:210px" class="ops-head">操作</th></tr></thead><tbody>'
             + r.data.map((x) => '<tr>'
               + '<td>' + esc(x.recharge_time) + '</td><td>' + esc(x.customer_name) + '</td><td>' + esc(x.carrier) + '</td>'
               + '<td class="num">¥' + num(x.amount) + '</td><td class="num">¥' + num(x.unit_price, 4) + '</td>'
@@ -708,7 +706,7 @@
   }
 
   // ============================================================
-  //  弹窗：充值记录录入/编辑（FormData + 图片预览 + OCR mock + 金额编辑确认）
+  //  弹窗：充值记录录入/编辑（FormData + 图片预览 + 单号数编辑确认）
   // ============================================================
   async function recordForm(rec, scopeArg) {
     const scope = rec ? (rec.scope || scopeArg) : scopeArg;
@@ -743,12 +741,12 @@
         + (rec ? '<div class="hint full">' + esc(rec.company_name) + (isCustomer ? ' · ' + esc(rec.carrier) : '') + ' · 单价锁定 ¥' + num(rec.unit_price, 4) + '（快照不可改）</div>'
           : '<div class="rc-field"><span>' + selLabel + '</span><div class="rc-chips" id="' + selId + '">' + optionsHtml + '</div></div>')
         + field('充值时间 *', '<input id="f_time" type="datetime-local" value="' + (rec ? esc(String(rec.recharge_time).replace(' ', 'T')) : nowLocal()) + '">')
-        + field('充值金额 *', '<input id="f_amount" type="number" step="0.01" min="0.01" value="' + (rec ? rec.amount : '') + '" placeholder="请填写实际打款金额">')
-        + (rec ? '<div class="rc-warn" id="f_warn" style="display:none">⚠️ 您修改了充值金额，保存后将按原快照单价重新折算单号数，<b>库存会随之改变</b>。请确认无误后再保存。</div>' : '')
-        + (rec ? '' : field('单价（可调整）', '<input id="f_price" type="number" step="0.0001" min="0.0001" placeholder="选中快递后自动填入当前单价，可手动修改">'))
-        + '<div class="rc-calc full">折算单号数 = floor(充值金额 / 单价) = <b id="f_calc">0</b></div>'
+        + field('充值单号 *', '<input id="f_count" type="number" step="1" min="1" value="' + (rec ? rec.waybill_count : '') + '" placeholder="请填写购买的面单号数量（正整数）">')
+        + (rec ? '<div class="rc-warn" id="f_warn" style="display:none">⚠️ 您修改了充值单号数，<b>库存会随之改变</b>。请确认无误后再保存。</div>' : '')
+        + (rec ? '' : field('单价（点击可解锁修改）', '<input id="f_price" type="number" step="0.0001" min="0.0001" readonly placeholder="选中快递后自动填入，点击解锁可改">'
+          + '<div class="rc-price-hint" id="f_price_hint">🔒 只读 · 单击输入框解锁修改</div>'))
+        + '<div class="rc-calc full">总金额（单号 × 单价） = ¥<b id="f_calc">0.00</b></div>'
         + field('打款截图', '<input id="f_image" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" style="display:none">' + dropzoneHtml)
-        + '<div class="rc-ocr full" id="f_ocr" style="display:none"></div>'
         + '<div class="rc-preview full" id="f_preview">' + imgHtml + '</div>'
         + field('备注', '<textarea id="f_remark">' + esc(rec ? rec.remark : '') + '</textarea>')
         + '<div class="err full" style="display:none"></div></div>'
@@ -756,15 +754,14 @@
       document.body.appendChild(el);
       el.querySelectorAll('.close').forEach((b) => { b.onclick = () => el.remove(); });
 
-      const amountEl = el.querySelector('#f_amount');
+      const countEl = el.querySelector('#f_count');
       const priceEl = el.querySelector('#f_price');
       const chipsEl = el.querySelector('#' + selId);
       const calcEl = el.querySelector('#f_calc');
       const preview = el.querySelector('#f_preview');
-      const ocrEl = el.querySelector('#f_ocr');
       const warnEl = el.querySelector('#f_warn');
       const errEl = el.querySelector('.err');
-      const origAmount = rec ? Number(rec.amount) : null;
+      const origCount = rec ? Number(rec.waybill_count) : null;
       let pickedFile = null; // 统一图片入口：选文件/粘贴/拖拽三路共用（粘贴与拖拽的 File 塞不进 input.files）
 
       function currentPrice() {
@@ -773,24 +770,30 @@
         const active = chipsEl && chipsEl.querySelector('.rc-chip.active');
         return active ? Number(active.dataset.price || 0) : 0;
       }
+      // ★ 口径反转：录入单号 → 总金额 = 单号 × 单价（纯展示；落库 amount 由后端按同口径反算）
       function recalc() {
-        const a = Number(amountEl.value), p = currentPrice();
-        calcEl.textContent = (a > 0 && p > 0) ? String(Math.floor(a / p)) : '0';
-        if (warnEl) warnEl.style.display = (rec && Math.abs(a - origAmount) > 0.0001) ? 'block' : 'none';
+        const c = Number(countEl.value), p = currentPrice();
+        calcEl.textContent = (c > 0 && p > 0) ? num(c * p) : '0.00';
+        if (warnEl) warnEl.style.display = (rec && Number(countEl.value) !== origCount) ? 'block' : 'none';
       }
-      amountEl.oninput = recalc;
+      countEl.oninput = recalc;
       if (priceEl) {
+        // ★ 单价默认只读（自动带出），点击输入框解锁才允许手改
+        priceEl.onclick = function () { this.removeAttribute('readonly'); this.focus(); this.select(); };
         priceEl.oninput = recalc;
-        priceEl.onfocus = function () { this.select(); };
+        priceEl.onkeydown = function (e) { if (e.key === 'Escape') { this.value = Number(chipsEl.querySelector('.rc-chip.active')?.dataset.price || 0) || ''; this.setAttribute('readonly', ''); recalc(); } };
       }
-      // ★ chips 单选联动：点选快递 → 单价自动填入（真填值，仍可手动改）
+      // ★ chips 单选联动：点选快递 → 单价自动填入（真填值，默认只读，点输入框可解锁手改）
       if (chipsEl) {
         chipsEl.onclick = (ev) => {
           const chip = ev.target.closest('.rc-chip');
           if (!chip) return;
           chipsEl.querySelectorAll('.rc-chip.active').forEach((c) => c.classList.remove('active'));
           chip.classList.add('active');
-          if (priceEl) priceEl.value = Number(chip.dataset.price || 0);
+          if (priceEl) {
+            priceEl.value = Number(chip.dataset.price || 0);
+            priceEl.setAttribute('readonly', ''); // 重新锁回只读，防误改
+          }
           recalc();
         };
       }
@@ -798,7 +801,7 @@
 
       const imgInput = el.querySelector('#f_image');
       const dropzone = el.querySelector('#f_dropzone');
-      // ★ 统一图片入口：点击选择 / Ctrl+V 粘贴 / 拖拽，三路共用同一套「校验→预览→OCR」流程
+      // ★ 统一图片入口：点击选择 / Ctrl+V 粘贴 / 拖拽，三路共用同一套「校验→预览」流程（凭证留存，仅预览）
       function handleImageFile(f) {
         if (!f) return;
         preview.innerHTML = imgHtml;
@@ -820,21 +823,6 @@
           preview.appendChild(img);
         };
         reader.readAsDataURL(f);
-        // OCR 占位：loading → mock 预填金额（可人工调整，识别失败不阻断）
-        ocrEl.style.display = 'block';
-        ocrEl.innerHTML = '<span class="spin"></span>识别中...（OCR 识别金额）';
-        recognizeAmount(f).then((r) => {
-          if (r && r.amount > 0 && !rec) {
-            // 仅新建模式预填金额；编辑模式金额已确认，自动改写会误触「金额变更→库存变化」
-            amountEl.value = r.amount;
-            ocrEl.innerHTML = '✅ 模拟识别金额：<b>¥' + num(r.amount) + '</b>（请人工核对，可修改）';
-            recalc();
-          } else {
-            ocrEl.innerHTML = rec ? 'ℹ️ 识别到金额 ¥' + num(r.amount) + '，编辑模式不自动改写（如需修改请手动调整）' : 'ℹ️ 暂未识别到金额，请手动填写（不影响保存）';
-          }
-        }).catch(() => {
-          ocrEl.innerHTML = 'ℹ️ 识别失败，请手动填写金额（不影响保存）';
-        });
       }
       imgInput.onchange = () => handleImageFile(imgInput.files && imgInput.files[0]);
       // ★ 虚线框：点击 → 转发到隐藏 file input
@@ -884,11 +872,12 @@
 
       el.querySelector('.modal-foot .primary').onclick = async () => {
         errEl.style.display = 'none';
-        const amount = amountEl.value.trim();
+        const countRaw = countEl.value.trim();
+        const count = Number(countRaw);
         const price = currentPrice();
         const time = (el.querySelector('#f_time').value || '').replace('T', ' ');
-        if (!(Number(amount) > 0)) { errEl.textContent = '充值金额必须大于 0'; errEl.style.display = 'block'; return; }
-        if (!(price > 0)) { errEl.textContent = '请先点选' + (isCustomer ? '客户快递配置' : '快递公司') + '，或手动填写大于 0 的单价'; errEl.style.display = 'block'; return; }
+        if (!(Number.isInteger(count) && count > 0)) { errEl.textContent = '充值单号必须为正整数'; errEl.style.display = 'block'; return; }
+        if (!(price > 0)) { errEl.textContent = '请先点选' + (isCustomer ? '客户快递配置' : '快递公司') + '，或解锁单价手动填写大于 0 的值'; errEl.style.display = 'block'; return; }
         if (!time) { errEl.textContent = '请填写充值时间'; errEl.style.display = 'block'; return; }
         const tErr = timeCalendarError(time);
         if (tErr) { errEl.textContent = tErr; errEl.style.display = 'block'; el.querySelector('#f_time').classList.add('st-qty-invalid'); return; }
@@ -897,19 +886,19 @@
           if (!activeChip) { errEl.textContent = '请先点选' + (isCustomer ? '客户快递配置' : '快递公司'); errEl.style.display = 'block'; return; }
         }
 
-        // ★ B 方案：编辑金额变化 → 二次确认（明确告知会改变库存）
-        if (rec && Math.abs(Number(amount) - origAmount) > 0.0001) {
-          const ok = await confirmDialog('修改充值金额会影响库存',
-            '原金额 ¥' + num(origAmount) + ' → 新金额 ¥' + num(amount) + '。保存后将按原快照单价重新折算单号数，历史库存会随之改变。确定继续吗？');
+        // ★ 编辑单号数变化 → 二次确认（明确告知会改变库存）
+        if (rec && count !== origCount) {
+          const ok = await confirmDialog('修改充值单号会影响库存',
+            '原单号数 ' + origCount + ' → 新单号数 ' + count + '。保存后库存会随之改变。确定继续吗？');
           if (!ok) return;
         }
 
         const fd = new FormData();
         fd.append('scope', scope);
-        if (rec) fd.append('amount', amount);
+        if (rec) fd.append('waybill_count', count);
         else {
           fd.append(isCustomer ? 'link_id' : 'company_id', chipsEl.querySelector('.rc-chip.active').dataset.id);
-          fd.append('amount', amount);
+          fd.append('waybill_count', count);
           fd.append('unit_price', priceEl && priceEl.value.trim() ? priceEl.value.trim() : '');
         }
         fd.append('recharge_time', time);
@@ -921,20 +910,13 @@
         try {
           if (rec) await API.upload(BASE + '/records/' + rec.record_id, fd, { method: 'PUT' });
           else await API.upload(BASE + '/records', fd);
-          el.remove(); activeRefresh(); toast('已保存，折算 ' + calcEl.textContent + ' 个单号');
+          el.remove(); activeRefresh(); toast('已保存，充值 ' + count + ' 个单号');
         } catch (e) {
           errEl.textContent = e.message || '保存失败'; errEl.style.display = 'block';
           btn.disabled = false; btn.textContent = '保存';
         }
       };
     } catch (e) { toast(e.message || '打开表单失败', 'error'); }
-  }
-
-  // OCR mock 适配器：后续接真实接口只需替换本函数内部实现
-  async function recognizeAmount(file) {
-    await new Promise((r) => setTimeout(r, 900)); // 模拟识别耗时
-    // mock：返回一个明显是测试用的金额；真实接入时改为调用后端 OCR / 多模态识别接口
-    return { amount: 100, source: 'mock' };
   }
 
   // ============================================================

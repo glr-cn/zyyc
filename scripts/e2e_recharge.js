@@ -52,23 +52,26 @@ async function main() {
   // 1. 创建快递公司
   const c1 = await post('/api/recharge/companies', { company_name: 'E2E快递', current_price: 1 });
   assert.ok(c1.company_id);
-  // 2. 创建充值记录（金额 5.9，单价 1 → 5 个）
-  const r1 = await post('/api/recharge/records', { scope: 'express', company_id: c1.company_id, amount: 5.9, unit_price: '', recharge_time: '2026-11-28 09:00', remark: 'e2e' });
+  // 2. 创建充值记录（录单号 5 个 × 单价 1 → 金额反算 5.00）
+  const r1 = await post('/api/recharge/records', { scope: 'express', company_id: c1.company_id, waybill_count: 5, recharge_time: '2026-11-28 09:00', remark: 'e2e' });
   assert.equal(r1.waybill_count, 5);
+  assert.equal(r1.amount, 5, '金额 = 5 × 1 反算');
   // 3. 改单价（编辑公司）→ 历史不变
   await put('/api/recharge/companies/' + c1.company_id, { company_name: 'E2E快递', current_price: 2 });
   const recs = await get('/api/recharge/records?scope=express&page=1&pageSize=20');
   assert.equal(recs.data[0].unit_price, 1);
   assert.equal(recs.data[0].waybill_count, 5);
+  assert.equal(recs.data[0].amount, 5);
   const hist = await get('/api/recharge/companies/' + c1.company_id + '/history');
   assert.equal(hist.data.length, 2); // 建档 + 变更
-  // 4. 新记录按新单价
-  const r2 = await post('/api/recharge/records', { scope: 'express', company_id: c1.company_id, amount: 5.9, unit_price: '', recharge_time: '2026-11-28 10:00' });
-  assert.equal(r2.waybill_count, 2);
+  // 4. 新记录按新单价：录 3 个 × 2 = 6.00
+  const r2 = await post('/api/recharge/records', { scope: 'express', company_id: c1.company_id, waybill_count: 3, recharge_time: '2026-11-28 10:00' });
+  assert.equal(r2.waybill_count, 3);
+  assert.equal(r2.amount, 6, '金额 = 3 × 2 反算');
   // 5. 客户+快递配置
   const l1 = await post('/api/recharge/links', { customer_id: 1, carrier: 'E2E申通', current_price: 1 });
-  // 6. 客户充值 + 领用
-  await post('/api/recharge/records', { scope: 'customer', link_id: l1.link_id, amount: 100, unit_price: '', recharge_time: '2026-11-28 09:00' });
+  // 6. 客户充值（录单号 100 × 1 = 100）+ 领用
+  await post('/api/recharge/records', { scope: 'customer', link_id: l1.link_id, waybill_count: 100, recharge_time: '2026-11-28 09:00' });
   await post('/api/recharge/issues', { link_id: l1.link_id, quantity: 30, issue_time: '2026-11-28 10:00' });
   const stock = await get('/api/recharge/stock');
   const s = stock.data.find((x) => x.link_id === l1.link_id);
@@ -86,7 +89,7 @@ async function main() {
   assert.equal(mnRow.month_issue, 30, '本月领用 30');
   assert.equal(mnRow.closing, 70, '期末 = 100 - 30 = 70');
   const mnExp = mn.express.find((x) => x.company_name === 'E2E快递');
-  assert.equal(mnExp.month_amount, 11.8, '快递公司本月充值金额 = 5.9 + 5.9');
+  assert.equal(mnExp.month_amount, 11, '快递公司本月充值金额 = 5 + 6（反算金额）');
   // 6c. 月报导出 Excel（双 Sheet）
   const mnr = await fetch(base + '/api/recharge/stock/monthly/export?month=2026-11', { headers: H });
   assert.equal(mnr.status, 200);
@@ -98,7 +101,7 @@ async function main() {
   // 8. 图片上传（BLOB）
   const fd = new FormData();
   fd.append('scope', 'express'); fd.append('company_id', String(c1.company_id));
-  fd.append('amount', '10'); fd.append('recharge_time', '2026-11-28 11:00');
+  fd.append('waybill_count', '10'); fd.append('recharge_time', '2026-11-28 11:00');
   // 1x1 PNG
   const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c636000020000050001a5f64540000000049454e44ae426082', 'hex');
   fd.append('image', new Blob([png], { type: 'image/png' }), 'test.png');

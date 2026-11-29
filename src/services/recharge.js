@@ -6,7 +6,8 @@
 //
 //  铁律（与 routes/recharge.js 保持一致）：
 //   - 快照：amount / unit_price / waybill_count 录入后锁定；
-//     编辑金额时按原快照单价重算折算（会改变库存，前端需二次确认）。
+//     口径：操作员录「充值单号数」，总金额 = 单号 × 单价 后端反算（round2）；
+//     编辑单号数时按原快照单价反算金额（会改变库存，前端需二次确认）。
 //   - 单价变更实时生效，只影响变更后新录入的记录，历史不重算。
 //   - 充值/领用记录软删除（is_deleted=1），由路由接入回收站。
 //   - 库存按 link_id 实时聚合，且排除软删行；不存冗余字段。
@@ -286,27 +287,31 @@ function readImage(db, id) {
 function createRecord(db, body, file, user) {
   const scope = body.scope === 'customer' ? 'customer' : 'express';
   const refs = resolveScopeRefs(db, body, scope);
-  const amount = parseAmount(body.amount);
+  // ★ 口径反转：操作员录「充值单号数」（正整数），总金额 = 单号 × 单价 由后端反算快照。
+  //   反算金额保留 2 位小数（round2），财务对账口径 = 展示口径 = count × price。
   const price = body.unit_price !== '' && body.unit_price != null
     ? parsePositive(body.unit_price, '单价') : refs.price;
   if (!(price > 0)) throw new Error('单价必须大于 0');
+  const count = parsePositive(body.waybill_count, '充值单号');
+  if (!Number.isInteger(count) || count <= 0) throw new Error('充值单号必须为正整数');
+  const amount = round2(count * price);
   const t = parseTime(body.recharge_time);
   const img = extractImage(file);
-  const count = floorCount(amount, price);
   const info = db.prepare(`INSERT INTO ${TABLE_RECORD}
     (scope,company_id,customer_id,link_id,carrier,company_name,customer_name,amount,unit_price,waybill_count,
      recharge_time,image_blob,image_mime,image_name,remark,created_by,created_by_id)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(scope, refs.company_id, refs.customer_id, refs.link_id, refs.carrier, refs.company_name, refs.customer_name,
       amount, round4(price), count, t, img.blob, img.mime, img.name, clean(body.remark), operatorName({ user }), user.user_id);
-  return { record_id: Number(info.lastInsertRowid), waybill_count: count, scope };
+  return { record_id: Number(info.lastInsertRowid), waybill_count: count, amount, scope };
 }
-// 编辑金额：按原快照单价重算折算（库存随之变化，由前端二次确认承担告知义务）
+// 编辑单号数：按原快照单价反算金额（库存随之变化，由前端二次确认承担告知义务）
 function updateRecord(db, id, body, file) {
   const old = getRecord(db, id);
   if (!old) { const e = new Error('充值记录不存在'); e.code = 404; throw e; }
-  const amount = parseAmount(body.amount);
-  const count = floorCount(amount, old.unit_price);
+  const count = parsePositive(body.waybill_count, '充值单号');
+  if (!Number.isInteger(count) || count <= 0) throw new Error('充值单号必须为正整数');
+  const amount = round2(count * Number(old.unit_price));
   let imageBlob = old.image_blob, imageMime = old.image_mime, imageName = old.image_name;
   if (file) {
     const img = extractImage(file);
@@ -315,7 +320,7 @@ function updateRecord(db, id, body, file) {
   db.prepare(`UPDATE ${TABLE_RECORD} SET amount=?,waybill_count=?,remark=?,
     image_blob=?,image_mime=?,image_name=?,updated_at=datetime('now','localtime') WHERE record_id=?`)
     .run(amount, count, clean(body.remark), imageBlob, imageMime, imageName, id);
-  return { waybill_count: count, before: { amount: old.amount, waybill_count: old.waybill_count }, after: { amount, waybill_count: count } };
+  return { waybill_count: count, amount, before: { amount: old.amount, waybill_count: old.waybill_count }, after: { amount, waybill_count: count } };
 }
 /** 软删除：只返回旧行，UPDATE 由路由在回收站归档后执行（保证同一事务） */
 function markRecordDeleted(db, id) {

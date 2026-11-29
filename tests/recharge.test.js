@@ -33,9 +33,10 @@ test('迁移：六表幂等建表，重复执行无副作用，绝不 DROP', () 
   d.close();
 });
 
-test('快照规则：floor(amount/price)，单价变更不回溯历史记录', () => {
+test('快照规则：录单号→金额反算（amount=count×price），单价变更不回溯历史', () => {
   const d = freshDb();
   require('../src/db/migrateRecharge').run(d);
+  const svc = require('../src/services/recharge');
   // 建档：快递公司单价 1.00
   d.prepare('INSERT INTO rc_express_companies (company_name,current_price) VALUES (?,?)').run('中通', 1);
   const companyId = d.prepare('SELECT company_id FROM rc_express_companies').get().company_id;
@@ -51,12 +52,16 @@ test('快照规则：floor(amount/price)，单价变更不回溯历史记录', (
   const after = d.prepare('SELECT waybill_count,unit_price FROM rc_recharge_records').get();
   assert.equal(after.waybill_count, 5, '单价变更后历史折算不变');
   assert.equal(after.unit_price, 1, '单价快照不变');
-  // 新记录按新单价折算
-  const newCount = Math.floor(5.9 / 2);
-  d.prepare(`INSERT INTO rc_recharge_records (scope,company_id,carrier,company_name,amount,unit_price,waybill_count,recharge_time)
-    VALUES ('express',?,?,?,?,?,?,?)`).run(companyId, '中通', '中通', 5.9, 2, newCount, '2026-11-28 10:00');
-  const newest = d.prepare('SELECT waybill_count FROM rc_recharge_records ORDER BY record_id DESC LIMIT 1').get();
-  assert.equal(newest.waybill_count, 2, '新记录按新单价折算');
+  // ★ 口径反转：录单号→金额反算。录 3 个单号 × 单价 2 = 金额 6.00
+  const user = { user_id: 1, display_name: 'admin' };
+  const r = svc.createRecord(d, { scope: 'express', company_id: companyId, waybill_count: 3,
+    recharge_time: '2026-11-28 10:00' }, null, user);
+  assert.equal(r.waybill_count, 3, '单号数 3');
+  assert.equal(r.amount, 6, '金额反算 = 3 × 2 = 6（后端按单价反算，不信任前端金额）');
+  const newest = d.prepare('SELECT waybill_count,amount,unit_price FROM rc_recharge_records ORDER BY record_id DESC LIMIT 1').get();
+  assert.equal(newest.waybill_count, 3);
+  assert.equal(newest.amount, 6);
+  assert.equal(newest.unit_price, 2, '单价快照 = 变更后的当前价');
   const hist = d.prepare('SELECT COUNT(*) c FROM rc_express_price_history').get().c;
   assert.equal(hist, 1, '变更历史已记录');
   d.close();
@@ -79,7 +84,7 @@ test('库存统计：累计充值 - 累计领用（实时聚合，不存冗余�
   d.close();
 });
 
-test('静态断言：菜单种子、路由挂载、前端注册齐全', () => {
+test('静态断言：菜单种子、路由挂载、前端注册、口径反转（录单号）齐全', () => {
   const seed = fs.readFileSync(path.join(ROOT, 'src/db/menu_seed.sql'), 'utf8');
   assert.match(seed, /'recharge_records'/, '菜单种子含 recharge_records path');
   const server = fs.readFileSync(path.join(ROOT, 'src/server.js'), 'utf8');
@@ -92,6 +97,13 @@ test('静态断言：菜单种子、路由挂载、前端注册齐全', () => {
   assert.match(loader, /recharge_records:\s*'js\/recharge-records\.js'/, '懒加载 MAP 已注册');
   const page = fs.readFileSync(path.join(ROOT, 'public/js/recharge-records.js'), 'utf8');
   assert.match(page, /ERP_PAGES\[PAGE\]\s*=\s*mount/, '页面脚本已注册 mount');
+  // ★ 口径反转：前端无 OCR 残留、单号主输入、单价只读解锁
+  assert.ok(!/recognizeAmount|rc-ocr|f_ocr/.test(page), '前端无 OCR 代码残留');
+  assert.match(page, /f_count/, '前端含充值单号主输入');
+  assert.match(page, /waybill_count/, '前端提交 waybill_count');
+  const svcSrc = fs.readFileSync(path.join(ROOT, 'src/services/recharge.js'), 'utf8');
+  assert.match(svcSrc, /parsePositive\(body\.waybill_count/, '后端 createRecord 录单号');
+  assert.match(svcSrc, /round2\(count \* price\)/, '金额 = count × price 反算');
 });
 
 test('事故根治：迁移在 listen 前同步执行，充值迁移已入快照清单', () => {
@@ -159,7 +171,7 @@ test('事务串行化：BEGIN IMMEDIATE 包裹领用写入，重复 N 次零残�
     .run(1, '测试客户甲', '申通', 1);
   const lid = d.prepare('SELECT link_id FROM rc_customer_carriers').get().link_id;
   const user = { user_id: 1, display_name: 'admin' };
-  svc.createRecord(d, { scope: 'customer', link_id: lid, amount: 1, unit_price: 1, recharge_time: '2026-11-28 09:00' }, null, user);
+  svc.createRecord(d, { scope: 'customer', link_id: lid, waybill_count: 1, recharge_time: '2026-11-28 09:00' }, null, user);
   svc.createIssue(d, { link_id: lid, quantity: 1, issue_time: '2026-11-28 10:00' }, user);
   assert.equal(svc.getRemaining(d, lid), 0);
   assert.throws(() => svc.createIssue(d, { link_id: lid, quantity: 1, issue_time: '2026-11-28 10:01' }, user), /超过剩余库存/);
@@ -260,8 +272,8 @@ test('超额领用拦截 + 软删记录不计入库存（service 层）', () => 
     .run(1, '测试客户甲', '申通', 1);
   const lid = d.prepare('SELECT link_id FROM rc_customer_carriers').get().link_id;
   const user = { user_id: 1, display_name: 'admin' };
-  // 充值 100 个
-  svc.createRecord(d, { scope: 'customer', link_id: lid, amount: 100, unit_price: 1, recharge_time: '2026-11-28 09:00' }, null, user);
+  // 充值 100 个单号（单价 1 → 金额反算 100）
+  svc.createRecord(d, { scope: 'customer', link_id: lid, waybill_count: 100, recharge_time: '2026-11-28 09:00' }, null, user);
   const body = { link_id: lid, quantity: 101, issue_time: '2026-11-28 10:00' };
   assert.throws(() => svc.createIssue(d, body, user), /超过剩余库存/, '超额领用被拦截');
   const ok = svc.createIssue(d, { ...body, quantity: 40 }, user);

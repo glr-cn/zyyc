@@ -4,9 +4,10 @@
 //  本文件只负责：鉴权 → 取 req 参数 → 调 services/recharge.js → 响应 + 审计。
 //  全部业务计算/校验/聚合已抽离到 src/services/recharge.js。
 //
-//  快照原则：充值/领用记录一经录入，金额、单价、折算单号数为快照；
+//  快照原则：充值/领用记录一经录入，金额、单价、单号数为快照；
 //  单价变更实时生效，只影响「变更后新录入」的记录；历史记录不重算。
-//  编辑：金额可改但按原快照单价重算折算（会改变库存，前端二次确认）。
+//  口径：操作员录「充值单号数」，总金额 = 单号 × 单价 后端反算（round2）。
+//  编辑：单号数可改但按原快照单价反算金额（会改变库存，前端二次确认）。
 //  软删除：充值/领用 DELETE 只打 is_deleted=1，并进回收站（可恢复）。
 //  超额领用：qty > 实时 remaining 时 400 拦截，不允许扣成负数。
 //  图片：multer memoryStorage → 魔数与大小校验 → BLOB 存 DB → /image/:id 鉴权读取。
@@ -145,7 +146,7 @@ router.get('/image/:id', (req, res) => {
 router.get('/records/export', (req, res) => {
   try {
     const { rows } = svc.queryRecords(db, { ...req.query, page: 1, pageSize: 200000, _export: true });
-    const header = ['充值时间', '范围', '公司/客户', '快递', '充值金额', '单价(快照)', '折算单号(快照)', '备注', '录入人', '创建时间'];
+    const header = ['充值时间', '范围', '公司/客户', '快递', '总金额', '单价(快照)', '充值单号(快照)', '备注', '录入人', '创建时间'];
     const aoa = [header].concat(rows.map((r) => [
       r.recharge_time, r.scope === 'express' ? '快递充值' : '客户充值',
       r.scope === 'express' ? r.company_name : r.customer_name,
@@ -169,8 +170,8 @@ router.post('/records', upload.single('image'), (req, res) => {
   try {
     const r = svc.createRecord(db, req.body, req.file, req.user);
     writeLog(req, { table: svc.TABLE_RECORD, module: MODULE, action: 'create', targetId: r.record_id,
-      after: { scope: r.scope, amount: svc.round2(req.body.amount), waybill_count: r.waybill_count } });
-    res.status(201).json({ ok: true, record_id: r.record_id, waybill_count: r.waybill_count });
+      after: { scope: r.scope, amount: r.amount, waybill_count: r.waybill_count } });
+    res.status(201).json({ ok: true, record_id: r.record_id, waybill_count: r.waybill_count, amount: r.amount });
   } catch (e) { return bizError(res, e); }
 });
 
