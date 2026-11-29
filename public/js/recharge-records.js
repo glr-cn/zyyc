@@ -35,6 +35,13 @@
     const pad = (x) => String(x).padStart(2, '0');
     return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
   }
+  // ★ m05596 时间值统一归一：T→空格 + 斜杠→连字符。
+  //   datetime-local 规范 value 是 yyyy-MM-ddTHH:mm，但部分浏览器/输入法环境下
+  //   读取 .value 会得到本地化斜杠（2026/11/29 23:21），后端严格校验直接拦截。
+  //   所有提交点（单行/共享批量/快递批量/领用）必须经此函数再发后端。
+  function normalizeTime(t) {
+    return String(t || '').replace('T', ' ').replaceAll('/', '-').trim();
+  }
   // ---------- 通用：防抖（即选即搜关键字输入，2026-11-29 交互升级） ----------
   // 返回防抖后的函数；表单销毁时调用 .cancel() 清掉挂起的定时器，避免对已卸载 DOM 发请求
   function debounce(fn, wait) {
@@ -1559,7 +1566,7 @@
         const countRaw = countEl.value.trim();
         const count = Number(countRaw);
         const price = currentPrice();
-        const time = (el.querySelector('#f_time').value || '').replace('T', ' ');
+        const time = normalizeTime(el.querySelector('#f_time').value);
         if (!(Number.isInteger(count) && count > 0)) { errEl.textContent = '充值单号必须为正整数'; errEl.style.display = 'block'; return; }
         if (!(price > 0)) { errEl.textContent = '请先点选' + (isCustomer ? '客户快递配置' : '快递公司') + '，或解锁单价手动填写大于 0 的值'; errEl.style.display = 'block'; return; }
         if (!time) { errEl.textContent = '请填写充值时间'; errEl.style.display = 'block'; return; }
@@ -1891,7 +1898,7 @@
       // ---- 确认添加（校验链与弹窗一致；客户/快递由锁定的只读提示行携带）----
       container.querySelector('#f_save').onclick = async () => {
         errEl.style.display = 'none';
-        const time = (container.querySelector('#f_time').value || '').replace('T', ' ');
+        const time = normalizeTime(container.querySelector('#f_time').value);
         const btn = container.querySelector('#f_save');
 
         // ★ m05461 共享单号批量保存：过滤空/0 行 → 跳过确认 → 一次性 POST /records/batch
@@ -2224,7 +2231,7 @@
         if (!company) { errEl.textContent = '录入卡未锁定快递公司，请重新点击顶部快递 chip'; errEl.style.display = 'block'; return; }
         const rows = Array.from(container.querySelectorAll('.rc-batch-row'));
         if (rows.length === 0) { errEl.textContent = '没有可保存的店铺行，请先在「快递公司维护」里绑定店铺'; errEl.style.display = 'block'; return; }
-        const time = (container.querySelector('#b_time').value || '').replace('T', ' ');
+        const time = normalizeTime(container.querySelector('#b_time').value);
         if (!time) { errEl.textContent = '请填写充值时间'; errEl.style.display = 'block'; return; }
         const tErr = timeCalendarError(time);
         if (tErr) { errEl.textContent = tErr; errEl.style.display = 'block'; container.querySelector('#b_time').classList.add('st-qty-invalid'); return; }
@@ -2292,7 +2299,7 @@
       + field('领用单号数量 *', '<input id="f_qty" type="number" step="1" min="1" value="' + (issue ? issue.quantity : '') + '">')
       + field('备注', '<textarea id="f_remark">' + esc(issue ? issue.remark : '') + '</textarea>'),
       async (el) => {
-        const qty = val(el, 'f_qty'); const time = (val(el, 'f_time') || '').replace('T', ' ');
+        const qty = val(el, 'f_qty'); const time = normalizeTime(val(el, 'f_time'));
         if (!(Number.isInteger(Number(qty)) && Number(qty) > 0)) throw new Error('领用数量必须为正整数');
         if (!time) throw new Error('请填写领用时间');
         const tErr = timeCalendarError(time);
