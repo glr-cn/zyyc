@@ -1,4 +1,4 @@
-﻿// ============================================================
+// ============================================================
 //  充值记录（顶级直达主菜单）：快递充值 + 客户充值（单页双 Tab）
 //  ------------------------------------------------------------
 //  ★ UI：向 workhours.js 看齐——顶部标准 Tab + 右上固定操作按钮 +
@@ -97,6 +97,17 @@
       '.rc-field>span{font-size:13px;color:var(--muted);}',
       '.rc-field input,.rc-field select,.rc-field textarea{padding:8px 10px;border:1px solid var(--line);border-radius:6px;}',
       '.rc-calc{padding:9px 11px;background:#f0f6ff;border-radius:6px;color:#2f6fed;font-size:13px;}',
+      // ★ 充值表单交互升级：快递公司 chips 单选 + 图片粘贴/拖拽虚线框
+      '.rc-chips{display:flex;flex-wrap:wrap;gap:8px;}',
+      '.rc-chip{padding:7px 14px;border:1.5px solid var(--line);border-radius:999px;background:var(--panel);cursor:pointer;font-size:13px;color:var(--text);user-select:none;transition:all .15s;}',
+      '.rc-chip:hover{border-color:var(--primary);}',
+      '.rc-chip.active{border-color:var(--primary);background:var(--primary);color:#fff;font-weight:600;}',
+      '.rc-chip .rc-chip-price{opacity:.75;font-size:12px;margin-left:4px;}',
+      '.rc-dropzone{margin-top:6px;padding:16px 12px;border:2px dashed var(--line);border-radius:8px;text-align:center;color:var(--muted);font-size:13px;cursor:pointer;transition:all .15s;background:#fafbfc;}',
+      '.rc-dropzone:hover{border-color:var(--primary);color:var(--primary);}',
+      '.rc-dropzone.dragover{border-color:var(--primary);background:#f0f6ff;color:var(--primary);border-style:solid;}',
+      '.rc-dropzone .rc-dz-icon{font-size:22px;margin-bottom:6px;}',
+      '.rc-dropzone .rc-dz-main{color:var(--text);margin-bottom:3px;}',
     ].join('\n');
     document.head.appendChild(s);
   }
@@ -705,32 +716,38 @@
       let optionsHtml;
       if (scope === 'express') {
         const r = await API.get(BASE + '/companies');
-        optionsHtml = (r.data || []).map((c) => '<option value="' + c.company_id + '" data-price="' + c.current_price + '">'
-          + esc(c.company_name) + '（当前 ¥' + num(c.current_price, 4) + '）</option>').join('');
+        optionsHtml = (r.data || []).map((c) => '<button type="button" class="rc-chip" data-id="' + c.company_id + '" data-price="' + c.current_price + '" data-name="' + esc(c.company_name) + '">'
+          + esc(c.company_name) + '<span class="rc-chip-price">¥' + num(c.current_price, 4) + '</span></button>').join('');
       } else {
         const r = await API.get(BASE + '/links');
         window.__rcCustomers = (await API.get(BASE + '/customers')).data || [];
-        optionsHtml = (r.data || []).map((l) => '<option value="' + l.link_id + '" data-price="' + l.current_price + '">'
-          + esc(l.customer_name) + ' · ' + esc(l.carrier) + '（当前 ¥' + num(l.current_price, 4) + '）</option>').join('');
+        optionsHtml = (r.data || []).map((l) => '<button type="button" class="rc-chip" data-id="' + l.link_id + '" data-price="' + l.current_price + '" data-name="' + esc(l.customer_name) + ' · ' + esc(l.carrier) + '">'
+          + esc(l.customer_name) + ' · ' + esc(l.carrier) + '<span class="rc-chip-price">¥' + num(l.current_price, 4) + '</span></button>').join('');
       }
       const isCustomer = scope === 'customer';
       const selId = isCustomer ? 'f_link' : 'f_company';
       const selLabel = isCustomer ? '客户+快递 *' : '快递公司 *';
       let imgHtml = '';
-      if (rec && rec.image_mime) imgHtml = '<div class="hint full"><img class="rc-thumb" src="' + BASE + '/image/' + rec.record_id + '" alt="当前截图"> 当前截图（上传新图将替换）</div>';
+      if (rec && rec.image_mime) imgHtml = '<div class="hint full"><img class="rc-thumb" src="' + BASE + '/image/' + rec.record_id + '" alt="当前截图"> 当前截图（上传/粘贴/拖入新图将替换）</div>';
+
+      const dropzoneHtml = '<div class="rc-dropzone full" id="f_dropzone">'
+        + '<div class="rc-dz-icon">📎</div>'
+        + '<div class="rc-dz-main">点击选择文件，或将图片<b>拖拽至此</b>，或按 <b>Ctrl+V</b> 粘贴</div>'
+        + '<div style="font-size:12px;opacity:.8">支持 JPG / PNG / GIF / WEBP / BMP，≤ 5MB</div>'
+        + '</div>';
 
       const el = document.createElement('div');
       el.className = 'modal-overlay';
       el.innerHTML = '<div class="modal"><div class="modal-head"><span>' + (rec ? '编辑充值记录' : '录入充值记录') + ' · ' + (isCustomer ? '客户充值' : '快递充值') + '</span><button class="close" type="button">×</button></div>'
         + '<div class="modal-body">'
         + (rec ? '<div class="hint full">' + esc(rec.company_name) + (isCustomer ? ' · ' + esc(rec.carrier) : '') + ' · 单价锁定 ¥' + num(rec.unit_price, 4) + '（快照不可改）</div>'
-          : field(selLabel, '<select id="' + selId + '"><option value="">请选择</option>' + selOptionsHtml(optionsHtml) + '</select>'))
+          : '<div class="rc-field"><span>' + selLabel + '</span><div class="rc-chips" id="' + selId + '">' + optionsHtml + '</div></div>')
         + field('充值时间 *', '<input id="f_time" type="datetime-local" value="' + (rec ? esc(String(rec.recharge_time).replace(' ', 'T')) : nowLocal()) + '">')
         + field('充值金额 *', '<input id="f_amount" type="number" step="0.01" min="0.01" value="' + (rec ? rec.amount : '') + '" placeholder="请填写实际打款金额">')
         + (rec ? '<div class="rc-warn" id="f_warn" style="display:none">⚠️ 您修改了充值金额，保存后将按原快照单价重新折算单号数，<b>库存会随之改变</b>。请确认无误后再保存。</div>' : '')
-        + (rec ? '' : field('单价（可调整）', '<input id="f_price" type="number" step="0.0001" min="0.0001" placeholder="默认取当前单价，留空则自动取">'))
+        + (rec ? '' : field('单价（可调整）', '<input id="f_price" type="number" step="0.0001" min="0.0001" placeholder="选中快递后自动填入当前单价，可手动修改">'))
         + '<div class="rc-calc full">折算单号数 = floor(充值金额 / 单价) = <b id="f_calc">0</b></div>'
-        + field('打款截图', '<input id="f_image" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp">')
+        + field('打款截图', '<input id="f_image" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" style="display:none">' + dropzoneHtml)
         + '<div class="rc-ocr full" id="f_ocr" style="display:none"></div>'
         + '<div class="rc-preview full" id="f_preview">' + imgHtml + '</div>'
         + field('备注', '<textarea id="f_remark">' + esc(rec ? rec.remark : '') + '</textarea>')
@@ -741,18 +758,20 @@
 
       const amountEl = el.querySelector('#f_amount');
       const priceEl = el.querySelector('#f_price');
-      const selEl = el.querySelector('#' + selId);
+      const chipsEl = el.querySelector('#' + selId);
       const calcEl = el.querySelector('#f_calc');
       const preview = el.querySelector('#f_preview');
       const ocrEl = el.querySelector('#f_ocr');
       const warnEl = el.querySelector('#f_warn');
       const errEl = el.querySelector('.err');
       const origAmount = rec ? Number(rec.amount) : null;
+      let pickedFile = null; // 统一图片入口：选文件/粘贴/拖拽三路共用（粘贴与拖拽的 File 塞不进 input.files）
+
       function currentPrice() {
         if (rec) return Number(rec.unit_price);
         if (priceEl && priceEl.value.trim()) return Number(priceEl.value);
-        if (selEl && selEl.selectedOptions[0]) return Number(selEl.selectedOptions[0].dataset.price || 0);
-        return 0;
+        const active = chipsEl && chipsEl.querySelector('.rc-chip.active');
+        return active ? Number(active.dataset.price || 0) : 0;
       }
       function recalc() {
         const a = Number(amountEl.value), p = currentPrice();
@@ -760,26 +779,44 @@
         if (warnEl) warnEl.style.display = (rec && Math.abs(a - origAmount) > 0.0001) ? 'block' : 'none';
       }
       amountEl.oninput = recalc;
-      if (priceEl) priceEl.oninput = recalc;
-      if (selEl) selEl.onchange = () => { if (priceEl && priceEl.selectedIndex === 0) priceEl.placeholder = '自动取 ¥' + num(currentPrice(), 4); recalc(); };
+      if (priceEl) {
+        priceEl.oninput = recalc;
+        priceEl.onfocus = function () { this.select(); };
+      }
+      // ★ chips 单选联动：点选快递 → 单价自动填入（真填值，仍可手动改）
+      if (chipsEl) {
+        chipsEl.onclick = (ev) => {
+          const chip = ev.target.closest('.rc-chip');
+          if (!chip) return;
+          chipsEl.querySelectorAll('.rc-chip.active').forEach((c) => c.classList.remove('active'));
+          chip.classList.add('active');
+          if (priceEl) priceEl.value = Number(chip.dataset.price || 0);
+          recalc();
+        };
+      }
       recalc();
 
       const imgInput = el.querySelector('#f_image');
-      imgInput.onchange = () => {
-        const f = imgInput.files && imgInput.files[0];
+      const dropzone = el.querySelector('#f_dropzone');
+      // ★ 统一图片入口：点击选择 / Ctrl+V 粘贴 / 拖拽，三路共用同一套「校验→预览→OCR」流程
+      function handleImageFile(f) {
+        if (!f) return;
         preview.innerHTML = imgHtml;
-        if (!f) { ocrEl.style.display = 'none'; return; }
         if (!/^image\/(jpeg|png|gif|webp|bmp)$/.test(f.type)) {
-          errEl.textContent = '图片格式不支持，请选择 JPG/PNG/GIF/WEBP/BMP'; errEl.style.display = 'block'; imgInput.value = ''; return;
+          errEl.textContent = '图片格式不支持，请选择 JPG/PNG/GIF/WEBP/BMP'; errEl.style.display = 'block'; return;
         }
         if (f.size > 5 * 1024 * 1024) {
-          errEl.textContent = '图片不能超过 5MB'; errEl.style.display = 'block'; imgInput.value = ''; return;
+          errEl.textContent = '图片不能超过 5MB'; errEl.style.display = 'block'; return;
         }
         errEl.style.display = 'none';
+        pickedFile = f;
+        imgInput.value = ''; // 与 pickedFile 解耦：防止 input 残留旧 File 重复 append
         const reader = new FileReader();
         reader.onload = () => {
           const img = document.createElement('img');
           img.className = 'rc-thumb'; img.src = reader.result; img.alt = '预览';
+          img.title = '点击查看大图';
+          img.onclick = () => viewImage(reader.result);
           preview.appendChild(img);
         };
         reader.readAsDataURL(f);
@@ -788,16 +825,62 @@
         ocrEl.innerHTML = '<span class="spin"></span>识别中...（OCR 识别金额）';
         recognizeAmount(f).then((r) => {
           if (r && r.amount > 0 && !rec) {
+            // 仅新建模式预填金额；编辑模式金额已确认，自动改写会误触「金额变更→库存变化」
             amountEl.value = r.amount;
             ocrEl.innerHTML = '✅ 模拟识别金额：<b>¥' + num(r.amount) + '</b>（请人工核对，可修改）';
             recalc();
           } else {
-            ocrEl.innerHTML = 'ℹ️ 暂未识别到金额，请手动填写（不影响保存）';
+            ocrEl.innerHTML = rec ? 'ℹ️ 识别到金额 ¥' + num(r.amount) + '，编辑模式不自动改写（如需修改请手动调整）' : 'ℹ️ 暂未识别到金额，请手动填写（不影响保存）';
           }
         }).catch(() => {
           ocrEl.innerHTML = 'ℹ️ 识别失败，请手动填写金额（不影响保存）';
         });
-      };
+      }
+      imgInput.onchange = () => handleImageFile(imgInput.files && imgInput.files[0]);
+      // ★ 虚线框：点击 → 转发到隐藏 file input
+      if (dropzone) {
+        dropzone.onclick = () => imgInput.click();
+        // ★ 拖拽：只挂 modal overlay 一层（dropzone 内重复挂 drop 会冒泡双触发）
+        ['dragover', 'dragleave', 'drop'].forEach((evt) => {
+          el.addEventListener(evt, (e) => {
+            e.preventDefault(); // 阻止浏览器默认打开图片
+            if (evt === 'dragover') {
+              const inZone = dropzone.contains(e.target);
+              dropzone.classList.toggle('dragover', inZone);
+            } else {
+              dropzone.classList.remove('dragover');
+              if (evt === 'drop') {
+                const dt = e.dataTransfer;
+                const f = dt && dt.files && dt.files[0];
+                if (f) handleImageFile(f);
+              }
+            }
+          });
+        });
+        // ★ 粘贴：必须挂 document（弹窗 div 无焦点，Ctrl+V 事件不落在 modal 上）
+        const onPaste = (e) => {
+          if (!document.body.contains(el)) { document.removeEventListener('paste', onPaste); return; }
+          const items = e.clipboardData && e.clipboardData.items;
+          if (!items) return;
+          for (let i = 0; i < items.length; i++) {
+            if (items[i].type && items[i].type.indexOf('image/') === 0) {
+              const f = items[i].getAsFile();
+              if (f) { e.preventDefault(); handleImageFile(f); }
+              return;
+            }
+          }
+        };
+        document.addEventListener('paste', onPaste);
+        // 弹窗任何关闭路径都经 closeNow → 解绑 document paste 监听（防泄漏）
+        const origRemove = el.remove.bind(el);
+        let closed = false;
+        el.remove = function closeNow() {
+          if (closed) return;
+          closed = true;
+          document.removeEventListener('paste', onPaste);
+          origRemove();
+        };
+      }
 
       el.querySelector('.modal-foot .primary').onclick = async () => {
         errEl.style.display = 'none';
@@ -805,10 +888,14 @@
         const price = currentPrice();
         const time = (el.querySelector('#f_time').value || '').replace('T', ' ');
         if (!(Number(amount) > 0)) { errEl.textContent = '充值金额必须大于 0'; errEl.style.display = 'block'; return; }
-        if (!(price > 0)) { errEl.textContent = '请先选择' + (isCustomer ? '客户快递配置' : '快递公司') + '，或手动填写大于 0 的单价'; errEl.style.display = 'block'; return; }
+        if (!(price > 0)) { errEl.textContent = '请先点选' + (isCustomer ? '客户快递配置' : '快递公司') + '，或手动填写大于 0 的单价'; errEl.style.display = 'block'; return; }
         if (!time) { errEl.textContent = '请填写充值时间'; errEl.style.display = 'block'; return; }
         const tErr = timeCalendarError(time);
         if (tErr) { errEl.textContent = tErr; errEl.style.display = 'block'; el.querySelector('#f_time').classList.add('st-qty-invalid'); return; }
+        if (!rec) {
+          const activeChip = chipsEl.querySelector('.rc-chip.active');
+          if (!activeChip) { errEl.textContent = '请先点选' + (isCustomer ? '客户快递配置' : '快递公司'); errEl.style.display = 'block'; return; }
+        }
 
         // ★ B 方案：编辑金额变化 → 二次确认（明确告知会改变库存）
         if (rec && Math.abs(Number(amount) - origAmount) > 0.0001) {
@@ -821,13 +908,14 @@
         fd.append('scope', scope);
         if (rec) fd.append('amount', amount);
         else {
-          fd.append(isCustomer ? 'link_id' : 'company_id', selEl.value);
+          fd.append(isCustomer ? 'link_id' : 'company_id', chipsEl.querySelector('.rc-chip.active').dataset.id);
           fd.append('amount', amount);
           fd.append('unit_price', priceEl && priceEl.value.trim() ? priceEl.value.trim() : '');
         }
         fd.append('recharge_time', time);
         fd.append('remark', el.querySelector('#f_remark').value.trim());
-        if (imgInput.files && imgInput.files[0]) fd.append('image', imgInput.files[0]);
+        if (pickedFile) fd.append('image', pickedFile);
+        else if (imgInput.files && imgInput.files[0]) fd.append('image', imgInput.files[0]);
         const btn = el.querySelector('.modal-foot .primary');
         btn.disabled = true; btn.textContent = '保存中…';
         try {
@@ -841,7 +929,6 @@
       };
     } catch (e) { toast(e.message || '打开表单失败', 'error'); }
   }
-  function selOptionsHtml(html) { return html; }
 
   // OCR mock 适配器：后续接真实接口只需替换本函数内部实现
   async function recognizeAmount(file) {
