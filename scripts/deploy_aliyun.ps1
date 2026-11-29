@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   一键【零停机】发布 light-erp 到阿里云轻量服务器（蓝绿部署 + nginx）。
 
