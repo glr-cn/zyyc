@@ -114,19 +114,21 @@ function resolveScopeRefs(db, body, scope) {
     // ★ 店铺维度（2026-11-29 重构为独立 rc_shops，与系统客户资料彻底解耦）：
     //   body.shop_id 必须存在且已绑定到该公司；customer_name 列存「平台-店铺名」快照防改名回溯。
     //   link_id 恒为 NULL，库存聚合（WHERE scope='customer' AND link_id=…）天然排除本 scope。
-    let shopId = null, shopName = '';
+    // ★ m06303 业务红线（严格模式）：先绑店才能录入——shop_id 缺省/null/空白一律拒绝，
+    //   堵死"直接 API 调用绕过前端、创建未指定店铺记录"的漏洞。
+    //   历史未指定记录（shop_id IS NULL）仍可查询/导出，不受影响（本函数只用于新建）。
     const rawShop = clean(body.shop_id);
-    if (rawShop !== '') {
-      shopId = Number(rawShop);
-      const shop = db.prepare(`SELECT s.shop_id, s.shop_name, p.platform_name
-        FROM ${TABLE_SHOPS} s JOIN ${TABLE_PLATFORMS} p ON p.platform_id = s.platform_id
-        WHERE s.shop_id=? AND s.is_deleted=0 AND p.is_deleted=0`).get(shopId);
-      if (!shop) throw new Error('店铺不存在或已删除');
-      // ★ 绑定硬校验：只有已绑定到该快递公司的店铺才能录入（防绕过前端脏写）
-      const bound = db.prepare('SELECT 1 FROM rc_company_shops WHERE company_id=? AND shop_id=?').get(companyId, shopId);
-      if (!bound) throw new Error('店铺「' + shop.platform_name + '-' + shop.shop_name + '」未绑定到快递公司「' + company.company_name + '」，请先在快递公司维护中绑定');
-      shopName = shop.platform_name + '-' + shop.shop_name;
-    }
+    if (rawShop === '') throw new Error('请选择店铺：该快递公司需先绑定店铺才能充值');
+    const shopId = Number(rawShop);
+    if (!Number.isInteger(shopId) || shopId <= 0) throw new Error('请选择有效的店铺');
+    const shop = db.prepare(`SELECT s.shop_id, s.shop_name, p.platform_name
+      FROM ${TABLE_SHOPS} s JOIN ${TABLE_PLATFORMS} p ON p.platform_id = s.platform_id
+      WHERE s.shop_id=? AND s.is_deleted=0 AND p.is_deleted=0`).get(shopId);
+    if (!shop) throw new Error('店铺不存在或已删除');
+    // ★ 绑定硬校验：只有已绑定到该快递公司的店铺才能录入（防绕过前端脏写）
+    const bound = db.prepare('SELECT 1 FROM rc_company_shops WHERE company_id=? AND shop_id=?').get(companyId, shopId);
+    if (!bound) throw new Error('店铺「' + shop.platform_name + '-' + shop.shop_name + '」未绑定到快递公司「' + company.company_name + '」，请先在快递公司维护中绑定');
+    const shopName = shop.platform_name + '-' + shop.shop_name;
     return {
       company_id: companyId, shop_id: shopId, customer_id: null, link_id: null,
       carrier: company.company_name, company_name: company.company_name, customer_name: shopName,
@@ -971,7 +973,7 @@ module.exports = {
   TABLE_COMPANY, TABLE_EXP_PH, TABLE_LINK, TABLE_CUST_PH, TABLE_RECORD, TABLE_ISSUE,
   TABLE_PLATFORMS, TABLE_SHOPS,
   clean, operatorName, round4, round2, parsePositive, parseAmount, parseTime, floorCount,
-  validImage, parsePagination, extractImage, resolveScopeRefs,
+  validImage, parsePagination, extractImage, resolveScopeRefs, withImmediateTx,
   listPlatforms, createPlatform, updatePlatform, deletePlatform,
   listShops, createShop, updateShop, deleteShop,
   listCompanies, createCompany, updateCompany, deleteCompany, companyHistory,

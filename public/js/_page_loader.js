@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=253'; // 2026-11-29 → batch 路由加诊断日志（收到时间参数/有效行数，journalctl 可查）——前端 payload 链路审计无问题（行级不含时间，FormData 级已清洗）
+  const BUILD_VERSION = 'v=254'; // 2026-11-30 → 中危三项：seqGuard 竞态拦截(全部加载函数)/loadBoundShops 恒1保护修复/express 强制 shop_id；单条录入与三处软删统一 withImmediateTx
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

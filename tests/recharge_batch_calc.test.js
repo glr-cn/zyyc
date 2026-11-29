@@ -61,8 +61,10 @@ ok(!/textContent = num\(ta\)/.test(src), '合计不再用 2 位小数 num()');
 ok(/const emptyEl = container\.querySelector\('#b_empty'\);\s*if \(emptyEl\)/.test(src), 'recalcAll 访问 #b_empty 判空保护');
 ok(!/querySelector\('#b_empty'\)\.style/.test(src), '无裸 #b_empty).style 访问链');
 ok(!/expAddRecord|btnAddRecord/.test(src), '无已删按钮（+新增充值）残留引用');
-// ⑧c 竞态防护：loadBoundShops 序号校验，过期响应丢弃渲染
-ok(/const seq = \+\+loadSeq;[\s\S]{0,400}if \(seq !== loadSeq\) return;/.test(src), 'loadBoundShops 竞态序号防护');
+// ⑧c 竞态防护（m06303 升级）：旧局部 loadSeq 恒 1 无效，改用模块级 seqGuard（nextSeq/isCurrent）
+ok(!/const seq = \+\+loadSeq|seq !== loadSeq/.test(src), '旧局部 loadSeq 无效保护已移除');
+ok(/function nextSeq\(key\)/.test(src) && /function isCurrent\(key, seq\)/.test(src), 'seqGuard 模块级竞态拦截已定义');
+ok(/const seq = nextSeq\('inlineShops'\);[\s\S]{0,400}if \(!isCurrent\('inlineShops', seq\)\) return;/.test(src), 'loadBoundShops 用 seqGuard 丢弃过期响应');
 // ⑨ 汇总逻辑监听行变化：recalcAll 遍历全部 .rc-batch-row
 ok(/function recalcAll\(\) \{[\s\S]{0,120}querySelectorAll\('\.rc-batch-row'\)[\s\S]{0,400}#b_nrows[\s\S]{0,200}#b_tcount[\s\S]{0,200}#b_tamount/.test(src), 'recalcAll 汇总行数/总单号/总金额');
 // ⑩ 空行跳过 + 二次确认（2026-11-29 财务反馈：某店铺今天没充值不该拦整批）

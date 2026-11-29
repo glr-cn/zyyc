@@ -59,6 +59,12 @@
     d.cancel = () => clearTimeout(t);
     return d;
   }
+  // ★ m06303 竞态拦截：模块级请求序号表。每个异步加载函数在发请求前 nextSeq(key)，
+  //   await 回来后 isCurrent(key, seq) 校验——只有最后一次请求才允许渲染，旧响应直接丢弃。
+  //   解决 debounce 无 AbortController 导致的"后发先至"列表错乱，以及 loadBoundShops 局部 loadSeq 恒 1 的无效保护。
+  const _seqMap = new Map();
+  function nextSeq(key) { const n = (_seqMap.get(key) || 0) + 1; _seqMap.set(key, n); return n; }
+  function isCurrent(key, seq) { return _seqMap.get(key) === seq; }
   function timeCalendarError(v) {
     const d = String(v || '').slice(0, 10);
     if (!d) return '';
@@ -291,8 +297,10 @@
     }
 
     async function loadCompanies() {
+      const seq = nextSeq('expCompanies');
       try {
         const r = await API.get(BASE + '/companies');
+        if (!isCurrent('expCompanies', seq)) return;
         st.companies = r.data || [];
         const sel = $(hostEl, 'expFCompany');
         if (sel) {
@@ -314,8 +322,10 @@
 
     // 店铺下拉数据（独立 rc_shops）：筛选 + 批量录入共用；display_name=平台-店铺名
     async function loadShops() {
+      const seq = nextSeq('expShops');
       try {
         const r = await API.get(BASE + '/shops');
+        if (!isCurrent('expShops', seq)) return;
         st.shops = r.data || [];
         const sel = $(hostEl, 'expFShop');
         if (sel) {
@@ -481,10 +491,12 @@
     }
 
     async function loadRecords() {
+      const seq = nextSeq('expRecords');
       try {
         const p = buildParams({ scope: 'express', page: st.page, pageSize: st.pageSize,
           company_id: st.companyId, shop_id: st.shopId, dateFrom: st.dateFrom, dateTo: st.dateTo, q: st.q });
         const r = await API.get(BASE + '/records?' + p.toString());
+        if (!isCurrent('expRecords', seq)) return; // 过期响应丢弃，防后发先至
         st.total = r.total || 0;
         const pages = Math.max(1, Math.ceil(st.total / st.pageSize));
         const box = $(hostEl, 'expRecords');
@@ -779,8 +791,10 @@
     }
 
     async function loadCustomers() {
+      const seq = nextSeq('cusCustomers');
       try {
         const r = await API.get(BASE + '/customers');
+        if (!isCurrent('cusCustomers', seq)) return;
         st.customers = r.data || [];
         const opts = '<option value="">全部</option>' + st.customers.map((c) =>
           '<option value="' + c.customer_id + '">' + esc(c.company_name) + '</option>').join('');
@@ -791,8 +805,10 @@
     }
 
     async function loadLinks() {
+      const seq = nextSeq('cusLinks');
       try {
         const r = await API.get(BASE + '/links');
+        if (!isCurrent('cusLinks', seq)) return;
         st.links = r.data || [];
         window.__rcLinks = st.links;
         const sel = $(hostEl, 'cusFLink');
@@ -816,6 +832,7 @@
     async function searchCustomers() {
       const list = $(hostEl, 'cusSearchList');
       if (!list || !st.wh) return;
+      const seq = nextSeq('cusSearch');
       const kw = (($(hostEl, 'cusSearch') || {}).value || '').trim();
       const isShared = st.wh === '__shared';
       const params = { pageSize: 30 };
@@ -824,6 +841,7 @@
       if (kw) params.q = kw;
       try {
         const r = await API.get(BASE + '/customers?' + buildParams(params));
+        if (!isCurrent('cusSearch', seq)) return; // 过期响应丢弃
         const rows = r.data || [];
         list.innerHTML = rows.length ? rows.map((c) =>
           '<div class="rc-cus-item" data-cid="' + c.customer_id + '" data-name="' + esc(c.company_name) + '" data-short="' + esc(c.short_name || '') + '" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #f0f4f8">'
@@ -889,11 +907,13 @@
       async function render() {
         const box = el.querySelector('#mgLinkList');
         const pager = el.querySelector('#mgPager');
+        const seq = nextSeq('linkManager');
         try {
           const qs = new URLSearchParams({ grouped: '1', page: lst.page, pageSize: lst.pageSize });
           if (lst.q) qs.set('q', lst.q);
           if (lst.carrier) qs.set('carrier', lst.carrier);
           const r = await API.get(BASE + '/links?' + qs.toString());
+          if (!isCurrent('linkManager', seq)) return; // 过期响应丢弃
           const groups = r.data || [];
           st.total = r.total || 0;
           if (!groups.length) {
@@ -981,10 +1001,12 @@
     }
 
     async function loadRecords() {
+      const seq = nextSeq('cusRecords');
       try {
         const p = buildParams({ scope: 'customer', page: st.page, pageSize: st.pageSize,
           customer_id: st.customerId, link_id: st.linkId, dateFrom: st.dateFrom, dateTo: st.dateTo, q: st.q });
         const r = await API.get(BASE + '/records?' + p.toString());
+        if (!isCurrent('cusRecords', seq)) return; // 过期响应丢弃，防后发先至
         st.total = r.total || 0;
         const pages = Math.max(1, Math.ceil(st.total / st.pageSize));
         const box = $(hostEl, 'cusRecords');
@@ -1034,11 +1056,13 @@
     }
 
     async function loadIssues() {
+      const seq = nextSeq('cusIssues');
       try {
         const p = buildParams({ page: sub.issue.page, pageSize: st.pageSize,
           customer_id: sub.issue.customerId, carrier: sub.issue.carrier,
           dateFrom: sub.issue.dateFrom, dateTo: sub.issue.dateTo });
         const r = await API.get(BASE + '/issues?' + p.toString());
+        if (!isCurrent('cusIssues', seq)) return; // 过期响应丢弃
         sub.issue.total = r.total || 0;
         const pages = Math.max(1, Math.ceil(sub.issue.total / st.pageSize));
         const box = $(hostEl, 'cusIssues');
@@ -1077,9 +1101,11 @@
     }
 
     async function loadStock() {
+      const seq = nextSeq('cusStock');
       try {
         const p = buildParams({ customer_id: $(hostEl, 'stkFCustomer').value, carrier: $(hostEl, 'stkFCarrier').value.trim() });
         const r = await API.get(BASE + '/stock?' + p.toString());
+        if (!isCurrent('cusStock', seq)) return; // 过期响应丢弃
         const box = $(hostEl, 'cusStock');
         if (!box) return;
         let html = '';
@@ -1098,9 +1124,11 @@
     async function loadMonthly() {
       const box = $(hostEl, 'mnResult');
       if (!box) return;
+      const seq = nextSeq('cusMonthly');
       box.innerHTML = '<div class="rc-empty"><div class="rc-empty-icon">⏳</div><div class="rc-empty-text">正在生成对账报表…</div></div>';
       try {
         const r = await API.get(BASE + '/stock/monthly?' + monthlyParams().toString());
+        if (!isCurrent('cusMonthly', seq)) return; // 过期响应丢弃
         const isExpress = sub.monthly.dim === 'express';
         const rows = isExpress ? r.express : r.customers;
         const head = isExpress
@@ -2156,18 +2184,20 @@
         recalcAll();
       }
       // ★ 即点即录：展开时自动列出绑定店铺行（严格限定当前锁定公司，不混入其他快递）
-      //   loadSeq 序号防竞态：过期响应直接丢弃渲染
-      let loadSeq = 0;
+      //   ★ m06303 修复原 loadSeq 恒 1 的无效保护：改用模块级 seqGuard。
+      //   旧实现 loadSeq 是每次 recordInlineBatch 调用的闭包局部变量，chip 切换时新调用另起计数器，
+      //   旧响应 seq===loadSeq===1 恒通过 → A 公司店铺写进 B 公司新卡片（串号）。
+      //   现用全局 key 'inlineShops'：每次加载递增，旧响应一律丢弃。
       async function loadBoundShops() {
         const rowsBox = container.querySelector('#b_rows');
         const hint = container.querySelector('#b_shops_hint');
         const saveBtn = container.querySelector('#b_save');
-        const seq = ++loadSeq;
+        const seq = nextSeq('inlineShops');
         rowsBox.innerHTML = '<div class="rc-price-hint" style="padding:8px 0">正在加载绑定店铺…</div>';
         recalcAll();
         try {
           const r = await API.get(BASE + '/companies/' + companyId + '/shops');
-          if (seq !== loadSeq) return; // 卡片已重建，过期响应丢弃
+          if (!isCurrent('inlineShops', seq)) return; // 卡片已重建/切换公司，过期响应丢弃
           const shops = r.data || [];
           if (!shops.length) {
             rowsBox.innerHTML = emptyState('该快递公司暂未绑定店铺', '请点「⚙️ 快递公司」→ 编辑该公司 → 勾选绑定店铺');
@@ -2180,7 +2210,7 @@
           hint.textContent = '💡 填「充值单号」即可，单价默认取快递公司当前价（可点击解锁修改，Esc 锁回）；不需要的店铺行点 ✕ 移除';
           saveBtn.disabled = false;
         } catch (e) {
-          if (seq !== loadSeq) return;
+          if (!isCurrent('inlineShops', seq)) return;
           rowsBox.innerHTML = emptyState('加载绑定店铺失败', e.message || '请重试');
         }
       }

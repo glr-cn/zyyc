@@ -49,9 +49,13 @@ async function main() {
   testDb.prepare(`INSERT INTO roles (role_id,role_code,role_name,data_scope,is_readonly,is_system,sort)
     VALUES (1,'super_admin','超级管理员','all',0,1,0)`).run();
 
-  // 1. 创建快递公司
+  // 1. 创建快递公司（★ m06303 严格模式：express 充值必须绑定店铺）
   const c1 = await post('/api/recharge/companies', { company_name: 'E2E快递', current_price: 1 });
   assert.ok(c1.company_id);
+  const e2ePlat = await post('/api/recharge/platforms', { platform_name: 'E2E主平台', sort: 1 });
+  const e2eShop = await post('/api/recharge/shops', { platform_id: e2ePlat.platform_id, shop_name: 'E2E主店铺' });
+  await put('/api/recharge/companies/' + c1.company_id, { company_name: 'E2E快递', current_price: 1, shop_ids: [e2eShop.shop_id] });
+  const expressRow = { company_id: c1.company_id, shop_id: e2eShop.shop_id };
   // 1b. 批量录入空行过滤（2026-11-29 财务反馈：单号空/0 跳过，全空 400）
   //   /records/batch 挂 upload.single('image')，只收 multipart —— 与前端 FormData 同构发送
   const postForm = async (url, fd) => {
@@ -66,22 +70,22 @@ async function main() {
     return fd;
   };
   const bRootTime = await postForm('/api/recharge/records/batch', mkBatchFd(
-    [{ company_id: c1.company_id, waybill_count: 3 }],
+    [{ ...expressRow, waybill_count: 3 }],
     'express', '2026-11-28 08:30'));
   assert.ok(bRootTime.ok, '根节点 recharge_time 应并入每行（客户共享批量形态）：' + JSON.stringify(bRootTime.j));
   const b1 = await postForm('/api/recharge/records/batch', mkBatchFd([
-    { company_id: c1.company_id, waybill_count: 0, recharge_time: '2026-11-28 09:00' },
-    { company_id: c1.company_id, waybill_count: 7, recharge_time: '2026-11-28 09:00' },
-    { company_id: c1.company_id, waybill_count: '', recharge_time: '2026-11-28 09:00' },
+    { ...expressRow, waybill_count: 0, recharge_time: '2026-11-28 09:00' },
+    { ...expressRow, waybill_count: 7, recharge_time: '2026-11-28 09:00' },
+    { ...expressRow, waybill_count: '', recharge_time: '2026-11-28 09:00' },
   ]));
   assert.ok(b1.ok, '部分空行批量应成功：' + JSON.stringify(b1.j));
   assert.equal(b1.j.records.length, 1, '0/空单号行被过滤，只落 1 行');
   assert.equal(b1.j.records[0].waybill_count, 7);
-  const bAllEmpty = await postForm('/api/recharge/records/batch', mkBatchFd([{ company_id: c1.company_id, waybill_count: 0, recharge_time: '2026-11-28 09:00' }]));
+  const bAllEmpty = await postForm('/api/recharge/records/batch', mkBatchFd([{ ...expressRow, waybill_count: 0, recharge_time: '2026-11-28 09:00' }]));
   assert.ok(!bAllEmpty.ok && bAllEmpty.status === 400, '全空行应 400');
   assert.match(bAllEmpty.j.error || bAllEmpty.j.message || '', /至少填写一行有效/, '全空行 400 文案');
   // 2. 创建充值记录（录单号 5 个 × 单价 1 → 金额反算 5.00）
-  const r1 = await post('/api/recharge/records', { scope: 'express', company_id: c1.company_id, waybill_count: 5, recharge_time: '2026-11-28 09:00', remark: 'e2e' });
+  const r1 = await post('/api/recharge/records', { scope: 'express', ...expressRow, waybill_count: 5, recharge_time: '2026-11-28 09:00', remark: 'e2e' });
   assert.equal(r1.waybill_count, 5);
   assert.equal(r1.amount, 5, '金额 = 5 × 1 反算');
   // 3. 改单价（编辑公司）→ 历史不变
@@ -93,7 +97,7 @@ async function main() {
   const hist = await get('/api/recharge/companies/' + c1.company_id + '/history');
   assert.equal(hist.data.length, 2); // 建档 + 变更
   // 4. 新记录按新单价：录 3 个 × 2 = 6.00
-  const r2 = await post('/api/recharge/records', { scope: 'express', company_id: c1.company_id, waybill_count: 3, recharge_time: '2026-11-28 10:00' });
+  const r2 = await post('/api/recharge/records', { scope: 'express', ...expressRow, waybill_count: 3, recharge_time: '2026-11-28 10:00' });
   assert.equal(r2.waybill_count, 3);
   assert.equal(r2.amount, 6, '金额 = 3 × 2 反算');
   // 5. 客户+快递配置
@@ -129,6 +133,7 @@ async function main() {
   // 8. 图片上传（BLOB）
   const fd = new FormData();
   fd.append('scope', 'express'); fd.append('company_id', String(c1.company_id));
+  fd.append('shop_id', String(e2eShop.shop_id));
   fd.append('waybill_count', '10'); fd.append('recharge_time', '2026-11-28 11:00');
   // 1x1 PNG
   const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c636000020000050001a5f64540000000049454e44ae426082', 'hex');

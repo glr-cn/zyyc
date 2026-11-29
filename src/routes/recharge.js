@@ -266,7 +266,10 @@ router.get('/records/export', (req, res) => {
 
 router.post('/records', upload.single('image'), (req, res) => {
   try {
-    const r = svc.createRecord(db, req.body, req.file, req.user);
+    // ★ 单条录入也包进写事务：客户共享额度池路径会先 ensurePoolLink（INSERT link + 价格历史）
+    //   再 INSERT 记录，中途校验失败必须整段回滚，绝不留孤儿 link/价格历史。
+    let r;
+    svc.withImmediateTx(db, () => { r = svc.createRecord(db, req.body, req.file, req.user); });
     writeLog(req, { table: svc.TABLE_RECORD, module: MODULE, action: 'create', targetId: r.record_id,
       after: { scope: r.scope, amount: r.amount, waybill_count: r.waybill_count } });
     res.status(201).json({ ok: true, record_id: r.record_id, waybill_count: r.waybill_count, amount: r.amount });
@@ -300,21 +303,21 @@ router.post('/records/batch', upload.single('image'), (req, res) => {
     for (const row of rows) {
       if (sharedTime && !svc.clean(row.recharge_time)) row.recharge_time = sharedTime;
     }
-    db.exec('BEGIN IMMEDIATE');
-    // ★ 批次号在 BEGIN IMMEDIATE 事务内生成（user 拍板：生成逻辑必须在事务内完成），
-    //   批内所有行打同一标记 → 流水列表按批 GROUP BY 合并为一行汇总展示。
-    const batchId = 'batch_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
-    // ★ m05461 scope 支持：express（店铺行，默认，兼容旧调用）/ customer（共享单号批量，行带 link_id）
-    const scope = req.body.scope === 'customer' ? 'customer' : 'express';
+    // ★ 批量录入整批原子：统一用 withImmediateTx（内部 BEGIN IMMEDIATE + __rcTxDepth 守卫），
+    //   任一行校验失败/店铺失效全部回滚，绝不留"入了一半"的烂账。
+    //   createRecord 自身无事务，withImmediateTx 内调用不会二次 BEGIN；批次号同样在事务内生成。
     const created = [];
     try {
-      for (const row of rows) {
-        const r = svc.createRecord(db, { ...row, scope }, req.file, req.user, batchId);
-        created.push(r);
-      }
-      db.exec('COMMIT');
+      svc.withImmediateTx(db, () => {
+        // 批次号在事务内生成：批内所有行打同一标记 → 流水列表按批 GROUP BY 合并为一行汇总。
+        const batchId = 'batch_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
+        // ★ m05461 scope 支持：express（店铺行，默认，兼容旧调用）/ customer（共享单号批量，行带 link_id）
+        const scope = req.body.scope === 'customer' ? 'customer' : 'express';
+        for (const row of rows) {
+          created.push(svc.createRecord(db, { ...row, scope }, req.file, req.user, batchId));
+        }
+      });
     } catch (err) {
-      db.exec('ROLLBACK');
       // 业务校验类错误（店铺未绑定/不存在/单价非法等）映射为 400，其余保持 500
       if (!(err.code === 404)) { const e400 = new Error(err.message); e400.code = 400; throw e400; }
       throw err;
@@ -342,9 +345,9 @@ router.put('/records/:id', upload.single('image'), (req, res) => {
 router.delete('/records/:id', (req, res) => {
   try {
     const id = Number(req.params.id);
-    db.exec('BEGIN');
-    try {
-      const old = svc.markRecordDeleted(db, id);
+    let old;
+    svc.withImmediateTx(db, () => {
+      old = svc.markRecordDeleted(db, id);
       require('../services/recycleService').archiveRows({
         req, module: '充值记录', table: svc.TABLE_RECORD, recordId: id,
         label: (old.scope === 'express' ? old.company_name : old.customer_name) + ' · ' + svc.round2(old.amount),
@@ -357,10 +360,9 @@ router.delete('/records/:id', (req, res) => {
         tables: [],
         note: '充值记录软删除（回收站可恢复）',
       });
-      db.exec('COMMIT');
-      writeLog(req, { table: svc.TABLE_RECORD, module: MODULE, action: 'delete', targetId: id, before: old });
-      res.json({ ok: true });
-    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    });
+    writeLog(req, { table: svc.TABLE_RECORD, module: MODULE, action: 'delete', targetId: id, before: old });
+    res.json({ ok: true });
   } catch (e) { return bizError(res, e); }
 });
 
@@ -368,9 +370,9 @@ router.delete('/records/:id', (req, res) => {
 router.delete('/records/batch/:batchId', (req, res) => {
   try {
     const batchId = String(req.params.batchId || '');
-    db.exec('BEGIN');
-    try {
-      const olds = svc.markBatchDeleted(db, batchId);
+    let olds;
+    svc.withImmediateTx(db, () => {
+      olds = svc.markBatchDeleted(db, batchId);
       const recycle = require('../services/recycleService');
       for (const old of olds) {
         recycle.archiveRows({
@@ -386,12 +388,11 @@ router.delete('/records/batch/:batchId', (req, res) => {
           note: '整批删除（批次 ' + batchId + '，回收站可恢复）',
         });
       }
-      db.exec('COMMIT');
-      writeLog(req, { table: svc.TABLE_RECORD, module: MODULE, action: 'delete', targetId: batchId,
-        content: { batch: true, count: olds.length,
-          total_amount: svc.round2(olds.reduce((s, x) => s + x.amount, 0)) } });
-      res.json({ ok: true, count: olds.length });
-    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    });
+    writeLog(req, { table: svc.TABLE_RECORD, module: MODULE, action: 'delete', targetId: batchId,
+      content: { batch: true, count: olds.length,
+        total_amount: svc.round2(olds.reduce((s, x) => s + x.amount, 0)) } });
+    res.json({ ok: true, count: olds.length });
   } catch (e) { return bizError(res, e); }
 });
 
@@ -444,9 +445,9 @@ router.put('/issues/:id', (req, res) => {
 router.delete('/issues/:id', (req, res) => {
   try {
     const id = Number(req.params.id);
-    db.exec('BEGIN');
-    try {
-      const old = svc.markIssueDeleted(db, id);
+    let old;
+    svc.withImmediateTx(db, () => {
+      old = svc.markIssueDeleted(db, id);
       require('../services/recycleService').archiveRows({
         req, module: '充值记录', table: svc.TABLE_ISSUE, recordId: id,
         label: old.customer_name + ' · ' + old.carrier + ' · ' + old.quantity + ' 个',
@@ -459,10 +460,9 @@ router.delete('/issues/:id', (req, res) => {
         tables: [],
         note: '面单领用记录软删除（回收站可恢复）',
       });
-      db.exec('COMMIT');
-      writeLog(req, { table: svc.TABLE_ISSUE, module: MODULE, action: 'delete', targetId: id, before: old });
-      res.json({ ok: true });
-    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    });
+    writeLog(req, { table: svc.TABLE_ISSUE, module: MODULE, action: 'delete', targetId: id, before: old });
+    res.json({ ok: true });
   } catch (e) { return bizError(res, e); }
 });
 

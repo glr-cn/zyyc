@@ -143,10 +143,19 @@ async function main() {
   assert.equal(fA.data[0].customer_name, '拼多多-临沂富丰粮油', '快照=拼多多-临沂富丰粮油');
   const fNone = await get('/api/recharge/records?scope=express&shop_id=none');
   assert.equal(fNone.total, 0, 'shop_id=none → 0 条');
-  // 无店铺记录（不传 shop_id）→ customer_name 空（前端按"未指定"显示）
-  await post('/api/recharge/records', { scope: 'express', company_id: comp.company_id, waybill_count: 7, recharge_time: '2026-10-20 09:00' });
+  // ★ m06303 严格模式：API 新建无 shop_id 必须被拒（杜绝绕过前端创建"未指定"记录）
+  const rNoShopResp = await fetch(base + '/api/recharge/records', {
+    method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, H),
+    body: JSON.stringify({ scope: 'express', company_id: comp.company_id, waybill_count: 7, recharge_time: '2026-10-20 09:00' }),
+  });
+  const rNoShop = { status: rNoShopResp.status, json: await rNoShopResp.json() };
+  assert.equal(rNoShop.status, 400, '新建不传 shop_id → 400（严格模式）');
+  assert.ok(/店铺/.test((rNoShop.json && rNoShop.json.error) || ''), '错误提示含"店铺"');
+  // 历史老数据（shop_id=NULL）仍可查询：直接 SQL 插入模拟存量，验证 shop_id=none 筛选兼容
+  testDb.prepare(`INSERT INTO rc_recharge_records (scope,company_id,carrier,company_name,amount,unit_price,waybill_count,recharge_time)
+    VALUES ('express',?,?,?,?,?,?,?)`).run(comp.company_id, 'E2E快递', 'E2E快递', 7, 1, 7, '2026-10-20 09:00');
   const legacy = await get('/api/recharge/records?scope=express&shop_id=none');
-  assert.equal(legacy.total, 1);
+  assert.ok(legacy.total >= 1, '历史未指定记录（shop_id=NULL）仍可查询');
   assert.ok(!legacy.data[0].customer_name, 'customer_name 应为空（前端按"未指定"显示）');
   console.log('✔ 店铺筛选：按店铺 / 未指定(none) 过滤均正确；无店铺记录快照为空');
 

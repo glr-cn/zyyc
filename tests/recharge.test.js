@@ -46,6 +46,12 @@ test('快照规则：录单号→金额反算（amount=count×price），单价�
   // 建档：快递公司单价 1.00
   d.prepare('INSERT INTO rc_express_companies (company_name,current_price) VALUES (?,?)').run('中通', 1);
   const companyId = d.prepare('SELECT company_id FROM rc_express_companies').get().company_id;
+  // ★ m06303 严格模式：express 新建必须带已绑定店铺
+  d.prepare('INSERT INTO rc_platforms (platform_name,sort) VALUES (?,?)').run('测试平台', 0);
+  const platformId = d.prepare('SELECT platform_id FROM rc_platforms').get().platform_id;
+  d.prepare('INSERT INTO rc_shops (platform_id,shop_name) VALUES (?,?)').run(platformId, '测试店铺');
+  const shopId = d.prepare('SELECT shop_id FROM rc_shops').get().shop_id;
+  d.prepare('INSERT INTO rc_company_shops (company_id,shop_id) VALUES (?,?)').run(companyId, shopId);
   const amount = 5.9, price = 1;
   d.prepare(`INSERT INTO rc_recharge_records (scope,company_id,carrier,company_name,amount,unit_price,waybill_count,recharge_time)
     VALUES ('express',?,?,?,?,?,?,?)`).run(companyId, '中通', '中通', amount, price, Math.floor(amount / price), '2026-11-28 09:00');
@@ -60,7 +66,7 @@ test('快照规则：录单号→金额反算（amount=count×price），单价�
   assert.equal(after.unit_price, 1, '单价快照不变');
   // ★ 口径反转：录单号→金额反算。录 3 个单号 × 单价 2 = 金额 6.00
   const user = { user_id: 1, display_name: 'admin' };
-  const r = svc.createRecord(d, { scope: 'express', company_id: companyId, waybill_count: 3,
+  const r = svc.createRecord(d, { scope: 'express', company_id: companyId, shop_id: shopId, waybill_count: 3,
     recharge_time: '2026-11-28 10:00' }, null, user);
   assert.equal(r.waybill_count, 3, '单号数 3');
   assert.equal(r.amount, 6, '金额反算 = 3 × 2 = 6（后端按单价反算，不信任前端金额）');
@@ -348,21 +354,28 @@ test('parseTime 后端终极兜底（m05748）：斜杠 YYYY/MM/DD HH:mm 与 T �
   require('../src/db/migrateRecharge').run(d);
   const svc = require('../src/services/recharge');
   const user = { user_id: 1, display_name: 'admin' };
-  const companyId = svc.createCompany(d, { company_name: '斜杠兼容', current_price: 1 }, 'admin');
+  const companyId = svc.createCompany(d, { company_name: '斜杠兼容', current_price: 1,
+    shop_ids: [] }, 'admin');
+  // ★ m06303 严格模式：手动建店铺并绑定
+  d.prepare('INSERT INTO rc_platforms (platform_name,sort) VALUES (?,?)').run('斜杠平台', 0);
+  const platformId = d.prepare('SELECT platform_id FROM rc_platforms').get().platform_id;
+  d.prepare('INSERT INTO rc_shops (platform_id,shop_name) VALUES (?,?)').run(platformId, '斜杠店铺');
+  const shopId = d.prepare('SELECT shop_id FROM rc_shops').get().shop_id;
+  d.prepare('INSERT INTO rc_company_shops (company_id,shop_id) VALUES (?,?)').run(companyId, shopId);
   // 斜杠 + T 双脏值都能被 parseTime 归一化
-  const rec = svc.createRecord(d, { scope: 'express', company_id: companyId, waybill_count: 10,
+  const rec = svc.createRecord(d, { scope: 'express', company_id: companyId, shop_id: shopId, waybill_count: 10,
     recharge_time: '2026/11/28T09:00' }, null, user);
   const row = d.prepare('SELECT recharge_time FROM rc_recharge_records WHERE record_id=?').get(rec.record_id);
   assert.equal(row.recharge_time, '2026-11-28 09:00', '斜杠+T 落库归一为 YYYY-MM-DD HH:mm');
   // 纯斜杠空格
-  const rec2 = svc.createRecord(d, { scope: 'express', company_id: companyId, waybill_count: 5,
+  const rec2 = svc.createRecord(d, { scope: 'express', company_id: companyId, shop_id: shopId, waybill_count: 5,
     recharge_time: '2026/11/28 10:30' }, null, user);
   const row2 = d.prepare('SELECT recharge_time FROM rc_recharge_records WHERE record_id=?').get(rec2.record_id);
   assert.equal(row2.recharge_time, '2026-11-28 10:30');
   // 垃圾值仍被拦截
-  assert.throws(() => svc.createRecord(d, { scope: 'express', company_id: companyId, waybill_count: 1,
+  assert.throws(() => svc.createRecord(d, { scope: 'express', company_id: companyId, shop_id: shopId, waybill_count: 1,
     recharge_time: '不是时间' }, null, user), /时间格式应为/, '非法字符串仍拒绝');
-  assert.throws(() => svc.createRecord(d, { scope: 'express', company_id: companyId, waybill_count: 1,
+  assert.throws(() => svc.createRecord(d, { scope: 'express', company_id: companyId, shop_id: shopId, waybill_count: 1,
     recharge_time: '2026-13-40 25:70' }, null, user), /时间格式应为/, '超范围日期/时分仍拒绝');
   d.close();
 });
