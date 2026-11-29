@@ -58,7 +58,17 @@ async function main() {
     const r = await fetch(base + url, { method: 'POST', headers: { 'X-ERP-Token': token }, body: fd });
     const j = await r.json().catch(() => ({})); return { ok: r.ok, status: r.status, j };
   };
-  const mkBatchFd = (rows, scope) => { const fd = new FormData(); fd.append('rows', JSON.stringify(rows)); if (scope) fd.append('scope', scope); return fd; };
+  const mkBatchFd = (rows, scope, rootTime) => {
+    const fd = new FormData(); fd.append('rows', JSON.stringify(rows));
+    if (scope) fd.append('scope', scope);
+    // ★ m05871 回归：线上客户共享批量卡的 payload 形态 —— 时间在 FormData 根节点、行内无时间
+    if (rootTime) fd.append('recharge_time', rootTime);
+    return fd;
+  };
+  const bRootTime = await postForm('/api/recharge/records/batch', mkBatchFd(
+    [{ company_id: c1.company_id, waybill_count: 3 }],
+    'express', '2026-11-28 08:30'));
+  assert.ok(bRootTime.ok, '根节点 recharge_time 应并入每行（客户共享批量形态）：' + JSON.stringify(bRootTime.j));
   const b1 = await postForm('/api/recharge/records/batch', mkBatchFd([
     { company_id: c1.company_id, waybill_count: 0, recharge_time: '2026-11-28 09:00' },
     { company_id: c1.company_id, waybill_count: 7, recharge_time: '2026-11-28 09:00' },
@@ -107,7 +117,7 @@ async function main() {
   assert.equal(mnRow.month_issue, 30, '本月领用 30');
   assert.equal(mnRow.closing, 70, '期末 = 100 - 30 = 70');
   const mnExp = mn.express.find((x) => x.company_name === 'E2E快递');
-  assert.equal(mnExp.month_amount, 18, '快递公司本月充值金额 = 5 + 6 + 7（反算金额，含批量过滤后落库的行）');
+  assert.equal(mnExp.month_amount, 21, '快递公司本月充值金额 = 5 + 6 + 7 + 3（含批量过滤落库行 + 根节点时间并入行 m05871）');
   // 6c. 月报导出 Excel（双 Sheet）
   const mnr = await fetch(base + '/api/recharge/stock/monthly/export?month=2026-11', { headers: H });
   assert.equal(mnr.status, 200);

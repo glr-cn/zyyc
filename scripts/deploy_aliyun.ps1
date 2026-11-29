@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   一键【零停机】发布 light-erp 到阿里云轻量服务器（蓝绿部署 + nginx）。
 
@@ -74,7 +74,7 @@ $null = robocopy $ROOT $stage /E /NFL /NDL /NJH /NJS /NP /MT:8 `
   /XD node_modules .git dist data logs .workbuddy .publish_staged_db .vscode __pycache__ tests `
   /XF *.db *.db-wal *.db-shm *.db-journal *.sqlite *.sqlite3 *.sqlite3-journal `
       *.bak *.bak-* *.backup *.backup-* *.snapshot *.snapshot-* *.pre-drop-* *.empty-* `
-      *.log jwt.secret .env exec_config.json
+      *.log jwt.secret .env exec_config.json version.json
 $rc = $LASTEXITCODE
 if ($rc -ge 8) { Fail "robocopy 打包失败（exit=$rc）" }
 Write-Host "暂存目录：$stage"
@@ -139,6 +139,9 @@ if [ -d "$APP" ]; then mv "$APP" "$APP.prev"; fi
 mkdir -p "$APP"
 echo "[bg-deploy] 解压新代码 -> $APP"
 tar -xzf "$PKG" -C "$APP"
+echo "[bg-deploy] 写入 version.json（当前提交哈希+时间戳，供前端刷新提示与线上核验）..."
+BUILD_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+printf '{"build_version":"%s-%s","build_time":"%s"}' "$BUILD_SHA" "$(date +%s)" "$(date -Iseconds)" > "$APP/version.json"
 echo "[bg-deploy] 安装依赖 (npm ci --omit=dev --ignore-scripts)..."
 cd "$APP"
 npm ci --omit=dev --ignore-scripts

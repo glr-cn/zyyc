@@ -293,6 +293,13 @@ router.post('/records/batch', upload.single('image'), (req, res) => {
     if (rows.length === 0) {
       const e = new Error('请至少填写一行有效的充值单号'); e.code = 400; throw e;
     }
+    // ★ m05871 修复：FormData 根节点的共享时间（客户共享批量卡）必须并入每一行 ——
+    //   旧行为只展开 row，recharge_time 留在 req.body 上，createRecord 收到 undefined → 400。
+    //   行内自带 recharge_time（快递批量卡）优先，不被覆盖。
+    const sharedTime = svc.clean(req.body.recharge_time);
+    for (const row of rows) {
+      if (sharedTime && !svc.clean(row.recharge_time)) row.recharge_time = sharedTime;
+    }
     db.exec('BEGIN IMMEDIATE');
     // ★ 批次号在 BEGIN IMMEDIATE 事务内生成（user 拍板：生成逻辑必须在事务内完成），
     //   批内所有行打同一标记 → 流水列表按批 GROUP BY 合并为一行汇总展示。
