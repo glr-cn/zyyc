@@ -122,6 +122,11 @@
       '.rc-batch-total b{font-size:15px;}',
       '.rc-chip.multi{position:relative;}',
       '.rc-chip.multi.active::after{content:"✓";position:absolute;top:-6px;right:-4px;background:#2f6edb;color:#fff;border-radius:50%;width:16px;height:16px;font-size:11px;line-height:16px;text-align:center;}',
+      // ★ 绑定店铺多选（快递公司维护弹窗）
+      '.rc-shop-list{max-height:220px;overflow-y:auto;border:1px solid var(--line);border-radius:6px;padding:6px;display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:2px;}',
+      '.rc-shop-pick{display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:4px;font-size:13px;cursor:pointer;}',
+      '.rc-shop-pick:hover{background:#f0f6ff;}',
+      '.rc-shop-pick input{accent-color:#2f6edb;}',
     ].join('\n');
     document.head.appendChild(s);
   }
@@ -139,10 +144,10 @@
         + '<div class="toolbar">'
         + '<span class="toolbar-spacer"></span>'
         + '<button id="expAddCompany" class="ghost">⚙️ 快递公司维护</button>'
-        + '<button id="expAddRecord" class="primary">+ 新增充值</button>'
         + '<button id="expExport" class="ghost">导出 Excel</button>'
         + '</div></div>'
-        + '<div class="rc-card"><div class="rc-card-title">🎯 选择快递公司 <span class="hint">点选后点「+ 新增充值」，在筛选卡与流水之间展开录入表单</span></div>'
+        + '<div class="rc-card"><div class="rc-card-title">🎯 选择快递公司 <span class="hint">点选快递公司后点「+ 新增充值」，在筛选卡与流水之间展开录入表单</span>'
+        + '<button id="expAddRecord" class="primary" style="margin-left:auto">+ 新增充值</button></div>'
         + '<div class="rc-chips" id="expQuickChips"></div></div>'
         + '<div class="rc-card"><div class="rc-card-title">查询筛选</div>'
         + '<div class="rc-filter">'
@@ -750,7 +755,7 @@
   // ============================================================
   //  弹窗：快递公司 / 客户快递配置 / 单价历史
   // ============================================================
-  function modal(title, bodyHtml, onSave, opts) {
+  function modal(title, bodyHtml, onSave, opts, onReady) {
     const el = document.createElement('div');
     el.className = 'modal-overlay';
     el.innerHTML = '<div class="modal' + (opts && opts.wide ? ' wide' : '') + '"><div class="modal-head"><span>' + esc(title) + '</span><button class="close" type="button">×</button></div>'
@@ -758,6 +763,7 @@
       + '<div class="modal-foot"><button class="primary" type="button">保存</button><button class="close" type="button">取消</button></div></div>';
     document.body.appendChild(el);
     el.querySelectorAll('.close').forEach((b) => { b.onclick = () => el.remove(); });
+    if (onReady) onReady(el);
     const errEl = el.querySelector('.err');
     const saveBtn = el.querySelector('.modal-foot .primary');
     saveBtn.onclick = async () => {
@@ -771,20 +777,48 @@
   function field(label, inner) { return '<div class="rc-field"><span>' + label + '</span>' + inner + '</div>'; }
   function val(el, id) { const e = el.querySelector('#' + id); return e ? e.value.trim() : ''; }
 
-  function companyForm(c) {
+  async function companyForm(c) {
+    // ★ 绑定店铺（2026-11-29）：搜索 + checkbox 多选，全量客户为数据源
+    let allShops = window.__rcCustomers || [];
+    if (!allShops.length) {
+      try { allShops = (await API.get(BASE + '/customers')).data || []; window.__rcCustomers = allShops; }
+      catch (e) { allShops = []; }
+    }
+    const bound = new Set((c && Array.isArray(c.shop_ids)) ? c.shop_ids.map(Number) : []);
+    const shopRow = (s) => '<label class="rc-shop-pick"><input type="checkbox" data-sid="' + s.customer_id + '"' + (bound.has(Number(s.customer_id)) ? ' checked' : '') + '>'
+      + '<span>' + esc(s.display_name || s.company_name) + '</span></label>';
     modal(c ? '编辑快递公司' : '新增快递公司',
       field('公司名称 *', '<input id="f_name" value="' + esc(c ? c.company_name : '') + '">')
       + field('当前充值单价 *', '<input id="f_price" type="number" step="0.0001" min="0.0001" value="' + (c ? c.current_price : '') + '" placeholder="如 0.85">')
       + '<div class="hint full">修改单价将实时生效，历史充值记录不重算；变更自动留痕。</div>'
+      + '<div class="rc-field full"><span>绑定店铺（可多选；只有绑定的店铺才能在「快递充值」录入时选择）</span>'
+      + '<input id="f_shopq" placeholder="🔍 输入关键字过滤店铺…" style="margin-bottom:6px">'
+      + '<div id="f_shoplist" class="rc-shop-list">' + allShops.map(shopRow).join('') + '</div>'
+      + '<div class="rc-price-hint" id="f_shopcount">已选 ' + bound.size + ' 家店铺</div></div>'
       + field('备注', '<textarea id="f_remark">' + esc(c ? c.remark : '') + '</textarea>'),
       async (el) => {
         const name = val(el, 'f_name'); const price = val(el, 'f_price');
         if (!name) throw new Error('公司名称必填');
         if (!(Number(price) > 0)) throw new Error('单价必须大于 0');
-        const body = { company_name: name, current_price: price, remark: val(el, 'f_remark') };
+        const shop_ids = Array.from(el.querySelectorAll('#f_shoplist input:checked')).map((x) => Number(x.dataset.sid));
+        const body = { company_name: name, current_price: price, remark: val(el, 'f_remark'), shop_ids };
         if (c) await API.put(BASE + '/companies/' + c.company_id, body);
         else await API.post(BASE + '/companies', body);
-        activeRefresh(); toast('已保存');
+        activeRefresh(); toast('已保存' + (shop_ids.length ? '，绑定 ' + shop_ids.length + ' 家店铺' : ''));
+      },
+      { wide: true },
+      (el) => { // onReady：搜索过滤 + 计数联动
+        const list = el.querySelector('#f_shoplist');
+        const cnt = el.querySelector('#f_shopcount');
+        el.querySelector('#f_shopq').oninput = function () {
+          const kw = this.value.trim().toLowerCase();
+          list.querySelectorAll('.rc-shop-pick').forEach((lb) => {
+            lb.style.display = !kw || lb.textContent.toLowerCase().includes(kw) ? '' : 'none';
+          });
+        };
+        list.addEventListener('change', () => {
+          cnt.textContent = '已选 ' + list.querySelectorAll('input:checked').length + ' 家店铺';
+        });
       });
   }
 
@@ -1274,17 +1308,13 @@
     if (!container) return;
     try {
       container.innerHTML = '';
-      // 拉快递公司 + 店铺（客户）数据；预选主界面快捷 chips 已选中的快递
-      const [cr, sr] = await Promise.all([API.get(BASE + '/companies'), API.get(BASE + '/customers')]);
+      // 拉快递公司数据；预选主界面快捷 chips 已选中的快递
+      const cr = await API.get(BASE + '/companies');
       const companies = cr.data || [];
-      const shops = sr.data || [];
-      window.__rcCustomers = shops; // 预热缓存
       const pre = $(host, 'expQuickChips') && $(host, 'expQuickChips').querySelector('.rc-chip.active');
       const preId = pre ? pre.dataset.id : null;
       const chipsHtml = companies.map((c) => '<button type="button" class="rc-chip multi' + (preId === String(c.company_id) ? ' active' : '') + '" data-id="' + c.company_id + '" data-price="' + c.current_price + '" data-name="' + esc(c.company_name) + '">'
         + esc(c.company_name) + '<span class="rc-chip-price">¥' + num(c.current_price, 4) + '</span></button>').join('');
-      const shopsHtml = shops.map((c) => '<button type="button" class="rc-chip multi" data-id="' + c.customer_id + '" data-name="' + esc(c.display_name || c.company_name) + '">'
-        + esc(c.display_name || c.company_name) + '</button>').join('');
       const dropzoneHtml = '<div class="rc-dropzone full" id="b_dropzone">'
         + '<div class="rc-dz-icon">📎</div>'
         + '<div class="rc-dz-main">点击选择文件，或将图片<b>拖拽至此</b>，或按 <b>Ctrl+V</b> 粘贴（整批共用一张打款截图）</div>'
@@ -1293,8 +1323,8 @@
       container.innerHTML = '<div class="rc-inline-card">'
         + '<div class="rc-card-title">📝 批量录入充值 · 一笔打款拆多店铺<button class="close" type="button" id="rcInlineClose" style="margin-left:auto">×</button></div>'
         + '<div class="rc-field"><span>快递公司 *（单选，各行共用单价口径）</span><div class="rc-chips" id="b_company">' + chipsHtml + '</div></div>'
-        + '<div class="rc-field"><span>店铺 *（多选，每店一行；历史未绑店铺的记录显示"未指定"）</span><div class="rc-chips" id="b_shops">' + shopsHtml + '</div>'
-        + '<div class="rc-price-hint">💡 财务按店铺核算成本：勾选店铺后逐行填「充值单号」，单价默认取快递公司当前价，点击行内单价可解锁修改（按 Esc 锁回）</div></div>'
+        + '<div class="rc-field"><span>店铺 *（多选，每店一行；仅显示当前快递公司绑定的店铺）</span><div class="rc-chips" id="b_shops"></div>'
+        + '<div class="rc-price-hint" id="b_shops_hint">💡 请先点选快递公司，将自动带出其绑定的店铺</div></div>'
         + field('充值时间 *（整批共用）', '<input id="b_time" type="datetime-local" value="' + nowLocal() + '">')
         + '<div class="rc-field"><span>分行明细 *（充值单号 = 每店购买的面单号数量，正整数）</span>'
         + '<div class="rc-batch-head"><span>店铺</span><span>充值单号</span><span>单价（可解锁）</span><span>行金额</span><span></span></div>'
@@ -1325,7 +1355,6 @@
       container.querySelector('#b_cancel').onclick = collapse;
 
       function activeCompany() { return container.querySelector('#b_company .rc-chip.active'); }
-      function checkedShops() { return Array.from(container.querySelectorAll('#b_shops .rc-chip.active')); }
       function rowAmount(row) {
         const c = Number(row.querySelector('.rc-bcount').value) || 0;
         const pEl = row.querySelector('.rc-bprice input');
@@ -1382,16 +1411,46 @@
         countEl.focus();
         recalcAll();
       }
-      // 快递公司单选：切换后按新默认价重置所有行单价并锁回
-      container.querySelector('#b_company').onclick = (ev) => {
+      // ★ 动态渲染当前快递公司绑定的店铺 chips（切换公司时清空已勾行重拉）
+      async function loadBoundShops(companyChip) {
+        const shopBox = container.querySelector('#b_shops');
+        const hint = container.querySelector('#b_shops_hint');
+        const saveBtn = container.querySelector('#b_save');
+        shopBox.innerHTML = '';
+        if (!companyChip) {
+          hint.textContent = '💡 请先点选快递公司，将自动带出其绑定的店铺';
+          saveBtn.disabled = false;
+          return;
+        }
+        try {
+          const r = await API.get(BASE + '/companies/' + companyChip.dataset.id + '/shops');
+          const shops = r.data || [];
+          if (!shops.length) {
+            shopBox.innerHTML = emptyState('该快递公司暂未绑定店铺', '请点右上角「⚙️ 快递公司维护」→ 编辑该公司 → 勾选绑定店铺');
+            hint.textContent = '⚠️ 未绑定店铺前无法录入';
+            saveBtn.disabled = true;
+            return;
+          }
+          shopBox.innerHTML = shops.map((s) => '<button type="button" class="rc-chip multi" data-id="' + s.customer_id + '" data-name="' + esc(s.display_name || s.company_name) + '">'
+            + esc(s.display_name || s.company_name) + '</button>').join('');
+          hint.textContent = '💡 勾选店铺后逐行填「充值单号」，单价默认取快递公司当前价，点击行内单价可解锁修改（按 Esc 锁回）';
+          saveBtn.disabled = false;
+        } catch (e) {
+          shopBox.innerHTML = emptyState('加载绑定店铺失败', e.message || '请重试');
+        }
+      }
+      // 快递公司单选：切换后清空已勾行 → 拉新公司绑定店铺 → 按新默认价填行
+      container.querySelector('#b_company').onclick = async (ev) => {
         const chip = ev.target.closest('.rc-chip');
         if (!chip) return;
         container.querySelectorAll('#b_company .rc-chip.active').forEach((c) => c.classList.remove('active'));
         chip.classList.add('active');
+        await loadBoundShops(chip);
+        const price = chip.dataset.price || 0;
         container.querySelectorAll('.rc-batch-row').forEach((row) => {
-          row.dataset.price = chip.dataset.price || 0;
+          row.dataset.price = price;
           const pEl = row.querySelector('.rc-bprice');
-          pEl.value = num(Number(row.dataset.price), 4);
+          pEl.value = num(Number(price), 4);
           pEl.setAttribute('readonly', '');
           row.querySelector('.rc-bamount').textContent = '¥' + num(rowAmount(row));
         });
@@ -1412,8 +1471,11 @@
         }
         recalcAll();
       };
-      // 预选快递时若已勾过店铺，补齐行（主界面 chips 预选场景）
-      if (preId) checkedShops().forEach(addRow);
+      // 预选快递（主界面 chips 带入）：拉绑定店铺
+      if (preId) {
+        const preChip = container.querySelector('#b_company .rc-chip.active');
+        if (preChip) await loadBoundShops(preChip);
+      }
       recalcAll();
 
       function handleImageFile(f) {

@@ -82,6 +82,9 @@ function extractImage(file) {
 }
 
 // ---------- 主体解析（单价来源） ----------
+function shopNameOf(shop) {
+  return clean(shop.ecommerce_platform) ? clean(shop.ecommerce_platform) + '-' + shop.company_name : shop.company_name;
+}
 function resolveScopeRefs(db, body, scope) {
   if (scope === 'express') {
     const companyId = Number(body.company_id);
@@ -97,7 +100,10 @@ function resolveScopeRefs(db, body, scope) {
       shopId = Number(rawShop);
       const shop = db.prepare('SELECT customer_id,company_name,short_name,ecommerce_platform FROM customers WHERE customer_id=? AND is_deleted=0').get(shopId);
       if (!shop) throw new Error('店铺（客户）不存在或已删除');
-      shopName = clean(shop.ecommerce_platform) ? clean(shop.ecommerce_platform) + '-' + shop.company_name : shop.company_name;
+      // ★ 绑定硬校验（2026-11-29）：只有已绑定到该快递公司的店铺才能录入（防绕过前端脏写）
+      const bound = db.prepare('SELECT 1 FROM rc_company_shops WHERE company_id=? AND customer_id=?').get(companyId, shopId);
+      if (!bound) throw new Error('店铺「' + shopNameOf(shop) + '」未绑定到快递公司「' + company.company_name + '」，请先在快递公司维护中绑定');
+      shopName = shopNameOf(shop);
     }
     return {
       company_id: companyId, customer_id: shopId, link_id: null,
@@ -126,10 +132,47 @@ function listCompanies(db, query) {
   const sql = where.length ? 'WHERE ' + where.join(' AND ') : '';
   const rows = db.prepare(`SELECT * FROM ${TABLE_COMPANY} ${sql} ORDER BY company_id DESC`).all(...params);
   const cH = db.prepare(`SELECT COUNT(*) c FROM ${TABLE_EXP_PH} WHERE company_id=?`);
+  // ★ 绑定店铺（2026-11-29）：每公司附 shop_ids 数组 + shop_count（维护弹窗与录入卡共用）
+  const cS = db.prepare(`SELECT customer_id FROM rc_company_shops WHERE company_id=? ORDER BY customer_id`);
   return {
-    data: rows.map((r) => ({ ...r, price_history_count: cH.get(r.company_id).c })),
+    data: rows.map((r) => {
+      const shopIds = cS.all(r.company_id).map((x) => x.customer_id);
+      return { ...r, shop_ids: shopIds, shop_count: shopIds.length, price_history_count: cH.get(r.company_id).c };
+    }),
     total: rows.length,
   };
+}
+
+// ★ 校验并规范 shop_ids：去重、转数字、过滤 0/NaN，校验店铺存在且未删除
+function sanitizeShopIds(db, rawIds) {
+  const ids = Array.from(new Set((Array.isArray(rawIds) ? rawIds : [])
+    .map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0)));
+  if (!ids.length) return [];
+  const chk = db.prepare('SELECT customer_id FROM customers WHERE customer_id=? AND is_deleted=0');
+  for (const id of ids) {
+    if (!chk.get(id)) throw new Error('店铺（客户）ID ' + id + ' 不存在或已删除，无法绑定');
+  }
+  return ids;
+}
+
+// ★ 全量替换某快递公司的绑定店铺（调用方需处于事务内）
+function replaceCompanyShops(db, companyId, shopIds) {
+  const del = db.prepare('DELETE FROM rc_company_shops WHERE company_id=? AND customer_id NOT IN (' +
+    (shopIds.length ? shopIds.map(() => '?').join(',') : 'NULL') + ')');
+  del.run(companyId, ...shopIds);
+  const ins = db.prepare('INSERT OR IGNORE INTO rc_company_shops (company_id, customer_id) VALUES (?,?)');
+  for (const sid of shopIds) ins.run(companyId, sid);
+}
+
+// ★ 某快递公司绑定的店铺明细（录入卡按此渲染）
+function listCompanyShops(db, id) {
+  const company = db.prepare(`SELECT company_id, company_name FROM ${TABLE_COMPANY} WHERE company_id=? AND is_deleted=0`).get(Number(id));
+  if (!company) { const e = new Error('快递公司不存在'); e.code = 404; throw e; }
+  const rows = db.prepare(`SELECT s.customer_id, c.company_name, c.ecommerce_platform, s.created_at
+    FROM rc_company_shops s JOIN customers c ON c.customer_id = s.customer_id AND c.is_deleted = 0
+    WHERE s.company_id = ? ORDER BY c.company_name`).all(Number(id));
+  return { ok: true, company_id: company.company_id, company_name: company.company_name,
+    data: rows.map((r) => ({ ...r, display_name: clean(r.ecommerce_platform) ? clean(r.ecommerce_platform) + '-' + r.company_name : r.company_name })) };
 }
 function createCompany(db, body, operator) {
   const name = clean(body.company_name);
@@ -140,9 +183,12 @@ function createCompany(db, body, operator) {
   }
   const info = db.prepare(`INSERT INTO ${TABLE_COMPANY} (company_name,current_price,remark) VALUES (?,?,?)`)
     .run(name, round4(price), clean(body.remark));
+  const companyId = Number(info.lastInsertRowid);
   db.prepare(`INSERT INTO ${TABLE_EXP_PH} (company_id,old_price,new_price,operator) VALUES (?,?,?,?)`)
-    .run(info.lastInsertRowid, 0, round4(price), operator);
-  return Number(info.lastInsertRowid);
+    .run(companyId, 0, round4(price), operator);
+  // ★ 绑定店铺（可选）：创建时一并写入
+  replaceCompanyShops(db, companyId, sanitizeShopIds(db, body.shop_ids));
+  return companyId;
 }
 function updateCompany(db, id, body, operator) {
   const old = db.prepare(`SELECT * FROM ${TABLE_COMPANY} WHERE company_id=? AND is_deleted=0`).get(id);
@@ -152,6 +198,8 @@ function updateCompany(db, id, body, operator) {
     throw new Error('快递公司名称已存在');
   }
   const p = round4(parsePositive(body.current_price, '当前充值单价'));
+  const shopsBefore = db.prepare('SELECT customer_id FROM rc_company_shops WHERE company_id=? ORDER BY customer_id').all(id).map((x) => x.customer_id);
+  const shopIds = Array.isArray(body.shop_ids) ? sanitizeShopIds(db, body.shop_ids) : shopsBefore;
   db.exec('BEGIN');
   try {
     db.prepare(`UPDATE ${TABLE_COMPANY} SET company_name=?,remark=?,updated_at=datetime('now','localtime') WHERE company_id=?`)
@@ -161,9 +209,12 @@ function updateCompany(db, id, body, operator) {
         .run(id, old.current_price, p, operator);
       db.prepare(`UPDATE ${TABLE_COMPANY} SET current_price=? WHERE company_id=?`).run(p, id);
     }
+    // ★ 绑定店铺：全量替换（未传 shop_ids 视为不修改）
+    if (Array.isArray(body.shop_ids)) replaceCompanyShops(db, id, shopIds);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
-  return { price_changed: p !== old.current_price, before: old };
+  return { price_changed: p !== old.current_price, before: old,
+    shops_changed: Array.isArray(body.shop_ids) && JSON.stringify(shopsBefore) !== JSON.stringify(shopIds) };
 }
 function deleteCompany(db, id) {
   const old = db.prepare(`SELECT * FROM ${TABLE_COMPANY} WHERE company_id=? AND is_deleted=0`).get(id);
@@ -599,6 +650,7 @@ module.exports = {
   clean, operatorName, round4, round2, parsePositive, parseAmount, parseTime, floorCount,
   validImage, parsePagination, extractImage, resolveScopeRefs,
   listCompanies, createCompany, updateCompany, deleteCompany, companyHistory,
+  sanitizeShopIds, replaceCompanyShops, listCompanyShops, shopNameOf,
   listCustomers, listLinks, createLink, updateLink, deleteLink, linkHistory,
   queryRecords, getRecord, readImage, createRecord, updateRecord, markRecordDeleted,
   queryIssues, getIssue, getRemaining, createIssue, updateIssue, markIssueDeleted,

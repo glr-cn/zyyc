@@ -86,9 +86,19 @@ const TABLES = {
     created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     updated_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
   )`,
+  // ★ 快递公司×店铺绑定关系（2026-11-29）：只有绑定过的店铺才能在快递充值录入时选择。
+  //   PRIMARY KEY 幂等防重复；历史回填见 run() 内的 BACKFILL。
+  rc_company_shops: `CREATE TABLE IF NOT EXISTS rc_company_shops (
+    company_id INTEGER NOT NULL REFERENCES rc_express_companies(company_id),
+    customer_id INTEGER NOT NULL REFERENCES customers(customer_id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    PRIMARY KEY (company_id, customer_id)
+  )`,
 };
 
+  // ★ 快递公司×店铺绑定索引（反查：某店铺绑定了哪些快递公司）
 const INDEXES = [
+  'CREATE INDEX IF NOT EXISTS idx_rc_cs_customer ON rc_company_shops(customer_id)',
   'CREATE INDEX IF NOT EXISTS idx_rc_exp_ph_company ON rc_express_price_history(company_id, effective_at)',
   'CREATE INDEX IF NOT EXISTS idx_rc_cust_ph_link ON rc_customer_price_history(link_id, effective_at)',
   'CREATE INDEX IF NOT EXISTS idx_rc_rec_scope_time ON rc_recharge_records(scope, recharge_time)',
@@ -117,6 +127,15 @@ function run(db, { verbose = false } = {}) {
     }
   }
   for (const sql of INDEXES) db.exec(sql);
+  // ★ 历史回填：快递充值流水里已用过的 公司×店铺 组合一键补进绑定表（幂等 OR IGNORE），
+  //   线上已有的批量记录涉及的店铺自动视为「已绑定」，财务无需重新维护即可继续录入。
+  if (tableExists(db, 'rc_recharge_records') && tableExists(db, 'rc_company_shops')) {
+    db.exec(`INSERT OR IGNORE INTO rc_company_shops (company_id, customer_id)
+      SELECT DISTINCT r.company_id, r.customer_id FROM rc_recharge_records r
+      JOIN rc_express_companies c ON c.company_id = r.company_id AND c.is_deleted = 0
+      JOIN customers cu ON cu.customer_id = r.customer_id AND cu.is_deleted = 0
+      WHERE r.scope = 'express' AND r.customer_id IS NOT NULL AND r.is_deleted = 0`);
+  }
   if (!changed) log('充值记录相关表已存在，跳过');
   return { changed };
 }

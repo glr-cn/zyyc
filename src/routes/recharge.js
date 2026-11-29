@@ -38,7 +38,7 @@ const MODULE = '其他业务'; // 沿用审计模块受控枚举，不新增
 // 统一把服务层抛出的业务错误映射为 400 / 404（带 code 的优先）
 function bizError(res, e) {
   if (e && (e.code === 404 || e.code === 400)) return res.status(e.code).json({ error: e.message });
-  if (e && /必须大于|必填|已存在|已配置|不存在|已停用|不支持|格式|超过|请选择|不能|无需重复/.test(e.message)) {
+  if (e && /必须大于|必填|已存在|已配置|不存在|已停用|不支持|格式|超过|请选择|不能|无需重复|未绑定/.test(e.message)) {
     return res.status(400).json({ error: e.message });
   }
   return sendServerError(res, e);
@@ -54,7 +54,8 @@ router.post('/companies', (req, res) => {
   try {
     const id = svc.createCompany(db, req.body, svc.operatorName(req));
     writeLog(req, { table: svc.TABLE_COMPANY, module: MODULE, action: 'create', targetId: id,
-      after: { company_name: svc.clean(req.body.company_name), current_price: svc.round4(req.body.current_price) } });
+      after: { company_name: svc.clean(req.body.company_name), current_price: svc.round4(req.body.current_price),
+        shop_ids: svc.sanitizeShopIds(db, req.body.shop_ids) } });
     res.status(201).json({ ok: true, company_id: id });
   } catch (e) { return bizError(res, e); }
 });
@@ -64,7 +65,8 @@ router.put('/companies/:id', (req, res) => {
     const id = Number(req.params.id);
     const r = svc.updateCompany(db, id, req.body, svc.operatorName(req));
     writeLog(req, { table: svc.TABLE_COMPANY, module: MODULE, action: 'update', targetId: id,
-      before: r.before, after: db.prepare(`SELECT * FROM ${svc.TABLE_COMPANY} WHERE company_id=?`).get(id) });
+      before: r.before, after: db.prepare(`SELECT * FROM ${svc.TABLE_COMPANY} WHERE company_id=?`).get(id),
+      content: r.shops_changed ? { note: '绑定店铺变更', shop_ids: db.prepare('SELECT customer_id FROM rc_company_shops WHERE company_id=? ORDER BY customer_id').all(id).map((x) => x.customer_id) } : undefined });
     res.json({ ok: true, price_changed: r.price_changed });
   } catch (e) { return bizError(res, e); }
 });
@@ -80,6 +82,12 @@ router.delete('/companies/:id', (req, res) => {
 router.get('/companies/:id/history', (req, res) => {
   try { res.json(svc.companyHistory(db, Number(req.params.id))); }
   catch (e) { return sendServerError(res, e); }
+});
+
+// ★ 某快递公司绑定的店铺明细（录入卡按公司动态拉取渲染）
+router.get('/companies/:id/shops', (req, res) => {
+  try { res.json(svc.listCompanyShops(db, Number(req.params.id))); }
+  catch (e) { return bizError(res, e); }
 });
 
 // ========== 客户-快递关系（复用 customers 表） ==========
@@ -198,6 +206,8 @@ router.post('/records/batch', upload.single('image'), (req, res) => {
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
+      // 业务校验类错误（店铺未绑定/不存在/单价非法等）映射为 400，其余保持 500
+      if (!(err.code === 404)) { const e400 = new Error(err.message); e400.code = 400; throw e400; }
       throw err;
     }
     writeLog(req, { table: svc.TABLE_RECORD, module: MODULE, action: 'create', targetId: 'batch',

@@ -53,7 +53,7 @@ async function main() {
   const shopA = cus.find((c) => c.company_name === '店铺A');
   const shopB = cus.find((c) => c.company_name === '店铺B');
 
-  // multipart 批量请求体
+  // multipart 批量请求体 helpers（提前定义，绑定校验段要用）
   function multipart(fields, file) {
     const boundary = '----rc' + Math.random().toString(16).slice(2);
     const parts = [];
@@ -75,7 +75,24 @@ async function main() {
     return { status: r.status, json: j };
   };
 
-  // ① 批量录入：A 100单 + B 50单，单价默认 3 → 金额 300+150=450
+  // ⓪ 绑定店铺：先绑定 A，未绑定的 B 录入必须被拒；/companies/:id/shops 返回绑定明细
+  await put('/api/recharge/companies/' + comp.company_id, { current_price: 3, shop_ids: [shopA.customer_id] });
+  const compList = await get('/api/recharge/companies');
+  assert.deepEqual(compList.data[0].shop_ids, [shopA.customer_id], 'listCompanies 附 shop_ids');
+  assert.equal(compList.data[0].shop_count, 1, 'shop_count=1');
+  const boundShops = await get('/api/recharge/companies/' + comp.company_id + '/shops');
+  assert.equal(boundShops.data.length, 1);
+  assert.equal(boundShops.data[0].customer_id, shopA.customer_id, '绑定明细含店铺A');
+  const mpUnbound = multipart({ rows: JSON.stringify([
+    { company_id: comp.company_id, customer_id: shopB.customer_id, waybill_count: 10, recharge_time: '2026-11-05 10:00' },
+  ]) });
+  const rUnbound = await raw('/api/recharge/records/batch', mpUnbound);
+  assert.equal(rUnbound.status, 400, '未绑定店铺录入 → 400');
+  assert.ok(/未绑定到快递公司/.test((rUnbound.json && (rUnbound.json.error || rUnbound.json.message)) || ''), '错误信息提示先去绑定');
+  console.log('✔ 绑定校验：未绑定店铺录入被拒（400 提示先绑定），绑定明细接口正常');
+
+  // ① 批量录入：A 100单 + B 50单（先把 B 也绑定上），单价默认 3 → 金额 300+150=450
+  await put('/api/recharge/companies/' + comp.company_id, { current_price: 3, shop_ids: [shopA.customer_id, shopB.customer_id] });
   let mp = multipart({ rows: JSON.stringify([
     { company_id: comp.company_id, customer_id: shopA.customer_id, waybill_count: 100, recharge_time: '2026-11-05 10:00' },
     { company_id: comp.company_id, customer_id: shopB.customer_id, waybill_count: 50, recharge_time: '2026-11-05 10:00' },
@@ -146,7 +163,7 @@ async function main() {
   assert.equal(stock.data[0].remaining, 30);
   console.log('✔ 库存隔离：快递批量绑店铺不影响客户充值库存聚合');
 
-  server.close(() => { console.log('\n✅ 店铺维度改造 E2E 全部通过'); process.exit(0); });
+  server.close(() => { console.log('\n✅ 店铺绑定关系改造 E2E 全部通过'); process.exit(0); });
 }
 
 main().catch((e) => { console.error('❌', e.message); process.exit(1); });
