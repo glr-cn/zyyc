@@ -84,11 +84,12 @@
     const s = document.createElement('style');
     s.id = '__rc_style';
     s.textContent = [
-      '.rc-page-head{display:flex;align-items:center;gap:10px;margin-bottom:14px;}',
+      '.rc-page-head{display:flex;align-items:center;gap:10px;margin-bottom:10px;}',
       '.rc-page-head h2{font-size:18px;font-weight:600;margin:0;flex:1;}',
-      '.rc-maintabs{margin-bottom:14px;}',
-      '.rc-card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:14px;}',
-      '.rc-card-title{font-weight:600;color:var(--text);margin-bottom:12px;display:flex;align-items:center;gap:8px;}',
+      '.rc-maintabs{margin-bottom:10px;}',
+      // ★ 2026-11-29 紧凑化（用户反馈：页面留白太多）——卡片间距 14→10、内边距 16→12
+      '.rc-card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:10px;}',
+      '.rc-card-title{font-weight:600;color:var(--text);margin-bottom:10px;display:flex;align-items:center;gap:8px;}',
       '.rc-card-title .hint{font-weight:400;color:var(--muted);font-size:13px;}',
       '.rc-filter{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;}',
       '.rc-filter label{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--muted);}',
@@ -102,21 +103,27 @@
       '.rc-ops button{margin-right:5px;}',
       // ★ 截图缩略图调大（用户 2026-11-29：预览要能看清单据金额），列表与表单预览共用
       '.rc-thumb{width:72px;height:72px;object-fit:cover;border-radius:6px;cursor:zoom-in;border:1px solid var(--line);}',
-      '.rc-subtabs{margin-bottom:14px;}',
+      '.rc-subtabs{margin-bottom:10px;}',
       '.mg-toolbar{display:flex;justify-content:flex-end;margin-bottom:10px;}',
-      '.rc-inline-card{background:#f0f7ff;border:1px solid #bfdcf5;border-radius:10px;padding:16px 16px 12px;margin:0 0 14px;}',
+      // ★ 2026-11-29 录入状态强反馈（用户痛点：展开后界面变化不明显看漏）——
+      //   更深浅蓝底 + 左侧 3px 强调边 + 外阴影；配合 .rc-entering 闪烁红点 Badge
+      '.rc-inline-card{background:#e8f1ff;border:1px solid #91caff;border-left:3px solid #1890ff;border-radius:10px;padding:14px 14px 10px;margin:0 0 10px;box-shadow:0 2px 12px rgba(24,144,255,.18);}',
+      '.rc-inline-card .rc-entering{display:inline-flex;align-items:center;gap:5px;background:#fff1f0;border:1px solid #ffa39e;color:#cf1322;font-size:12px;font-weight:600;border-radius:999px;padding:2px 10px;margin-left:8px;}',
+      '.rc-inline-card .rc-entering::before{content:"";width:7px;height:7px;border-radius:50%;background:#cf1322;animation:rcBlink 1s ease-in-out infinite;}',
+      '@keyframes rcBlink{0%,100%{opacity:1}50%{opacity:.25}}',
       '.rc-warn{background:#fff7e6;border:1px solid #ffd591;color:#ad4e00;border-radius:6px;padding:9px 11px;font-size:13px;margin:8px 0;}',
-      '.rc-field{display:flex;flex-direction:column;gap:5px;margin-bottom:11px;}',
+      '.rc-field{display:flex;flex-direction:column;gap:4px;margin-bottom:9px;}',
       '.rc-field>span{font-size:13px;color:var(--muted);}',
       '.rc-field input,.rc-field select,.rc-field textarea{padding:8px 10px;border:1px solid var(--line);border-radius:6px;}',
       '.rc-calc{padding:9px 11px;background:#f0f6ff;border-radius:6px;color:#2f6fed;font-size:13px;}',
       // ★ 充值单号口径：单价只读提示
       '.rc-price-hint{font-size:12px;color:var(--muted);margin-top:4px;}',
       // ★ 充值表单交互升级：快递公司 chips 单选 + 图片粘贴/拖拽虚线框
-      '.rc-chips{display:flex;flex-wrap:wrap;gap:8px;}',
-      '.rc-chip{padding:7px 14px;border:1.5px solid var(--line);border-radius:999px;background:var(--panel);cursor:pointer;font-size:13px;color:var(--text);user-select:none;transition:all .15s;}',
+      '.rc-chips{display:flex;flex-wrap:wrap;gap:6px;}',
+      '.rc-chip{padding:5px 12px;border:1.5px solid var(--line);border-radius:999px;background:var(--panel);cursor:pointer;font-size:13px;color:var(--text);user-select:none;transition:all .15s;}',
       '.rc-chip:hover{border-color:var(--primary);}',
-      '.rc-chip.active{border-color:var(--primary);background:var(--primary);color:#fff;font-weight:600;}',
+      // ★ 选中 Chip 强高亮（与录入卡阴影同色系，强化「填写中」状态）
+      '.rc-chip.active{border-color:#1890ff;background:#1890ff;color:#fff;font-weight:600;box-shadow:0 0 0 3px rgba(24,144,255,.22);}',
       '.rc-chip .rc-chip-price{opacity:.75;font-size:12px;margin-left:4px;}',
       // ★ 上传区矮横条（用户 2026-11-29：原虚线框太高浪费屏幕空间；提示居中，高约 80px）
       '.rc-dropzone{margin-top:6px;padding:14px 12px;border:2px dashed var(--line);border-radius:8px;text-align:center;color:var(--muted);font-size:13px;cursor:pointer;transition:all .15s;background:#fafbfc;min-height:80px;display:flex;flex-direction:column;justify-content:center;box-sizing:border-box;}',
@@ -126,21 +133,24 @@
       '.rc-dropzone .rc-dz-main{color:var(--text);margin:0;}',
       '.rc-dropzone .rc-dz-sub{font-size:12px;opacity:.8;margin-top:2px;}',
       // ★ 数据面板分隔线（查询筛选 ↑ / 数据列表 ↓ 合并在同一卡片内）
-      '.rc-sep{border:none;border-top:1px solid var(--line);margin:12px 0;}',
+      '.rc-sep{border:none;border-top:1px solid var(--line);margin:10px 0;}',
       // ★ 2026-11-29 即选即搜改造：筛选区=数据工具栏（贴表头，去大标题）；分隔线贴近表格
-      '.rc-toolbar{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px;}',
-      '.rc-toolbar .rc-sep{width:100%;margin:4px 0 10px;}',
+      '.rc-toolbar{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px;}',
+      '.rc-toolbar .rc-sep{width:100%;margin:4px 0 8px;}',
       '.rc-toolbar .hint-sp{flex:1;}',
       // ★ 表格融入卡片外壳（2026-11-29 视觉双卡修复）：.grid 自带外框+圆角，
       //   套在 rc-card 内形成"卡中卡"双线缝隙 —— 卡内一律去自身外框
       '.rc-card .grid{border:none;border-radius:0;background:transparent;}',
+      // ★ 紧凑化：表格行高缩小（全局 .grid td/th padding:10px 12px → 本页 6px 10px，只影响充值记录页）
+      '.rc-card .grid th,.rc-card .grid td{padding:6px 10px;}',
+      '.rc-card .grid th{font-size:13px;}',
       // ★ 数据面板内的列表标题去掉卡片默认下边距（压缩标题与表格间距）
-      '.rc-card .rc-card-title{margin-bottom:12px;}',
+      '.rc-card .rc-card-title{margin-bottom:10px;}',
       // ★ 批量录入（快递充值按店铺拆分）：行网格 + 行头 + 合计区
       '.rc-batch-head,.rc-batch-row{display:grid;grid-template-columns:minmax(150px,1.6fr) minmax(110px,1fr) minmax(110px,1fr) minmax(120px,1fr) 34px;gap:8px;align-items:center;}',
       '.rc-batch-head{font-size:12px;color:var(--muted);padding:0 2px 4px;}',
-      '.rc-batch-row{background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px;}',
-      '.rc-batch-row input{padding:7px 9px;border:1px solid var(--line);border-radius:6px;width:100%;box-sizing:border-box;}',
+      '.rc-batch-row{background:#fff;border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin-bottom:6px;}',
+      '.rc-batch-row input{padding:6px 9px;border:1px solid var(--line);border-radius:6px;width:100%;box-sizing:border-box;}',
       '.rc-batch-row .rc-bshop{font-size:13px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
       '.rc-batch-row .rc-bprice{font-size:12px;color:var(--muted);}',
       '.rc-batch-row .rc-bamount{font-size:13px;color:#2f6edb;font-weight:600;}',
@@ -1298,6 +1308,7 @@
         + '</div>';
       container.innerHTML = '<div class="rc-inline-card">'
         + '<div class="rc-card-title">📝 录入充值 · ' + scopeName
+        + '<span class="rc-entering">录入中...</span>'
         + '<span style="margin-left:auto;display:inline-flex;gap:8px;align-items:center">'
         + '<button class="ghost" type="button" id="f_cancel" style="margin:0">取消</button>'
         + '<button class="primary" type="button" id="f_save" style="margin:0">确认添加</button>'
@@ -1500,6 +1511,7 @@
         // ★ 按钮组上移到标题栏右侧（用户 2026-11-29 反馈：卡片长，填完要滚到底才能提交）。
         //   标题居左、[取消][确认添加]居右、×收起最后；按钮 id/class 不变，事件绑定照旧。
         + '<div class="rc-card-title">📝 批量录入充值 · 一笔打款拆多店铺'
+        + '<span class="rc-entering">录入中...</span>'
         + '<span style="margin-left:auto;display:inline-flex;gap:8px;align-items:center">'
         + '<button class="ghost" type="button" id="b_cancel" style="margin:0">取消</button>'
         + '<button class="primary" type="button" id="b_save" style="margin:0">确认添加</button>'
