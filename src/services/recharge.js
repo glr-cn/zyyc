@@ -87,9 +87,21 @@ function resolveScopeRefs(db, body, scope) {
     const companyId = Number(body.company_id);
     const company = db.prepare(`SELECT * FROM ${TABLE_COMPANY} WHERE company_id=? AND is_deleted=0`).get(companyId);
     if (!company) throw new Error('快递公司不存在或已停用');
+    // ★ 店铺（客户）维度（2026-11-29 财务按店铺核算成本）：快递充值可绑定店铺，
+    //   仅作财务核算归属；link_id 恒为 NULL，库存统计/超额拦截聚合
+    //   （WHERE scope='customer' AND link_id=…）天然排除本 scope，两边账目绝不打架。
+    //   customer_name 取快照防客户改名回溯；历史旧记录 customer_id 为 NULL → 展示「未指定」。
+    let shopId = null, shopName = '';
+    const rawShop = clean(body.customer_id);
+    if (rawShop !== '') {
+      shopId = Number(rawShop);
+      const shop = db.prepare('SELECT customer_id,company_name,short_name,ecommerce_platform FROM customers WHERE customer_id=? AND is_deleted=0').get(shopId);
+      if (!shop) throw new Error('店铺（客户）不存在或已删除');
+      shopName = clean(shop.ecommerce_platform) ? clean(shop.ecommerce_platform) + '-' + shop.company_name : shop.company_name;
+    }
     return {
-      company_id: companyId, customer_id: null, link_id: null,
-      carrier: company.company_name, company_name: company.company_name, customer_name: '',
+      company_id: companyId, customer_id: shopId, link_id: null,
+      carrier: company.company_name, company_name: company.company_name, customer_name: shopName,
       price: company.current_price,
     };
   }
@@ -175,9 +187,13 @@ function listCustomers(db, query) {
     where.push('(company_name LIKE ? ESCAPE char(92) OR short_name LIKE ? ESCAPE char(92) OR customer_code LIKE ? ESCAPE char(92))');
     const like = '%' + escLike(q) + '%'; params.push(like, like, like);
   }
-  const rows = db.prepare(`SELECT customer_id,company_name,short_name,customer_code,customer_type
+  const rows = db.prepare(`SELECT customer_id,company_name,short_name,customer_code,customer_type,ecommerce_platform
     FROM customers WHERE ${where.join(' AND ')} ORDER BY company_name LIMIT 200`).all(...params);
-  return { data: rows, total: rows.length };
+  return { data: rows.map((r) => ({
+    ...r,
+    // 展示名：平台-客户名（与快递充值批量录入卡的店铺显示一致）
+    display_name: clean(r.ecommerce_platform) ? clean(r.ecommerce_platform) + '-' + r.company_name : r.company_name,
+  })), total: rows.length };
 }
 function listLinks(db, query) {
   const q = clean(query.q);
@@ -250,6 +266,13 @@ function queryRecords(db, query) {
   if (scope === 'express') {
     const cid = clean(q.company_id);
     if (cid) { where.push('company_id=?'); params.push(cid); }
+    // ★ 店铺（客户）筛选：按绑定客户过滤（历史旧记录 customer_id=NULL 归入「未指定」档，
+    //   前端下拉的 value='none' 映射为 customer_id IS NULL）
+    if (q.shop_id === 'none') { where.push('customer_id IS NULL'); }
+    else {
+      const sid = clean(q.shop_id);
+      if (sid) { where.push('customer_id=?'); params.push(sid); }
+    }
   } else {
     const cid = clean(q.customer_id);
     if (cid) { where.push('customer_id=?'); params.push(cid); }
@@ -551,6 +574,26 @@ function monthlyExpressRows(db, query) {
   return { start, next, label, rows };
 }
 
+/**
+ * ★ 公司×店铺成本拆分月报（2026-11-29 财务按店铺核算成本）：
+ * 快递充值（scope='express'）按「快递公司 × 店铺(customer_id)」分组聚合，
+ * 未绑店铺的历史记录归入「（未指定）」行。纯只读聚合，零表结构改动。
+ */
+function monthlyShopRows(db, query) {
+  const { start, next, label } = monthRange(query);
+  const rows = db.prepare(`SELECT co.company_name,
+      COALESCE(NULLIF(r.customer_name, ''), '（未指定）') AS shop_name,
+      SUM(CASE WHEN r.recharge_time >= ? AND r.recharge_time < ? THEN r.waybill_count ELSE 0 END) AS month_recharge,
+      SUM(CASE WHEN r.recharge_time >= ? AND r.recharge_time < ? THEN r.amount ELSE 0 END) AS month_amount
+    FROM ${TABLE_RECORD} r
+    JOIN ${TABLE_COMPANY} co ON co.company_id=r.company_id
+    WHERE r.is_deleted=0 AND r.scope='express' AND r.company_id IS NOT NULL
+    GROUP BY co.company_id, co.company_name, r.customer_id, r.customer_name
+    HAVING month_recharge > 0 OR month_amount > 0
+    ORDER BY co.company_name, shop_name`).all(start, next, start, next);
+  return { start, next, label, rows };
+}
+
 module.exports = {
   TABLE_COMPANY, TABLE_EXP_PH, TABLE_LINK, TABLE_CUST_PH, TABLE_RECORD, TABLE_ISSUE,
   clean, operatorName, round4, round2, parsePositive, parseAmount, parseTime, floorCount,
@@ -559,5 +602,5 @@ module.exports = {
   listCustomers, listLinks, createLink, updateLink, deleteLink, linkHistory,
   queryRecords, getRecord, readImage, createRecord, updateRecord, markRecordDeleted,
   queryIssues, getIssue, getRemaining, createIssue, updateIssue, markIssueDeleted,
-  stockRows, monthRange, monthlyStockRows, monthlyExpressRows,
+  stockRows, monthRange, monthlyStockRows, monthlyExpressRows, monthlyShopRows,
 };

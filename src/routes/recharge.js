@@ -146,10 +146,11 @@ router.get('/image/:id', (req, res) => {
 router.get('/records/export', (req, res) => {
   try {
     const { rows } = svc.queryRecords(db, { ...req.query, page: 1, pageSize: 200000, _export: true });
-    const header = ['充值时间', '范围', '公司/客户', '快递', '总金额', '单价(快照)', '充值单号(快照)', '备注', '录入人', '创建时间'];
+    const header = ['充值时间', '范围', '公司/客户', '店铺', '快递', '总金额', '单价(快照)', '充值单号(快照)', '备注', '录入人', '创建时间'];
     const aoa = [header].concat(rows.map((r) => [
       r.recharge_time, r.scope === 'express' ? '快递充值' : '客户充值',
       r.scope === 'express' ? r.company_name : r.customer_name,
+      r.scope === 'express' ? (r.customer_name || '未指定') : r.customer_name,
       r.carrier, r.amount, r.unit_price, r.waybill_count, r.remark, r.created_by, r.created_at,
     ]));
     const ws = xlsx.utils.aoa_to_sheet(aoa);
@@ -172,6 +173,40 @@ router.post('/records', upload.single('image'), (req, res) => {
     writeLog(req, { table: svc.TABLE_RECORD, module: MODULE, action: 'create', targetId: r.record_id,
       after: { scope: r.scope, amount: r.amount, waybill_count: r.waybill_count } });
     res.status(201).json({ ok: true, record_id: r.record_id, waybill_count: r.waybill_count, amount: r.amount });
+  } catch (e) { return bizError(res, e); }
+});
+
+// ★ 批量录入（2026-11-29 快递充值按店铺拆分）：财务一笔打款拆多店铺，
+//   整批回滚 —— 任一行校验失败/店铺失效，全部不落库（user 决议：绝不能出现"入了一半"的烂账）。
+//   body.rows = [{ company_id, customer_id?, waybill_count, unit_price?, recharge_time, remark? }, ...]
+//   图片：批量行共用一张打款截图（multipart 里 image 字段），随每行落库同一 BLOB 快照。
+router.post('/records/batch', upload.single('image'), (req, res) => {
+  try {
+    let rows;
+    try { rows = JSON.parse(req.body.rows || '[]'); } catch (_) { rows = null; }
+    if (!Array.isArray(rows) || rows.length === 0) {
+      const e = new Error('批量录入至少需要一行数据'); e.code = 400; throw e;
+    }
+    if (rows.length > 50) { const e = new Error('单次批量最多 50 行'); e.code = 400; throw e; }
+    db.exec('BEGIN IMMEDIATE');
+    const created = [];
+    try {
+      for (const row of rows) {
+        const r = svc.createRecord(db, { ...row, scope: 'express' }, req.file, req.user);
+        created.push(r);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    writeLog(req, { table: svc.TABLE_RECORD, module: MODULE, action: 'create', targetId: 'batch',
+      content: { batch: true, count: created.length,
+        total_amount: svc.round2(created.reduce((s, x) => s + x.amount, 0)),
+        total_count: created.reduce((s, x) => s + x.waybill_count, 0) } });
+    res.status(201).json({ ok: true, records: created,
+      total_amount: svc.round2(created.reduce((s, x) => s + x.amount, 0)),
+      total_count: created.reduce((s, x) => s + x.waybill_count, 0) });
   } catch (e) { return bizError(res, e); }
 });
 
@@ -294,8 +329,9 @@ router.get('/stock/monthly', (req, res) => {
   try {
     const customers = svc.monthlyStockRows(db, req.query);
     const express = svc.monthlyExpressRows(db, req.query);
+    const shops = svc.monthlyShopRows(db, req.query);
     res.json({ ok: true, label: customers.label, start: customers.start, next: customers.next,
-      customers: customers.rows, express: express.rows });
+      customers: customers.rows, express: express.rows, shops: shops.rows });
   } catch (e) { return bizError(res, e); }
 });
 
@@ -303,6 +339,7 @@ router.get('/stock/monthly/export', (req, res) => {
   try {
     const customers = svc.monthlyStockRows(db, req.query);
     const express = svc.monthlyExpressRows(db, req.query);
+    const shops = svc.monthlyShopRows(db, req.query);
     const wb = xlsx.utils.book_new();
     // Sheet1：客户+快递对账（财务四列 + 本月充值金额）
     const h1 = ['客户', '快递', '期初结余单号', '本月充值单号', '本月领用单号', '期末结余单号', '本月充值金额'];
@@ -320,13 +357,21 @@ router.get('/stock/monthly/export', (req, res) => {
     const ws2 = xlsx.utils.aoa_to_sheet(a2);
     ws2['!cols'] = h2.map((h) => ({ wch: Math.max(12, String(h).length * 2) }));
     xlsx.utils.book_append_sheet(wb, ws2, '快递公司流水');
+    // Sheet3：公司×店铺成本拆分（2026-11-29 财务按店铺核算成本）
+    const h3 = ['快递公司', '店铺', '本月充值单号', '本月充值金额'];
+    const a3 = [h3].concat(shops.rows.map((r) => [
+      r.company_name, r.shop_name, r.month_recharge, r.month_amount,
+    ]));
+    const ws3 = xlsx.utils.aoa_to_sheet(a3);
+    ws3['!cols'] = h3.map((h) => ({ wch: Math.max(12, String(h).length * 2) }));
+    xlsx.utils.book_append_sheet(wb, ws3, '公司店铺成本拆分');
     const buf = xlsx.write(wb, { type: 'buffer', bookType: 'xlsx', compression: true });
     const fname = '按月对账_' + customers.label.replace(/[^0-9A-Za-z~\-]/g, '') + '.xlsx';
     res.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(fname));
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Cache-Control', 'no-store');
     writeLog(req, { table: svc.TABLE_RECORD, module: MODULE, action: 'export', targetId: 'monthly',
-      content: { label: customers.label, customers: customers.rows.length, express: express.rows.length } });
+      content: { label: customers.label, customers: customers.rows.length, express: express.rows.length, shops: shops.rows.length } });
     res.send(buf);
   } catch (e) { return bizError(res, e); }
 });

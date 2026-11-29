@@ -108,6 +108,20 @@
       '.rc-dropzone.dragover{border-color:var(--primary);background:#f0f6ff;color:var(--primary);border-style:solid;}',
       '.rc-dropzone .rc-dz-icon{font-size:22px;margin-bottom:6px;}',
       '.rc-dropzone .rc-dz-main{color:var(--text);margin-bottom:3px;}',
+      // ★ 批量录入（快递充值按店铺拆分）：行网格 + 行头 + 合计区
+      '.rc-batch-head,.rc-batch-row{display:grid;grid-template-columns:minmax(150px,1.6fr) minmax(110px,1fr) minmax(110px,1fr) minmax(120px,1fr) 34px;gap:8px;align-items:center;}',
+      '.rc-batch-head{font-size:12px;color:var(--muted);padding:0 2px 4px;}',
+      '.rc-batch-row{background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px;}',
+      '.rc-batch-row input{padding:7px 9px;border:1px solid var(--line);border-radius:6px;width:100%;box-sizing:border-box;}',
+      '.rc-batch-row .rc-bshop{font-size:13px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      '.rc-batch-row .rc-bprice{font-size:12px;color:var(--muted);}',
+      '.rc-batch-row .rc-bamount{font-size:13px;color:#2f6edb;font-weight:600;}',
+      '.rc-batch-row .rc-del{border:1px solid var(--line);background:#fff;border-radius:6px;cursor:pointer;color:#e05353;height:32px;font-size:15px;line-height:1;}',
+      '.rc-batch-row .rc-del:hover{border-color:#e05353;color:#e05353;}',
+      '.rc-batch-total{display:flex;justify-content:flex-end;gap:18px;padding:9px 11px;background:#f0f6ff;border-radius:6px;color:#2f6edb;font-size:13px;margin-bottom:11px;}',
+      '.rc-batch-total b{font-size:15px;}',
+      '.rc-chip.multi{position:relative;}',
+      '.rc-chip.multi.active::after{content:"✓";position:absolute;top:-6px;right:-4px;background:#2f6edb;color:#fff;border-radius:50%;width:16px;height:16px;font-size:11px;line-height:16px;text-align:center;}',
     ].join('\n');
     document.head.appendChild(s);
   }
@@ -116,7 +130,7 @@
   //  模块一：快递充值
   // ============================================================
   function createExpress(hostEl) {
-    const st = { companies: [], q: '', dateFrom: '', dateTo: '', dateMode: 'day', companyId: '', page: 1, pageSize: 20, total: 0 };
+    const st = { companies: [], shops: [], q: '', dateFrom: '', dateTo: '', dateMode: 'day', companyId: '', shopId: '', page: 1, pageSize: 20, total: 0 };
     let drp = null;
 
     function shell() {
@@ -133,6 +147,7 @@
         + '<div class="rc-card"><div class="rc-card-title">查询筛选</div>'
         + '<div class="rc-filter">'
         + '<label>快递公司 <select id="expFCompany"><option value="">全部</option></select></label>'
+        + '<label>店铺 <select id="expFShop"><option value="">全部</option><option value="none">未指定</option></select></label>'
         + '<label>充值时间 <span class="drp-wrap" id="expDrpSlot"></span></label>'
         + '<label>关键字 <input id="expFQ" placeholder="公司/备注"></label>'
         + '<button id="expSearch" class="primary">查询</button><button id="expReset" class="ghost">重置</button>'
@@ -144,6 +159,7 @@
       if (drp && drp.destroy) drp.destroy();
       drp = makeDrp($(hostEl, 'expDrpSlot'), st, () => { st.page = 1; loadRecords(); });
       loadCompanies();
+      loadShops();
       loadRecords();
     }
 
@@ -158,23 +174,23 @@
         chip.classList.add('active'); // 高亮反馈 + recordInline 读取此 active 项预填
       };
       $(hostEl, 'expAddRecord').onclick = () => {
-        const active = $(hostEl, 'expQuickChips') && $(hostEl, 'expQuickChips').querySelector('.rc-chip.active');
-        if (!active) { toast('请先在上方点选快递公司', 'error'); return; }
-        recordInline('express');
+        if ($(hostEl, 'rcInlineForm').innerHTML) { $(hostEl, 'rcInlineForm').innerHTML = ''; return; } // 再点收起
+        recordInlineBatch();
       };
       $(hostEl, 'expSearch').onclick = () => {
         st.companyId = $(hostEl, 'expFCompany').value;
+        st.shopId = $(hostEl, 'expFShop').value;
         st.q = $(hostEl, 'expFQ').value.trim();
         st.page = 1; loadRecords();
       };
       $(hostEl, 'expReset').onclick = () => {
-        st.companyId = ''; st.dateFrom = ''; st.dateTo = ''; st.q = ''; st.page = 1;
-        $(hostEl, 'expFCompany').value = ''; $(hostEl, 'expFQ').value = '';
+        st.companyId = ''; st.shopId = ''; st.dateFrom = ''; st.dateTo = ''; st.q = ''; st.page = 1;
+        $(hostEl, 'expFCompany').value = ''; $(hostEl, 'expFShop').value = ''; $(hostEl, 'expFQ').value = '';
         if (drp) drp.setValue({ startDate: '', endDate: '', mode: 'day' }, true);
         loadRecords();
       };
       $(hostEl, 'expExport').onclick = () => doExport({
-        scope: 'express', company_id: st.companyId, dateFrom: st.dateFrom, dateTo: st.dateTo, q: st.q,
+        scope: 'express', company_id: st.companyId, shop_id: st.shopId, dateFrom: st.dateFrom, dateTo: st.dateTo, q: st.q,
       }, 'records/export', '快递充值记录.xlsx');
     }
 
@@ -198,6 +214,22 @@
         }
         window.__rcMgReload && window.__rcMgReload();
       } catch (e) { toast(e.message || '加载快递公司失败', 'error'); }
+    }
+
+    // 店铺（客户）下拉数据：筛选 + 批量录入共用；display_name=平台-客户名
+    async function loadShops() {
+      try {
+        const r = await API.get(BASE + '/customers');
+        st.shops = r.data || [];
+        const sel = $(hostEl, 'expFShop');
+        if (sel) {
+          const cur = sel.value;
+          sel.innerHTML = '<option value="">全部</option><option value="none">未指定</option>'
+            + st.shops.map((c) => '<option value="' + c.customer_id + '">' + esc(c.display_name || c.company_name) + '</option>').join('');
+          sel.value = cur;
+        }
+        window.__rcShopsReload && window.__rcShopsReload();
+      } catch (e) { /* 店铺加载失败不阻塞主流程 */ }
     }
 
     // ⚙️ 快递公司维护弹窗（基础配置移出主界面，主界面专注流水）
@@ -253,7 +285,7 @@
     async function loadRecords() {
       try {
         const p = buildParams({ scope: 'express', page: st.page, pageSize: st.pageSize,
-          company_id: st.companyId, dateFrom: st.dateFrom, dateTo: st.dateTo, q: st.q });
+          company_id: st.companyId, shop_id: st.shopId, dateFrom: st.dateFrom, dateTo: st.dateTo, q: st.q });
         const r = await API.get(BASE + '/records?' + p.toString());
         st.total = r.total || 0;
         const pages = Math.max(1, Math.ceil(st.total / st.pageSize));
@@ -265,11 +297,12 @@
         if (!r.data || !r.data.length) {
           html = emptyState('暂无充值记录', '暂无数据，点击右上角「+ 新增充值」开始录入');
         } else {
-          html = '<table class="grid"><thead><tr><th>充值时间</th><th>快递公司</th><th class="num">总金额</th><th class="num">单价(快照)</th>'
+          html = '<table class="grid"><thead><tr><th>充值时间</th><th>快递公司</th><th>店铺</th><th class="num">总金额</th><th class="num">单价(快照)</th>'
             + '<th class="num">充值单号</th><th>截图</th><th>备注</th><th>录入人</th><th style="width:210px" class="ops-head">操作</th></tr></thead><tbody>'
             + r.data.map((x) => '<tr>'
               + '<td>' + esc(x.recharge_time) + '</td>'
               + '<td>' + esc(x.company_name) + '</td>'
+              + '<td>' + esc(x.customer_name || '未指定') + '</td>'
               + '<td class="num">¥' + num(x.amount) + '</td>'
               + '<td class="num">¥' + num(x.unit_price, 4) + '</td>'
               + '<td class="num">' + x.waybill_count + '</td>'
@@ -1228,6 +1261,268 @@
   function loadRecordsFor(scope) {
     if (scope === 'customer' && customerReload) customerReload();
     else if (expressReload) expressReload();
+  }
+
+  // ============================================================
+  //  ★ 批量录入卡（快递充值按店铺拆分 · 2026-11-29 财务按店铺核算成本）
+  //  一笔打款拆多个店铺：选快递 → 勾店铺（每店一行）→ 各行填单号数
+  //  → 总计实时算 → 一张打款截图 → POST /records/batch 整批落库（后端
+  //  BEGIN IMMEDIATE，任一行失败整批回滚，绝不"入一半"）
+  // ============================================================
+  async function recordInlineBatch() {
+    const container = $(host, 'rcInlineForm');
+    if (!container) return;
+    try {
+      container.innerHTML = '';
+      // 拉快递公司 + 店铺（客户）数据；预选主界面快捷 chips 已选中的快递
+      const [cr, sr] = await Promise.all([API.get(BASE + '/companies'), API.get(BASE + '/customers')]);
+      const companies = cr.data || [];
+      const shops = sr.data || [];
+      window.__rcCustomers = shops; // 预热缓存
+      const pre = $(host, 'expQuickChips') && $(host, 'expQuickChips').querySelector('.rc-chip.active');
+      const preId = pre ? pre.dataset.id : null;
+      const chipsHtml = companies.map((c) => '<button type="button" class="rc-chip multi' + (preId === String(c.company_id) ? ' active' : '') + '" data-id="' + c.company_id + '" data-price="' + c.current_price + '" data-name="' + esc(c.company_name) + '">'
+        + esc(c.company_name) + '<span class="rc-chip-price">¥' + num(c.current_price, 4) + '</span></button>').join('');
+      const shopsHtml = shops.map((c) => '<button type="button" class="rc-chip multi" data-id="' + c.customer_id + '" data-name="' + esc(c.display_name || c.company_name) + '">'
+        + esc(c.display_name || c.company_name) + '</button>').join('');
+      const dropzoneHtml = '<div class="rc-dropzone full" id="b_dropzone">'
+        + '<div class="rc-dz-icon">📎</div>'
+        + '<div class="rc-dz-main">点击选择文件，或将图片<b>拖拽至此</b>，或按 <b>Ctrl+V</b> 粘贴（整批共用一张打款截图）</div>'
+        + '<div style="font-size:12px;opacity:.8">支持 JPG / PNG / GIF / WEBP / BMP，≤ 5MB</div>'
+        + '</div>';
+      container.innerHTML = '<div class="rc-inline-card">'
+        + '<div class="rc-card-title">📝 批量录入充值 · 一笔打款拆多店铺<button class="close" type="button" id="rcInlineClose" style="margin-left:auto">×</button></div>'
+        + '<div class="rc-field"><span>快递公司 *（单选，各行共用单价口径）</span><div class="rc-chips" id="b_company">' + chipsHtml + '</div></div>'
+        + '<div class="rc-field"><span>店铺 *（多选，每店一行；历史未绑店铺的记录显示"未指定"）</span><div class="rc-chips" id="b_shops">' + shopsHtml + '</div>'
+        + '<div class="rc-price-hint">💡 财务按店铺核算成本：勾选店铺后逐行填「充值单号」，单价默认取快递公司当前价，点击行内单价可解锁修改（按 Esc 锁回）</div></div>'
+        + field('充值时间 *（整批共用）', '<input id="b_time" type="datetime-local" value="' + nowLocal() + '">')
+        + '<div class="rc-field"><span>分行明细 *（充值单号 = 每店购买的面单号数量，正整数）</span>'
+        + '<div class="rc-batch-head"><span>店铺</span><span>充值单号</span><span>单价（可解锁）</span><span>行金额</span><span></span></div>'
+        + '<div id="b_rows"></div>'
+        + '<div class="rc-price-hint" id="b_empty" style="padding:8px 0">尚未勾选店铺 —— 请在上方点选需要分摊的店铺</div></div>'
+        + '<div class="rc-batch-total full">共 <b id="b_nrows">0</b> 行 · 总单号 <b id="b_tcount">0</b> · 总金额 ¥<b id="b_tamount">0.00</b></div>'
+        + field('打款截图（整批共用）', '<input id="b_image" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" style="display:none">' + dropzoneHtml)
+        + '<div class="rc-preview full" id="b_preview"></div>'
+        + field('备注（整批共用）', '<textarea id="b_remark"></textarea>')
+        + '<div class="err full" style="display:none"></div>'
+        + '<div class="mg-toolbar" style="margin-bottom:0"><button class="ghost" type="button" id="b_cancel">取消</button><button class="primary" type="button" id="b_save">保存整批</button></div>'
+        + '</div>';
+      container.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+      const errEl = container.querySelector('.err');
+      const preview = container.querySelector('#b_preview');
+      const imgInput = container.querySelector('#b_image');
+      const dropzone = container.querySelector('#b_dropzone');
+      let pickedFile = null;
+      let closed = false;
+      function collapse() {
+        if (closed) return;
+        closed = true;
+        document.removeEventListener('paste', onPaste);
+        container.innerHTML = '';
+      }
+      container.querySelector('#rcInlineClose').onclick = collapse;
+      container.querySelector('#b_cancel').onclick = collapse;
+
+      function activeCompany() { return container.querySelector('#b_company .rc-chip.active'); }
+      function checkedShops() { return Array.from(container.querySelectorAll('#b_shops .rc-chip.active')); }
+      function rowAmount(row) {
+        const c = Number(row.querySelector('.rc-bcount').value) || 0;
+        const pEl = row.querySelector('.rc-bprice input');
+        const p = pEl.value.trim() ? Number(pEl.value) : Number(row.dataset.price || 0);
+        return (c > 0 && p > 0) ? c * p : 0;
+      }
+      function recalcAll() {
+        const rows = Array.from(container.querySelectorAll('.rc-batch-row'));
+        let tc = 0, ta = 0;
+        rows.forEach((row) => {
+          const c = Number(row.querySelector('.rc-bcount').value) || 0;
+          tc += c > 0 ? c : 0;
+          ta += rowAmount(row);
+        });
+        container.querySelector('#b_nrows').textContent = rows.length;
+        container.querySelector('#b_tcount').textContent = tc;
+        container.querySelector('#b_tamount').textContent = num(ta);
+        container.querySelector('#b_empty').style.display = rows.length ? 'none' : '';
+      }
+      function addRow(shopChip) {
+        const wrap = container.querySelector('#b_rows');
+        const exist = Array.from(wrap.querySelectorAll('.rc-batch-row')).find((r) => r.dataset.shopId === String(shopChip.dataset.id));
+        if (exist) { exist.querySelector('.rc-bcount').focus(); return; }
+        const row = document.createElement('div');
+        row.className = 'rc-batch-row';
+        row.dataset.shopId = shopChip.dataset.id;
+        row.dataset.shopName = shopChip.dataset.name || shopChip.textContent || '';
+        row.dataset.price = container.querySelector('#b_company .rc-chip.active').dataset.price || 0;
+        row.innerHTML = '<span class="rc-bshop" title="' + esc(shopChip.dataset.name) + '">' + esc(shopChip.dataset.name) + '</span>'
+          + '<input class="rc-bcount" type="number" step="1" min="1" placeholder="单号数">'
+          + '<input class="rc-bprice" type="number" step="0.0001" min="0.0001" readonly value="' + num(Number(row.dataset.price), 4) + '" title="点击解锁修改，按 Esc 锁回">'
+          + '<span class="rc-bamount">¥0.00</span>'
+          + '<button type="button" class="rc-del" title="移除此店铺行">✕</button>';
+        const countEl = row.querySelector('.rc-bcount');
+        const pEl = row.querySelector('.rc-bprice');
+        const amtEl = row.querySelector('.rc-bamount');
+        countEl.oninput = () => { amtEl.textContent = '¥' + num(rowAmount(row)); recalcAll(); };
+        pEl.onclick = function () { this.removeAttribute('readonly'); this.focus(); this.select(); };
+        pEl.oninput = () => { amtEl.textContent = '¥' + num(rowAmount(row)); recalcAll(); };
+        pEl.onkeydown = function (e) {
+          if (e.key === 'Escape') { // 锁回当前快递公司默认价
+            this.value = num(Number(row.dataset.price), 4);
+            this.setAttribute('readonly', '');
+            amtEl.textContent = '¥' + num(rowAmount(row)); recalcAll();
+          }
+        };
+        row.querySelector('.rc-del').onclick = () => {
+          row.remove();
+          const chip = Array.from(container.querySelectorAll('#b_shops .rc-chip')).find((c) => c.dataset.id === row.dataset.shopId && c.classList.contains('active'));
+          if (chip) chip.classList.remove('active');
+          recalcAll();
+        };
+        wrap.appendChild(row);
+        countEl.focus();
+        recalcAll();
+      }
+      // 快递公司单选：切换后按新默认价重置所有行单价并锁回
+      container.querySelector('#b_company').onclick = (ev) => {
+        const chip = ev.target.closest('.rc-chip');
+        if (!chip) return;
+        container.querySelectorAll('#b_company .rc-chip.active').forEach((c) => c.classList.remove('active'));
+        chip.classList.add('active');
+        container.querySelectorAll('.rc-batch-row').forEach((row) => {
+          row.dataset.price = chip.dataset.price || 0;
+          const pEl = row.querySelector('.rc-bprice');
+          pEl.value = num(Number(row.dataset.price), 4);
+          pEl.setAttribute('readonly', '');
+          row.querySelector('.rc-bamount').textContent = '¥' + num(rowAmount(row));
+        });
+        recalcAll();
+      };
+      // 店铺多选：勾选加行，取消勾选删行
+      container.querySelector('#b_shops').onclick = (ev) => {
+        const chip = ev.target.closest('.rc-chip');
+        if (!chip) return;
+        if (chip.classList.contains('active')) {
+          chip.classList.remove('active');
+          const row = Array.from(container.querySelectorAll('.rc-batch-row')).find((r) => r.dataset.shopId === chip.dataset.id);
+          if (row) row.remove();
+        } else {
+          if (!activeCompany()) { toast('请先点选快递公司', 'error'); return; }
+          chip.classList.add('active');
+          addRow(chip);
+        }
+        recalcAll();
+      };
+      // 预选快递时若已勾过店铺，补齐行（主界面 chips 预选场景）
+      if (preId) checkedShops().forEach(addRow);
+      recalcAll();
+
+      function handleImageFile(f) {
+        if (!f) return;
+        preview.innerHTML = '';
+        if (!/^image\/(jpeg|png|gif|webp|bmp)$/.test(f.type)) {
+          errEl.textContent = '图片格式不支持，请选择 JPG/PNG/GIF/WEBP/BMP'; errEl.style.display = 'block'; return;
+        }
+        if (f.size > 5 * 1024 * 1024) {
+          errEl.textContent = '图片不能超过 5MB'; errEl.style.display = 'block'; return;
+        }
+        errEl.style.display = 'none';
+        pickedFile = f;
+        imgInput.value = '';
+        const reader = new FileReader();
+        reader.onload = () => {
+          const img = document.createElement('img');
+          img.className = 'rc-thumb'; img.src = reader.result; img.alt = '预览';
+          img.title = '点击查看大图';
+          img.onclick = () => viewImage(reader.result);
+          preview.appendChild(img);
+        };
+        reader.readAsDataURL(f);
+      }
+      imgInput.onchange = () => handleImageFile(imgInput.files && imgInput.files[0]);
+      dropzone.onclick = () => imgInput.click();
+      ['dragover', 'dragleave', 'drop'].forEach((evt) => {
+        container.addEventListener(evt, (e) => {
+          e.preventDefault();
+          if (evt === 'dragover') {
+            dropzone.classList.toggle('dragover', dropzone.contains(e.target));
+          } else {
+            dropzone.classList.remove('dragover');
+            if (evt === 'drop') {
+              const dt = e.dataTransfer;
+              const f = dt && dt.files && dt.files[0];
+              if (f) handleImageFile(f);
+            }
+          }
+        });
+      });
+      function onPaste(e) {
+        if (closed) { document.removeEventListener('paste', onPaste); return; }
+        const items = e.clipboardData && e.clipboardData.items;
+        if (!items) return;
+        for (let i = 0; i < items.length; i++) {
+          if (items[i].type && items[i].type.indexOf('image/') === 0) {
+            const f = items[i].getAsFile();
+            if (f) { e.preventDefault(); handleImageFile(f); }
+            return;
+          }
+        }
+      }
+      document.addEventListener('paste', onPaste);
+
+      // ---- 保存整批：前端先全量校验，后端 BEGIN IMMEDIATE 兜底整批回滚 ----
+      container.querySelector('#b_save').onclick = async () => {
+        errEl.style.display = 'none';
+        const company = activeCompany();
+        if (!company) { errEl.textContent = '请先点选快递公司'; errEl.style.display = 'block'; return; }
+        const rows = Array.from(container.querySelectorAll('.rc-batch-row'));
+        if (rows.length === 0) { errEl.textContent = '请至少勾选一个店铺'; errEl.style.display = 'block'; return; }
+        const time = (container.querySelector('#b_time').value || '').replace('T', ' ');
+        if (!time) { errEl.textContent = '请填写充值时间'; errEl.style.display = 'block'; return; }
+        const tErr = timeCalendarError(time);
+        if (tErr) { errEl.textContent = tErr; errEl.style.display = 'block'; container.querySelector('#b_time').classList.add('st-qty-invalid'); return; }
+        const payload = [];
+        for (const row of rows) {
+          const countRaw = row.querySelector('.rc-bcount').value.trim();
+          const count = Number(countRaw);
+          if (!(Number.isInteger(count) && count > 0)) {
+            errEl.textContent = '「' + row.dataset.shopName + '」充值单号必须为正整数';
+            errEl.style.display = 'block'; row.querySelector('.rc-bcount').focus(); return;
+          }
+          const pEl = row.querySelector('.rc-bprice');
+          const price = pEl.value.trim() ? Number(pEl.value) : Number(row.dataset.price || 0);
+          if (!(price > 0)) {
+            errEl.textContent = '「' + row.dataset.shopName + '」单价必须大于 0';
+            errEl.style.display = 'block'; pEl.focus(); return;
+          }
+          payload.push({
+            company_id: Number(company.dataset.id),
+            customer_id: Number(row.dataset.shopId),
+            waybill_count: count,
+            unit_price: pEl.value.trim() ? pEl.value.trim() : '', // 空串=后端取当前价
+            recharge_time: time,
+          });
+        }
+        const fd = new FormData();
+        fd.append('rows', JSON.stringify(payload));
+        fd.append('remark', container.querySelector('#b_remark').value.trim());
+        if (pickedFile) fd.append('image', pickedFile);
+        else if (imgInput.files && imgInput.files[0]) fd.append('image', imgInput.files[0]);
+        const btn = container.querySelector('#b_save');
+        btn.disabled = true; btn.textContent = '保存中…';
+        try {
+          const r = await API.upload(BASE + '/records/batch', fd);
+          collapse();
+          loadRecordsFor('express');
+          toast('已保存整批 ' + payload.length + ' 行，总单号 ' + (r && r.data ? r.data.total_count : '') + '，总金额 ¥' + num(r && r.data ? r.data.total_amount : 0));
+        } catch (e) {
+          errEl.textContent = e.message || '保存失败'; errEl.style.display = 'block';
+          btn.disabled = false; btn.textContent = '保存整批';
+        }
+      };
+    } catch (e) {
+      toast(e.message || '打开批量录入表单失败', 'error');
+      if (container) container.innerHTML = '';
+    }
   }
 
   // ============================================================
