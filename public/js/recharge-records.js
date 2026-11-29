@@ -88,6 +88,7 @@
       '.rc-ops button{margin-right:5px;}',
       '.rc-thumb{width:38px;height:38px;object-fit:cover;border-radius:4px;cursor:zoom-in;border:1px solid var(--line);}',
       '.rc-subtabs{margin-bottom:14px;}',
+      '.mg-toolbar{display:flex;justify-content:flex-end;margin-bottom:10px;}',
       '.rc-warn{background:#fff7e6;border:1px solid #ffd591;color:#ad4e00;border-radius:6px;padding:9px 11px;font-size:13px;margin:8px 0;}',
       '.rc-field{display:flex;flex-direction:column;gap:5px;margin-bottom:11px;}',
       '.rc-field>span{font-size:13px;color:var(--muted);}',
@@ -122,7 +123,7 @@
         + '<div class="rc-card"><div class="rc-card-title">📦 快递充值 <span class="hint">我们向快递公司购买/充值的记录 · 单价变更实时生效，历史不重算</span></div>'
         + '<div class="toolbar">'
         + '<span class="toolbar-spacer"></span>'
-        + '<button id="expAddCompany" class="ghost">+ 快递公司</button>'
+        + '<button id="expAddCompany" class="ghost">⚙️ 快递公司维护</button>'
         + '<button id="expAddRecord" class="primary">+ 新增充值</button>'
         + '<button id="expExport" class="ghost">导出 Excel</button>'
         + '</div></div>'
@@ -133,8 +134,6 @@
         + '<label>关键字 <input id="expFQ" placeholder="公司/备注"></label>'
         + '<button id="expSearch" class="primary">查询</button><button id="expReset" class="ghost">重置</button>'
         + '</div></div>'
-        + '<div class="rc-card"><div class="rc-card-title">快递公司档案 <span class="hint">当前充值单价 · 点击「单价历史」查看变更记录</span></div>'
-        + '<div id="expCompanyList"></div></div>'
         + '<div class="rc-card"><div class="rc-card-title">充值记录 <span class="hint" id="expCount"></span></div>'
         + '<div id="expRecords"></div></div>';
       bind();
@@ -145,7 +144,7 @@
     }
 
     function bind() {
-      $(hostEl, 'expAddCompany').onclick = () => companyForm(null);
+      $(hostEl, 'expAddCompany').onclick = () => companyManager();
       $(hostEl, 'expAddRecord').onclick = () => recordForm(null, 'express');
       $(hostEl, 'expSearch').onclick = () => {
         st.companyId = $(hostEl, 'expFCompany').value;
@@ -173,10 +172,31 @@
             '<option value="' + c.company_id + '">' + esc(c.company_name) + '</option>').join('');
           sel.value = st.companyId;
         }
-        const box = $(hostEl, 'expCompanyList');
-        if (!box) return;
+        window.__rcMgReload && window.__rcMgReload();
+      } catch (e) { toast(e.message || '加载快递公司失败', 'error'); }
+    }
+
+    // ⚙️ 快递公司维护弹窗（基础配置移出主界面，主界面专注流水）
+    function companyManager() {
+      const el = document.createElement('div');
+      el.className = 'modal-overlay';
+      el.innerHTML = '<div class="modal wide" style="display:block">'
+        + '<div class="modal-head"><span>⚙️ 快递公司维护</span><button class="modal-x">×</button></div>'
+        + '<div class="modal-body" style="display:block">'
+        + '<div class="mg-toolbar"><button id="mgAddCompany" class="primary">+ 新增公司</button></div>'
+        + '<div id="mgCompanyList"></div>'
+        + '</div>'
+        + '<div class="modal-foot"><button class="ghost" data-close>关 闭</button></div>'
+        + '</div>';
+      document.body.appendChild(el);
+      const close = () => { el.remove(); delete window.__rcMgReload; };
+      el.querySelector('.modal-x').onclick = close;
+      el.querySelector('[data-close]').onclick = close;
+
+      function render() {
+        const box = el.querySelector('#mgCompanyList');
         if (!st.companies.length) {
-          box.innerHTML = emptyState('暂无快递公司档案', '点击「+ 快递公司」建档');
+          box.innerHTML = emptyState('暂无快递公司档案', '点击「+ 新增公司」建档');
           return;
         }
         box.innerHTML = '<table class="grid"><thead><tr><th>快递公司</th><th class="num">当前单价</th><th class="num">变更次数</th><th>备注</th><th style="width:210px" class="ops-head">操作</th></tr></thead><tbody>'
@@ -195,10 +215,15 @@
             const c = st.companies.find((x) => x.company_id === Number(id));
             if (b.dataset.act === 'edit') companyForm(c);
             else if (b.dataset.act === 'history') priceHistory('express', id);
-            else delConfirm('快递公司「' + c.company_name + '」', BASE + '/companies/' + id, loadCompanies);
+            else delConfirm('快递公司「' + c.company_name + '」', BASE + '/companies/' + id,
+              () => { loadCompanies(); });
           };
         });
-      } catch (e) { toast(e.message || '加载快递公司失败', 'error'); }
+      }
+
+      el.querySelector('#mgAddCompany').onclick = () => companyForm(null);
+      window.__rcMgReload = render;
+      render();
     }
 
     async function loadRecords() {
@@ -269,13 +294,11 @@
         + '<div class="rc-card"><div class="rc-card-title">👥 客户充值 <span class="hint">客户来自基础资料 → 客户资料 · 按「客户+快递」独立维护单价与库存</span></div>'
         + '<div class="toolbar">'
         + '<span class="toolbar-spacer"></span>'
-        + '<button id="cusAddLink" class="ghost">+ 客户快递配置</button>'
+        + '<button id="cusAddLink" class="ghost">⚙️ 客户快递配置</button>'
         + '<button id="cusAddIssue" class="ghost">+ 面单领用</button>'
         + '<button id="cusAddRecord" class="primary">+ 新增充值</button>'
         + '<button id="cusExport" class="ghost">导出充值记录</button>'
         + '</div></div>'
-        + '<div class="rc-card"><div class="rc-card-title">客户 + 快递单价配置 <span class="hint">同一客户下每个快递独立单价，变更实时生效</span></div>'
-        + '<div id="cusLinkList"></div></div>'
         + '<div class="tabs rc-subtabs">'
         + '<button class="tab active" data-sub="recharge">充值记录</button>'
         + '<button class="tab" data-sub="issue">面单领用记录</button>'
@@ -340,7 +363,7 @@
           });
         };
       });
-      $(hostEl, 'cusAddLink').onclick = () => linkForm(null);
+      $(hostEl, 'cusAddLink').onclick = () => linkManager();
       $(hostEl, 'cusAddRecord').onclick = () => recordForm(null, 'customer');
       $(hostEl, 'cusAddIssue').onclick = () => issueForm(null);
       $(hostEl, 'cusSearch').onclick = () => {
@@ -420,10 +443,31 @@
             '<option value="' + l.link_id + '">' + esc(l.customer_name) + ' · ' + esc(l.carrier) + '</option>').join('');
           sel.value = st.linkId;
         }
-        const box = $(hostEl, 'cusLinkList');
-        if (!box) return;
+        window.__rcLkReload && window.__rcLkReload();
+      } catch (e) { toast(e.message || '加载客户快递配置失败', 'error'); }
+    }
+
+    // ⚙️ 客户快递配置维护弹窗（基础配置移出主界面，主界面专注流水）
+    function linkManager() {
+      const el = document.createElement('div');
+      el.className = 'modal-overlay';
+      el.innerHTML = '<div class="modal wide" style="display:block">'
+        + '<div class="modal-head"><span>⚙️ 客户快递配置</span><button class="modal-x">×</button></div>'
+        + '<div class="modal-body" style="display:block">'
+        + '<div class="mg-toolbar"><button id="mgAddLink" class="primary">+ 新增配置</button></div>'
+        + '<div id="mgLinkList"></div>'
+        + '</div>'
+        + '<div class="modal-foot"><button class="ghost" data-close>关 闭</button></div>'
+        + '</div>';
+      document.body.appendChild(el);
+      const close = () => { el.remove(); delete window.__rcLkReload; };
+      el.querySelector('.modal-x').onclick = close;
+      el.querySelector('[data-close]').onclick = close;
+
+      function render() {
+        const box = el.querySelector('#mgLinkList');
         if (!st.links.length) {
-          box.innerHTML = emptyState('暂无配置', '点击「+ 客户快递配置」建立客户与快递的单价关系');
+          box.innerHTML = emptyState('暂无配置', '点击「+ 新增配置」建立客户与快递的单价关系');
           return;
         }
         box.innerHTML = '<table class="grid"><thead><tr><th>客户</th><th>快递</th><th class="num">当前单价</th><th class="num">变更次数</th><th>备注</th><th style="width:210px" class="ops-head">操作</th></tr></thead><tbody>'
@@ -441,10 +485,15 @@
             const l = st.links.find((x) => x.link_id === Number(b.dataset.id));
             if (b.dataset.act === 'edit') linkForm(l);
             else if (b.dataset.act === 'history') priceHistory('customer', b.dataset.id);
-            else delConfirm('客户快递配置「' + l.customer_name + ' · ' + l.carrier + '」', BASE + '/links/' + b.dataset.id, loadLinks);
+            else delConfirm('客户快递配置「' + l.customer_name + ' · ' + l.carrier + '」',
+              BASE + '/links/' + b.dataset.id, () => { loadLinks(); });
           };
         });
-      } catch (e) { toast(e.message || '加载客户快递配置失败', 'error'); }
+      }
+
+      el.querySelector('#mgAddLink').onclick = () => linkForm(null);
+      window.__rcLkReload = render;
+      render();
     }
 
     async function loadRecords() {
