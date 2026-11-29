@@ -342,3 +342,61 @@ test('平台店铺独立化：CRUD + 快递充值按 shop_id 绑定校验（与 
     waybill_count: 1, recharge_time: '2026-11-28 09:20' }, null, user), /未绑定/, '解绑后录入被拦截');
   d.close();
 });
+
+test('常规仓共享额度池（pool）：懒创建虚拟行 + 手填价回写留痕 + warehouse/customer_type 过滤', () => {
+  const d = freshDb();
+  require('../src/db/migrateRecharge').run(d);
+  const svc = require('../src/services/recharge');
+  const user = { user_id: 1, display_name: 'admin' };
+  // 客户带 warehouse 多仓逗号拼接（龙湖仓+佳新仓），另一个客户是共享单号类型
+  d.exec(`ALTER TABLE customers ADD COLUMN warehouse TEXT DEFAULT ''`);
+  d.exec(`ALTER TABLE customers ADD COLUMN ecommerce_platform TEXT DEFAULT ''`);
+  d.prepare(`UPDATE customers SET warehouse='龙湖仓,佳新仓' WHERE customer_id=1`).run();
+  d.prepare(`UPDATE customers SET customer_type='共享单号' WHERE customer_id=2`).run();
+  // ① pool=1 录入：不需要 link_id，懒创建「共享额度」虚拟行
+  const r1 = svc.createRecord(d, { scope: 'customer', pool: '1', customer_id: 1,
+    waybill_count: 100, unit_price: '0.5', recharge_time: '2026-11-28 09:00' }, null, user);
+  assert.equal(r1.waybill_count, 100);
+  assert.equal(r1.amount, 50, '金额 = 100 × 0.5 反算');
+  const poolLinks = d.prepare(`SELECT * FROM rc_customer_carriers WHERE carrier='共享额度'`).all();
+  assert.equal(poolLinks.length, 1, '虚拟「共享额度」行已懒创建');
+  const pl = poolLinks[0];
+  assert.equal(pl.customer_id, 1);
+  assert.equal(pl.current_price, 0.5, '手填价回写虚拟行 current_price');
+  assert.equal(d.prepare(`SELECT COUNT(*) c FROM rc_customer_price_history WHERE link_id=?`).get(pl.link_id).c, 1,
+    '懒创建时留了一条价格历史');
+  // ② 再次 pool 录入（换价 0.8）：复用同一虚拟行 + 自动留痕
+  const r2 = svc.createRecord(d, { scope: 'customer', pool: '1', customer_id: 1,
+    waybill_count: 50, unit_price: '0.8', recharge_time: '2026-11-28 09:10' }, null, user);
+  assert.equal(r2.amount, 40, '金额 = 50 × 0.8');
+  assert.equal(d.prepare(`SELECT COUNT(*) c FROM rc_customer_carriers WHERE customer_id=1 AND carrier='共享额度'`).get().c, 1,
+    '不重复创建虚拟行');
+  const ph = d.prepare(`SELECT * FROM rc_customer_price_history WHERE link_id=? ORDER BY history_id DESC LIMIT 1`).get(pl.link_id);
+  assert.equal(ph.old_price, 0.5);
+  assert.equal(ph.new_price, 0.8, '手填新价自动留痕');
+  assert.equal(ph.operator, '充值录入自动留痕', '操作人=充值录入自动留痕');
+  const plAfter = d.prepare(`SELECT current_price FROM rc_customer_carriers WHERE link_id=?`).get(pl.link_id);
+  assert.equal(plAfter.current_price, 0.8, 'current_price 已回写');
+  // ③ 库存/领用/超额拦截对虚拟行照常生效（零改动承诺）
+  svc.createIssue(d, { link_id: pl.link_id, quantity: 120, issue_time: '2026-11-28 10:00' }, user);
+  assert.throws(() => svc.createIssue(d, { link_id: pl.link_id, quantity: 31, issue_time: '2026-11-28 10:01' }, user),
+    /超过剩余库存/, '150 充 - 120 领 = 30，超 1 个被拦截');
+  // ④ pool=1 必须带 customer_id；不带 pool 时 link_id 必填
+  assert.throws(() => svc.createRecord(d, { scope: 'customer', pool: '1',
+    waybill_count: 1, recharge_time: '2026-11-28 09:20' }, null, user), /客户/, 'pool 必须指定客户');
+  assert.throws(() => svc.createRecord(d, { scope: 'customer',
+    waybill_count: 1, recharge_time: '2026-11-28 09:20' }, null, user), /客户/, '非 pool 必须带 link_id');
+  // ⑤ 客户列表过滤：warehouse 边界匹配（龙湖仓命中甲，佳新仓命中甲）+ customer_type
+  const lh = svc.listCustomers(d, { warehouse: '龙湖仓' });
+  assert.equal(lh.data.length, 1);
+  assert.equal(lh.data[0].customer_id, 1, '龙湖仓只命中测试客户甲');
+  const jx = svc.listCustomers(d, { warehouse: '佳新仓' });
+  assert.equal(jx.data.length, 1, '佳新仓命中甲（多仓逗号拼接边界匹配）');
+  const shared = svc.listCustomers(d, { customer_type: '共享单号' });
+  assert.equal(shared.data.length, 1);
+  assert.equal(shared.data[0].customer_id, 2, 'customer_type=共享单号 只命中乙');
+  assert.equal(svc.listCustomers(d, { warehouse: '速远仓' }).data.length, 0, '速远仓无客户');
+  // 关键字搜索仍可用（名称/简称/编码）
+  assert.equal(svc.listCustomers(d, { q: '甲' }).data.length, 1);
+  d.close();
+});

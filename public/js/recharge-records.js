@@ -524,7 +524,7 @@
   //  模块二：客户充值（含面单领用 + 库存统计）
   // ============================================================
   function createCustomer(hostEl) {
-    const st = { links: [], customers: [], q: '', dateFrom: '', dateTo: '', dateMode: 'day', customerId: '', linkId: '', page: 1, pageSize: 20, total: 0 };
+    const st = { links: [], customers: [], q: '', dateFrom: '', dateTo: '', dateMode: 'day', customerId: '', linkId: '', page: 1, pageSize: 20, total: 0, wh: '', whCustomer: null };
     const sub = {
       tab: 'recharge',
       issue: { dateFrom: '', dateTo: '', dateMode: 'day', customerId: '', carrier: '', page: 1, total: 0 },
@@ -543,8 +543,16 @@
         + '<button id="cusAddIssue" class="ghost">+ 面单领用</button>'
 + '<button id="cusExport" class="ghost">导出充值记录</button>'
         + '</div></div>'
-        + '<div class="rc-card"><div class="rc-card-title">🎯 选择客户 + 快递 <span class="hint">点击即展开录入卡（再点收起，点其他项自动切换）；右上角可维护配置 / 面单领用</span></div>'
-        + '<div class="rc-chips" id="cusQuickChips"></div></div>'
+        + '<div class="rc-card"><div class="rc-card-title">🏢 选择仓库与客户 <span class="hint">先选仓库（共享单号仓需再选快递），搜索客户点击即展开录入卡</span></div>'
+        + '<div class="rc-chips" id="cusWhChips">'
+        + ['龙湖仓', '佳新仓', '速远仓', '开元仓'].map((w) => '<button type="button" class="rc-chip" data-wh="' + w + '">🏬 ' + w + '</button>').join('')
+        + '<button type="button" class="rc-chip" data-wh="__shared">📦 共享单号</button>'
+        + '</div>'
+        + '<div class="rc-field" id="cusSearchWrap" style="display:none;position:relative">'
+        + '<span>搜索客户</span>'
+        + '<input id="cusSearch" placeholder="输入客户名称 / 简称，实时搜索" autocomplete="off">'
+        + '<div id="cusSearchList" style="position:absolute;left:0;right:0;top:100%;z-index:30;max-height:260px;overflow:auto;background:#fff;border:1px solid #d9e6f2;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.12);display:none"></div>'
+        + '</div></div>'
         + '<div class="tabs rc-subtabs">'
         + '<button class="tab active" data-sub="recharge">充值记录</button>'
         + '<button class="tab" data-sub="issue">面单领用记录</button>'
@@ -620,26 +628,60 @@
         };
       });
       $(hostEl, 'cusAddLink').onclick = () => linkManager();
-      // ★ 即点即录（2026-11-29 客户充值向快递充值看齐）：点客户+快递 chip 高亮并直接展开
-      //   单行内联录入卡；再点同一 chip 收起；点其他 chip 录入卡自动切换重载
-      const cusQuick = $(hostEl, 'cusQuickChips');
-      let inlineLinkId = null; // 当前录入卡对应的 客户+快递 配置
-      cusQuick.onclick = (ev) => {
+      // ★ 仓库化（2026-11-29）：仓库单选 chips → 客户搜索 → 点选展开录入卡
+      //   常规仓（龙湖/佳新/速远/开元）= 共享额度池录入（pool=1，不选快递）；
+      //   共享单号仓 = 分快递录入（选客户后再选快递，link_id 维护不变）
+      const whChips = $(hostEl, 'cusWhChips');
+      whChips.onclick = (ev) => {
         const chip = ev.target.closest('.rc-chip');
         if (!chip) return;
-        const id = chip.dataset.id;
-        if (inlineLinkId === id) { // 再点收起
+        const wh = chip.dataset.wh;
+        if (st.wh === wh) { // 再点同一仓收起
           chip.classList.remove('active');
-          inlineLinkId = null;
+          st.wh = '';
+          st.whCustomer = null;
+          if (window.__rcCusClear) window.__rcCusClear();
+          const sw = $(hostEl, 'cusSearchWrap');
+          if (sw) sw.style.display = 'none';
           const c = $(hostEl, 'rcInlineFormCus');
           if (c) c.innerHTML = '';
           return;
         }
-        cusQuick.querySelectorAll('.rc-chip.active').forEach((c) => c.classList.remove('active'));
+        whChips.querySelectorAll('.rc-chip.active').forEach((c) => c.classList.remove('active'));
         chip.classList.add('active');
-        inlineLinkId = id;
-        recordInline('customer');
+        st.wh = wh;
+        st.whCustomer = null;
+        if (window.__rcCusClear) window.__rcCusClear();
+        const sw = $(hostEl, 'cusSearchWrap');
+        if (sw) sw.style.display = 'block';
+        const inp = $(hostEl, 'cusSearch');
+        if (inp) { inp.value = ''; inp.focus(); }
+        const list = $(hostEl, 'cusSearchList');
+        if (list) { list.style.display = 'none'; list.innerHTML = ''; }
+        const c = $(hostEl, 'rcInlineFormCus');
+        if (c) c.innerHTML = ''; // 换仓收起旧录入卡
       };
+      // 客户实时搜索（400ms 防抖）→ 下拉列表 → 点选展开录入卡
+      let cusSearchDeb = null;
+      if (cusSearchDeb) cusSearchDeb.cancel();
+      cusSearchDeb = debounce(() => searchCustomers(), 400);
+      const searchInp = $(hostEl, 'cusSearch');
+      if (searchInp) searchInp.oninput = cusSearchDeb;
+      const searchList = $(hostEl, 'cusSearchList');
+      if (searchList) {
+        searchList.onclick = (ev) => {
+          const item = ev.target.closest('.rc-cus-item');
+          if (!item) return;
+          pickCustomer({
+            customer_id: Number(item.dataset.cid),
+            company_name: item.dataset.name,
+            short_name: item.dataset.short || '',
+          });
+        };
+      }
+      document.addEventListener('click', onDocClickCloseCusList);
+      // 收起录入卡/换仓时清掉全局状态，防悬空闭包读到旧客户
+      window.__rcCusClear = () => { window.__rcCusState = null; };
       $(hostEl, 'cusAddIssue').onclick = () => issueForm(null);
       // ★ 即选即搜（2026-11-29）：select change 直接刷新；关键字 400ms 防抖；页码强制回 1
       const cusFCustomer = $(hostEl, 'cusFCustomer');
@@ -736,17 +778,51 @@
             '<option value="' + l.link_id + '">' + esc(l.customer_name) + ' · ' + esc(l.carrier) + '</option>').join('');
           sel.value = st.linkId;
         }
-        // 🎯 主界面快捷选择 chips（客户+快递）
-        const quick = $(hostEl, 'cusQuickChips');
-        if (quick) {
-          const prev = quick.querySelector('.rc-chip.active');
-          const activeId = prev ? Number(prev.dataset.id) : null;
-          quick.innerHTML = st.links.map((l) => '<button type="button" class="rc-chip' + (l.link_id === activeId ? ' active' : '') + '" data-id="' + l.link_id + '" data-price="' + l.current_price + '" data-name="' + esc(l.customer_name + ' · ' + l.carrier) + '">'
-            + esc(l.customer_name) + ' · ' + esc(l.carrier) + '<span class="rc-chip-price">¥' + num(l.current_price, 4) + '</span></button>').join('')
-            || emptyState('暂无配置', '点击「⚙️ 客户快递配置」新增后，点击 chip 即点即录');
-        }
+        // 🎯 仓库化：主界面 chips 已废弃（由 仓库 chips + 客户搜索 替代），此处仅刷新配置数据
         window.__rcLkReload && window.__rcLkReload();
       } catch (e) { toast(e.message || '加载客户快递配置失败', 'error'); }
+    }
+
+    // ★ 仓库化辅助：客户实时搜索下拉 / 点选展开录入卡
+    function onDocClickCloseCusList(ev) {
+      if (!hostEl.contains(ev.target)) {
+        const list = $(hostEl, 'cusSearchList');
+        if (list) list.style.display = 'none';
+      }
+    }
+    async function searchCustomers() {
+      const list = $(hostEl, 'cusSearchList');
+      if (!list || !st.wh) return;
+      const kw = (($(hostEl, 'cusSearch') || {}).value || '').trim();
+      const isShared = st.wh === '__shared';
+      const params = { pageSize: 30 };
+      if (isShared) params.customer_type = '共享单号';
+      else params.warehouse = st.wh;
+      if (kw) params.q = kw;
+      try {
+        const r = await API.get(BASE + '/customers?' + buildParams(params));
+        const rows = r.data || [];
+        list.innerHTML = rows.length ? rows.map((c) =>
+          '<div class="rc-cus-item" data-cid="' + c.customer_id + '" data-name="' + esc(c.company_name) + '" data-short="' + esc(c.short_name || '') + '" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #f0f4f8">'
+          + '<b>' + esc(c.company_name) + '</b>'
+          + (c.short_name ? ' <span class="hint">（' + esc(c.short_name) + '）</span>' : '')
+          + ' <span class="hint">' + esc(c.customer_code || '') + '</span></div>').join('')
+          : '<div style="padding:12px" class="hint">未找到客户（' + esc(kw || '空关键字') + '）</div>';
+        list.style.display = 'block';
+        list.querySelectorAll('.rc-cus-item').forEach((item) => {
+          item.onmouseenter = () => item.style.background = '#f0f7ff';
+          item.onmouseleave = () => item.style.background = '#fff';
+        });
+      } catch (e) { toast(e.message || '搜索客户失败', 'error'); }
+    }
+    function pickCustomer(c) {
+      st.whCustomer = c;
+      window.__rcCusState = { wh: st.wh, customer: c }; // recordInline('customer') 读取
+      const list = $(hostEl, 'cusSearchList');
+      if (list) list.style.display = 'none';
+      const inp = $(hostEl, 'cusSearch');
+      if (inp) inp.value = c.company_name;
+      recordInline('customer');
     }
 
     // ⚙️ 客户快递配置维护弹窗（基础配置移出主界面，主界面专注流水）
@@ -1364,8 +1440,10 @@
 
   // ============================================================
   //  内联录入卡片（不弹窗）：在筛选卡与流水之间展开的浅蓝输入卡片
-  //  ★ 2026-11-29 客户充值即点即录：单行版——锁定主界面点选的「客户+快递」chip，
-  //    卡内不再平铺 chips；结构与快递批量录入卡对齐（标题栏右侧按钮组 + 只读提示行）
+  //  ★ 2026-11-29 仓库化重构：
+  //    - express：锁定主界面快递 chip（不变）
+  //    - customer：由 st.wh + st.whCustomer 决定——常规仓=共享额度池（pool=1，
+  //      不选快递）；共享单号=卡内快递下拉（link_id），切换快递自动带价
   // ============================================================
   async function recordInline(scope) {
     const containerId = scope === 'express' ? 'rcInlineForm' : 'rcInlineFormCus';
@@ -1374,19 +1452,49 @@
     const scopeName = scope === 'express' ? '快递充值' : '客户充值';
     try {
       container.innerHTML = ''; // 先清空，防止重复展开叠加
-      // ★ 锁定主界面 active chip（与快递批量录入卡同一模式：不拉全量、不平铺）
-      const pre = $(host, scope === 'express' ? 'expQuickChips' : 'cusQuickChips')
-        && $(host, scope === 'express' ? 'expQuickChips' : 'cusQuickChips').querySelector('.rc-chip.active');
-      if (!pre) { container.innerHTML = ''; return; } // 无选中（chip 点击即展开，理论不会发生）
-      const linkId = pre.dataset.id;
-      const linkName = pre.dataset.name || pre.textContent.replace(/¥[\d.]+$/, '').trim();
-      const linkPrice = pre.dataset.price;
+      let linkId, linkName, linkPrice, isPool = false, customer = null;
+      if (scope === 'express') {
+        // ★ 锁定主界面 active chip（与快递批量录入卡同一模式：不拉全量、不平铺）
+        const pre = $(host, 'expQuickChips') && $(host, 'expQuickChips').querySelector('.rc-chip.active');
+        if (!pre) { container.innerHTML = ''; return; }
+        linkId = pre.dataset.id;
+        linkName = pre.dataset.name || pre.textContent.replace(/¥[\d.]+$/, '').trim();
+        linkPrice = pre.dataset.price;
+      } else {
+        // ★ 仓库化：读客户 Tab 的仓库 + 点选客户状态
+        const cusApi = window.__rcCusState;
+        if (!cusApi || !cusApi.wh || !cusApi.customer) { container.innerHTML = ''; return; }
+        customer = cusApi.customer;
+        if (cusApi.wh === '__shared') {
+          // 情况 B 共享单号：需选快递，先取该客户配置，默认取第一条
+          const r = await API.get(BASE + '/links?customer_id=' + customer.customer_id);
+          const myLinks = (r.data || []);
+          if (!myLinks.length) {
+            container.innerHTML = emptyState('该客户暂无快递配置', '请先点击「⚙️ 客户快递配置」为该客户新增快递与单价');
+            return;
+          }
+          linkId = myLinks[0].link_id;
+          linkName = customer.company_name + ' · ' + myLinks[0].carrier;
+          linkPrice = myLinks[0].current_price;
+        } else {
+          // 情况 A 常规仓：共享额度池，不选快递（后端按 customer_id 找/建「共享额度」虚拟行）
+          isPool = true;
+          linkId = '';
+          linkName = customer.company_name + '（共享额度池）';
+          linkPrice = ''; // 池当前价由后端懒创建/回写决定，需手填首次单价
+        }
+      }
       const isCustomer = scope === 'customer';
       const dropzoneHtml = '<div class="rc-dropzone full" id="f_dropzone">'
         + '<div class="rc-dz-icon">📎</div>'
         + '<div class="rc-dz-main">点击选择文件，或将图片<b>拖拽至此</b>，或按 <b>Ctrl+V</b> 粘贴</div>'
         + '<div class="rc-dz-sub">支持 JPG / PNG / GIF / WEBP / BMP，≤ 5MB</div>'
         + '</div>';
+      // ★ 共享单号：卡内快递下拉（切换自动带价）；常规仓/快递充值无此行
+      const carrierFieldHtml = (!isPool && isCustomer)
+        ? field('快递公司 *', '<select id="f_carrier"></select>'
+          + '<div class="rc-price-hint" id="f_carrier_hint">切换快递自动带出对应单价，可解锁修改</div>')
+        : '';
       container.innerHTML = '<div class="rc-inline-card">'
         + '<div class="rc-card-title">📝 录入充值 · ' + scopeName
         + '<span class="rc-entering">录入中...</span>'
@@ -1394,12 +1502,16 @@
         + '<button class="ghost" type="button" id="f_cancel" style="margin:0">取消</button>'
         + '<button class="primary" type="button" id="f_save" style="margin:0">确认添加</button>'
         + '</span></div>'
-        + '<div class="rc-field"><span>当前录入' + (isCustomer ? '客户+快递' : '快递公司') + '</span><div class="rc-price-hint" id="f_link_lock" style="font-weight:600;font-size:14px">'
-        + (isCustomer ? '👤 ' : '📦 ') + esc(linkName) + '（当前单价 ¥' + num(Number(linkPrice), 4) + '，可解锁修改）</div></div>'
+        + '<div class="rc-field"><span>当前录入' + (isCustomer ? (isPool ? '客户（共享额度）' : '客户 + 快递') : '快递公司') + '</span><div class="rc-price-hint" id="f_link_lock" style="font-weight:600;font-size:14px">'
+        + (isPool ? '👤 ' : (isCustomer ? '👤 ' : '📦 ')) + esc(linkName)
+        + (isPool ? '（首次录入请填写统一单价，之后自动沿用）' : (linkPrice !== '' ? '（当前单价 ¥' + num(Number(linkPrice), 4) + '，可解锁修改）' : ''))
+        + '</div></div>'
+        + carrierFieldHtml
         + field('充值时间 *', '<input id="f_time" type="datetime-local" value="' + nowLocal() + '">')
         + field('充值单号 *', '<input id="f_count" type="number" step="1" min="1" placeholder="请填写购买的面单号数量（正整数）">')
-        + field('单价（点击可解锁修改）', '<input id="f_price" type="number" step="0.0001" min="0.0001" readonly placeholder="自动填入当前价，点击解锁可改">'
-          + '<div class="rc-price-hint" id="f_price_hint">🔒 只读 · 单击输入框解锁修改</div>')
+        + field(isPool ? '统一单价 *（首次录入请填写）' : '单价（点击可解锁修改）',
+          '<input id="f_price" type="number" step="0.0001" min="0.0001"' + (isPool || linkPrice === '' ? '' : ' readonly') + ' placeholder="' + (isPool ? '请填写本笔充值的统一单价' : '自动填入当前价，点击解锁可改') + '">'
+          + '<div class="rc-price-hint" id="f_price_hint">' + (isPool ? '该客户所有快递共享此额度池；新价自动记入价格历史' : '🔒 只读 · 单击输入框解锁修改') + '</div>')
         + '<div class="rc-calc full">总金额（单号 × 单价） = ¥<b id="f_calc">0.00</b></div>'
         + field('打款截图', '<input id="f_image" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" style="display:none">' + dropzoneHtml)
         + '<div class="rc-preview full" id="f_preview"></div>'
@@ -1417,7 +1529,29 @@
       const errEl = container.querySelector('.err');
       const imgInput = container.querySelector('#f_image');
       const dropzone = container.querySelector('#f_dropzone');
+      const carrierEl = container.querySelector('#f_carrier'); // 共享单号才有
+      let myLinks = [];
       let pickedFile = null; // 统一图片入口：选文件/粘贴/拖拽三路共用
+
+      // ---- 共享单号：填充快递下拉并绑定切换带价 ----
+      if (carrierEl) {
+        const lr = await API.get(BASE + '/links?customer_id=' + customer.customer_id);
+        myLinks = lr.data || [];
+        carrierEl.innerHTML = myLinks.map((l) =>
+          '<option value="' + l.link_id + '" data-price="' + l.current_price + '">' + esc(l.carrier) + '（¥' + num(l.current_price, 4) + '）</option>').join('');
+        if (linkId) carrierEl.value = linkId;
+        carrierEl.onchange = () => {
+          const opt = carrierEl.selectedOptions[0];
+          linkId = carrierEl.value;
+          linkPrice = opt ? opt.dataset.price : '';
+          lockEl.dataset.id = linkId;
+          lockEl.dataset.name = customer.company_name + ' · ' + (opt ? opt.textContent.replace(/（¥[\d.]+）$/, '') : '');
+          if (!priceEl.value.trim() || priceEl.getAttribute('readonly')) {
+            priceEl.value = Number(linkPrice || 0) || '';
+          }
+          recalc();
+        };
+      }
 
       // ---- 收起（取消 / 保存成功 / ×）----
       let closed = false;
@@ -1430,7 +1564,7 @@
       // ★ 2026-11-29 [×] 图标已移除（与 [取消] 功能重复）；收起统一走 取消/保存成功/chip 再点
       container.querySelector('#f_cancel').onclick = collapse;
 
-      // ---- 锁定的客户+快递（只读提示行携带 dataset，供保存与 Esc 锁回取值）----
+      // ---- 锁定的对象（只读提示行携带 dataset，供保存与 Esc 锁回取值）----
       const lockEl = container.querySelector('#f_link_lock');
       lockEl.dataset.id = linkId;
       lockEl.dataset.price = linkPrice;
@@ -1523,15 +1657,24 @@
           if (ok) collapse();
           return;
         }
-        if (!(price > 0)) { errEl.textContent = '单价必须大于 0：可点击单价输入框解锁修改'; errEl.style.display = 'block'; return; }
+        if (!(price > 0)) { errEl.textContent = '单价必须大于 0' + (isPool ? '：共享额度池请填写统一单价' : '：可点击单价输入框解锁修改'); errEl.style.display = 'block'; return; }
         if (!time) { errEl.textContent = '请填写充值时间'; errEl.style.display = 'block'; return; }
         const tErr = timeCalendarError(time);
         if (tErr) { errEl.textContent = tErr; errEl.style.display = 'block'; container.querySelector('#f_time').classList.add('st-qty-invalid'); return; }
-        if (!lockEl || !lockEl.dataset.id) { errEl.textContent = '录入卡未锁定' + (isCustomer ? '客户快递' : '快递公司') + '，请重新点击顶部 chip'; errEl.style.display = 'block'; return; }
+        if (isPool) {
+          if (!customer || !customer.customer_id) { errEl.textContent = '录入卡未锁定客户，请重新搜索并点选客户'; errEl.style.display = 'block'; return; }
+        } else if (!lockEl || !lockEl.dataset.id) {
+          errEl.textContent = '录入卡未锁定' + (isCustomer ? '客户快递' : '快递公司') + '，请重新' + (isCustomer ? '点选客户' : '点击顶部 chip'); errEl.style.display = 'block'; return;
+        }
 
         const fd = new FormData();
         fd.append('scope', scope);
-        fd.append(isCustomer ? 'link_id' : 'company_id', lockEl.dataset.id);
+        if (isPool) {
+          fd.append('pool', '1');
+          fd.append('customer_id', customer.customer_id);
+        } else {
+          fd.append(isCustomer ? 'link_id' : 'company_id', lockEl.dataset.id);
+        }
         fd.append('waybill_count', count);
         fd.append('unit_price', priceEl && priceEl.value.trim() ? priceEl.value.trim() : ''); // 空串=后端取当前价
         fd.append('recharge_time', time);

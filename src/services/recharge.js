@@ -84,6 +84,27 @@ function extractImage(file) {
 }
 
 // ---------- 主体解析（单价来源） ----------
+// ★ 常规仓「共享额度」池（2026-11-29 仓库化重构）：
+//   每个常规仓客户自动维护一条 carrier='共享额度' 的虚拟客户-快递关系（懒创建），
+//   充值落库到该 link 上 → 库存/月报/领用/超额拦截/批次合并/回收站全部现有逻辑零改动生效。
+//   必须在写事务内调用（createRecord 的调用方保证）。
+const POOL_CARRIER = '共享额度';
+function ensurePoolLink(db, customerId, price) {
+  const cust = db.prepare('SELECT company_name FROM customers WHERE customer_id=? AND is_deleted=0').get(customerId);
+  if (!cust) throw new Error('客户不存在或已删除');
+  let link = db.prepare(`SELECT * FROM ${TABLE_LINK} WHERE customer_id=? AND carrier=?`).get(customerId, POOL_CARRIER);
+  if (!link) {
+    const p = (price != null && price !== '' ? parsePositive(price, '单价') : 0) || 0;
+    const info = db.prepare(`INSERT INTO ${TABLE_LINK} (customer_id,customer_name,carrier,current_price,remark)
+      VALUES (?,?,?,?,?)`).run(customerId, cust.company_name, POOL_CARRIER, round4(p), '系统自动生成（常规仓共享额度池）');
+    const linkId = Number(info.lastInsertRowid);
+    db.prepare(`INSERT INTO ${TABLE_CUST_PH} (link_id,old_price,new_price,operator) VALUES (?,?,?,?)`)
+      .run(linkId, 0, round4(p), '系统');
+    link = db.prepare(`SELECT * FROM ${TABLE_LINK} WHERE link_id=?`).get(linkId);
+  }
+  return link;
+}
+
 function resolveScopeRefs(db, body, scope) {
   if (scope === 'express') {
     const companyId = Number(body.company_id);
@@ -111,11 +132,31 @@ function resolveScopeRefs(db, body, scope) {
       price: company.current_price,
     };
   }
-  const linkId = Number(body.link_id);
-  const link = db.prepare(`SELECT * FROM ${TABLE_LINK} WHERE link_id=? AND is_deleted=0`).get(linkId);
-  if (!link) throw new Error('客户快递配置不存在或已停用');
+  // ★ pool=1：常规仓共享额度池——不需要 link_id，按 customer_id 找/建「共享额度」虚拟行
+  const customerId = Number(body.customer_id);
+  let link;
+  if (clean(body.pool) === '1') {
+    if (!customerId) throw new Error('共享额度充值必须指定客户');
+    link = ensurePoolLink(db, customerId, body.unit_price);
+  } else {
+    const linkId = Number(body.link_id);
+    if (!linkId) throw new Error('请选择客户');
+    link = db.prepare(`SELECT * FROM ${TABLE_LINK} WHERE link_id=? AND is_deleted=0`).get(linkId);
+    if (!link) throw new Error('客户快递配置不存在或已停用');
+  }
+  // ★ 仅 pool 模式：手填价 ≠ 虚拟行当前价时回写 current_price + 价格历史留痕
+  //   （共享额度池没有独立调价入口，录入即调价；共享单号走「客户快递配置」维护，不在此回写）
+  const manualPrice = clean(body.pool) === '1' && body.unit_price !== '' && body.unit_price != null
+    ? parsePositive(body.unit_price, '单价') : null;
+  if (manualPrice != null && manualPrice !== round4(link.current_price)) {
+    db.prepare(`UPDATE ${TABLE_LINK} SET current_price=?,updated_at=datetime('now','localtime') WHERE link_id=?`)
+      .run(round4(manualPrice), link.link_id);
+    db.prepare(`INSERT INTO ${TABLE_CUST_PH} (link_id,old_price,new_price,operator) VALUES (?,?,?,?)`)
+      .run(link.link_id, round4(link.current_price), round4(manualPrice), '充值录入自动留痕');
+    link = { ...link, current_price: round4(manualPrice) };
+  }
   return {
-    company_id: null, customer_id: link.customer_id, link_id: linkId,
+    company_id: null, customer_id: link.customer_id, link_id: link.link_id,
     carrier: link.carrier, company_name: link.customer_name, customer_name: link.customer_name,
     price: link.current_price,
   };
@@ -235,13 +276,19 @@ function companyHistory(db, id) {
 // ---------- 客户 + 快递关系 ----------
 function listCustomers(db, query) {
   const q = clean(query.q);
+  // ★ 仓库化（2026-11-29）：支持 warehouse 边界匹配 + customer_type 过滤
+  //   口径与客户资料模块一致：'，' || warehouse || '，' LIKE '%,仓名,%'
   const where = ['is_deleted=0'];
   const params = [];
+  const wh = clean(query.warehouse);
+  if (wh) { where.push("',' || warehouse || ',' LIKE ? ESCAPE '\\'"); params.push('%,' + wh + ',%'); }
+  const ctype = clean(query.customer_type);
+  if (ctype) { where.push('customer_type = ?'); params.push(ctype); }
   if (q) {
     where.push('(company_name LIKE ? ESCAPE char(92) OR short_name LIKE ? ESCAPE char(92) OR customer_code LIKE ? ESCAPE char(92))');
     const like = '%' + escLike(q) + '%'; params.push(like, like, like);
   }
-  const rows = db.prepare(`SELECT customer_id,company_name,short_name,customer_code,customer_type,ecommerce_platform
+  const rows = db.prepare(`SELECT customer_id,company_name,short_name,customer_code,customer_type,ecommerce_platform,warehouse
     FROM customers WHERE ${where.join(' AND ')} ORDER BY company_name LIMIT 200`).all(...params);
   return { data: rows.map((r) => ({
     ...r,
