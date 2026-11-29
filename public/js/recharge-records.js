@@ -826,14 +826,21 @@
     }
 
     // ⚙️ 客户快递配置维护弹窗（基础配置移出主界面，主界面专注流水）
+    // ★ m05229 拍板深度重构：列表按客户 GROUP BY 合并（一客户一行/快递逗号拼接/多价标记）
+    //   + 明细弹窗编辑具体某条 + [＋新增该客户快递] + 筛选栏（客户名模糊/快递下拉）
     function linkManager() {
       const el = document.createElement('div');
       el.className = 'modal-overlay';
       el.innerHTML = '<div class="modal wide" style="display:block">'
         + '<div class="modal-head"><span>⚙️ 客户快递配置</span><button class="modal-x">×</button></div>'
         + '<div class="modal-body" style="display:block">'
-        + '<div class="mg-toolbar"><button id="mgAddLink" class="primary">+ 新增配置</button></div>'
+        + '<div class="mg-toolbar">'
+        + '<input id="mgQ" type="text" placeholder="搜索客户名称…" style="flex:1;min-width:150px">'
+        + '<select id="mgCarrier" style="max-width:160px"><option value="">全部快递</option></select>'
+        + '<button id="mgAddLink" class="primary">+ 新增配置</button>'
+        + '</div>'
         + '<div id="mgLinkList"></div>'
+        + '<div id="mgPager"></div>'
         + '</div>'
         + '<div class="modal-foot"><button class="ghost" data-close>关 闭</button></div>'
         + '</div>';
@@ -841,35 +848,107 @@
       const close = () => { el.remove(); delete window.__rcLkReload; };
       el.querySelector('.modal-x').onclick = close;
       el.querySelector('[data-close]').onclick = close;
+      const lst = { page: 1, pageSize: 20, q: '', carrier: '' };
 
-      function render() {
+      // 快递下拉数据源：快递公司维护列表（与录入卡共享 companies 数据）
+      (async () => {
+        try {
+          const r = await API.get(BASE + '/companies?pageSize=100');
+          const sel = el.querySelector('#mgCarrier');
+          (r.data || []).forEach((c) => {
+            const o = document.createElement('option');
+            o.value = c.company_name; o.textContent = c.company_name;
+            sel.appendChild(o);
+          });
+        } catch (e) { /* 下拉失败不阻断列表 */ }
+      })();
+
+      async function render() {
         const box = el.querySelector('#mgLinkList');
-        if (!st.links.length) {
-          box.innerHTML = emptyState('暂无配置', '点击「+ 新增配置」建立客户与快递的单价关系');
-          return;
+        const pager = el.querySelector('#mgPager');
+        try {
+          const qs = new URLSearchParams({ grouped: '1', page: lst.page, pageSize: lst.pageSize });
+          if (lst.q) qs.set('q', lst.q);
+          if (lst.carrier) qs.set('carrier', lst.carrier);
+          const r = await API.get(BASE + '/links?' + qs.toString());
+          const groups = r.data || [];
+          st.total = r.total || 0;
+          if (!groups.length) {
+            box.innerHTML = emptyState('暂无配置', '点击「+ 新增配置」建立客户与快递的单价关系');
+            pager.innerHTML = '';
+            return;
+          }
+          box.innerHTML = '<table class="grid"><thead><tr><th>客户</th><th>快递</th><th class="num">当前单价</th><th class="num">明细数</th><th style="width:130px" class="ops-head">操作</th></tr></thead><tbody>'
+            + groups.map((g) => '<tr>'
+              + '<td>' + esc(g.customer_name) + '</td>'
+              + '<td>' + esc(g.carriers) + '</td>'
+              + '<td class="num">' + (g.unit_price != null ? '¥' + num(g.unit_price, 4)
+                : '<span class="rc-multi-price" title="' + esc(g.links.map((x) => x.carrier + ' ¥' + num(x.current_price, 4)).join('；')) + '">多价</span>') + '</td>'
+              + '<td class="num">' + g.link_count + '</td>'
+              + '<td class="ops"><button class="mini" data-act="detail" data-id="' + g.customer_id + '">查看/编辑明细</button></td>'
+              + '</tr>').join('') + '</tbody></table>';
+          // 分页条（复用公共组件，挂在弹窗内 #mgPager）
+          pager.innerHTML = '';
+          ERP.renderPagination(pager, st.total, lst.page, lst.pageSize, (p) => { lst.page = p; render(); });
+          box.querySelectorAll('button[data-act]').forEach((b) => {
+            b.onclick = () => {
+              const g = groups.find((x) => x.customer_id === Number(b.dataset.id));
+              if (g) linkGroupDetail(g);
+            };
+          });
+        } catch (e) {
+          box.innerHTML = emptyState('加载失败', String(e.message || e));
         }
-        box.innerHTML = '<table class="grid"><thead><tr><th>客户</th><th>快递</th><th class="num">当前单价</th><th class="num">变更次数</th><th>备注</th><th style="width:210px" class="ops-head">操作</th></tr></thead><tbody>'
-          + st.links.map((l) => '<tr>'
-            + '<td>' + esc(l.customer_name) + '</td><td>' + esc(l.carrier) + '</td>'
+      }
+
+      // 单客户的快递明细弹窗：在此编辑/删除具体某条，或直接给该客户新增快递
+      function linkGroupDetail(g) {
+        const dEl = document.createElement('div');
+        dEl.className = 'modal-overlay';
+        dEl.innerHTML = '<div class="modal" style="display:block;max-width:720px">'
+          + '<div class="modal-head"><span>👤 ' + esc(g.customer_name) + ' · 快递明细（' + g.links.length + ' 条）</span><button class="modal-x">×</button></div>'
+          + '<div class="modal-body"><table class="grid"><thead><tr><th>快递</th><th class="num">当前单价</th><th class="num">变更次数</th><th>备注</th><th style="width:190px" class="ops-head">操作</th></tr></thead><tbody>'
+          + g.links.map((l) => '<tr>'
+            + '<td>' + esc(l.carrier) + '</td>'
             + '<td class="num">¥' + num(l.current_price, 4) + '</td>'
             + '<td class="num">' + l.price_history_count + '</td>'
             + '<td>' + esc(l.remark) + '</td>'
-            + '<td class="ops"><button class="mini" data-act="edit" data-id="' + l.link_id + '">编辑</button>'
-            + '<button class="mini" data-act="history" data-id="' + l.link_id + '">单价历史</button>'
-            + '<button class="mini danger" data-act="del" data-id="' + l.link_id + '">删除</button></td>'
-            + '</tr>').join('') + '</tbody></table>';
-        box.querySelectorAll('button[data-act]').forEach((b) => {
+            + '<td class="ops"><button class="mini" data-ed="' + l.link_id + '">编辑</button>'
+            + '<button class="mini" data-hs="' + l.link_id + '">单价历史</button>'
+            + '<button class="mini danger" data-dd="' + l.link_id + '">删除</button></td>'
+            + '</tr>').join('') + '</tbody></table></div>'
+          + '<div class="modal-foot"><button class="mini primary" id="lgdAdd">＋ 新增该客户快递</button>'
+          + '<button class="ghost" data-close>关 闭</button></div>'
+          + '</div>';
+        document.body.appendChild(dEl);
+        const dClose = () => dEl.remove();
+        dEl.querySelector('.modal-x').onclick = dClose;
+        dEl.querySelector('[data-close]').onclick = dClose;
+        const reload = () => { dClose(); render(); };
+        dEl.querySelectorAll('button[data-ed]').forEach((b) => {
           b.onclick = () => {
-            const l = st.links.find((x) => x.link_id === Number(b.dataset.id));
-            if (b.dataset.act === 'edit') linkForm(l);
-            else if (b.dataset.act === 'history') priceHistory('customer', b.dataset.id);
-            else delConfirm('客户快递配置「' + l.customer_name + ' · ' + l.carrier + '」',
-              BASE + '/links/' + b.dataset.id, () => { loadLinks(); });
+            const l = g.links.find((x) => x.link_id === Number(b.dataset.ed));
+            dClose(); if (l) linkForm(l, reload);
           };
         });
+        dEl.querySelectorAll('button[data-hs]').forEach((b) => priceHistory('customer', b.dataset.hs));
+        dEl.querySelectorAll('button[data-dd]').forEach((b) => {
+          b.onclick = () => {
+            const l = g.links.find((x) => x.link_id === Number(b.dataset.dd));
+            if (!l) return;
+            delConfirm('客户快递配置「' + l.customer_name + ' · ' + l.carrier + '」',
+              BASE + '/links/' + l.link_id, reload);
+          };
+        });
+        dEl.querySelector('#lgdAdd').onclick = () => { dClose(); linkForm({ customer_id: g.customer_id, customer_name: g.customer_name }, render); };
       }
 
-      el.querySelector('#mgAddLink').onclick = () => linkForm(null);
+      // 筛选联动（防抖客户名 + 快递下拉即时）
+      const qInp = el.querySelector('#mgQ');
+      const qDeb = debounce(() => { lst.q = qInp.value.trim(); lst.page = 1; render(); }, 400);
+      qInp.addEventListener('input', qDeb);
+      el.querySelector('#mgCarrier').onchange = (e) => { lst.carrier = e.target.value; lst.page = 1; render(); };
+      el.querySelector('#mgAddLink').onclick = () => linkForm(null, render);
       window.__rcLkReload = render;
       render();
     }
@@ -1177,31 +1256,110 @@
       });
   }
 
-  function linkForm(l) {
-    modal(l ? '编辑客户快递配置' : '新增客户快递配置',
-      (l ? '<div class="hint full">客户：' + esc(l.customer_name) + ' · 快递：' + esc(l.carrier) + '</div>'
-        : field('客户 *', '<select id="f_customer"><option value="">请选择</option>' + (window.__rcCustomers || []).map((c) =>
-          '<option value="' + c.customer_id + '">' + esc(c.company_name) + '</option>').join('') + '</select>')
-        + field('快递名称 *', '<input id="f_carrier" placeholder="如 中通快递">'))
+  // ★ m05229 重构：客户=关键字实时搜索下拉；快递=必填 <select>（数据源快递公司维护列表
+  //   + 该客户历史 carrier 值合并去重，历史值灰底「⚠️ 历史值」可选，不强制清洗）。
+  //   编辑态允许改快递名称（updateLink 已扩展，同客户唯一性由后端校验）。
+  //   onSaved 回调：明细弹窗内编辑/新增成功后局部刷新，不再整卡重载。
+  function linkForm(l, onSaved) {
+    const isEdit = !!(l && l.link_id);
+    const presetCust = l ? { customer_id: l.customer_id, company_name: l.customer_name } : null;
+    let pickedCust = presetCust; // 搜索组件选中结果（customer_id + company_name）
+    // 弹窗体：先占位，客户/快递字段异步填充
+    modal(isEdit ? '编辑客户快递配置' : '新增客户快递配置',
+      (isEdit ? '<div class="hint full">客户：' + esc(l.customer_name) + '</div>'
+        : '<div class="field"><span>客户 *</span><div class="lm-cus-search" id="lm_cus_wrap">'
+        + '<input id="f_customer" type="text" placeholder="输入关键字搜索客户（名称/简称）" autocomplete="off">'
+        + '<div class="rc-cus-list" id="lm_cus_list" style="display:none"></div>'
+        + '</div></div>')
+      + field('快递名称 *', '<select id="f_carrier"><option value="">加载中…</option></select>')
       + field('当前充值单价 *', '<input id="f_price" type="number" step="0.0001" min="0.0001" value="' + (l ? l.current_price : '') + '">')
       + '<div class="hint full">同一客户下每个快递独立单价；修改单价实时生效，历史不重算。</div>'
       + field('备注', '<textarea id="f_remark">' + esc(l ? l.remark : '') + '</textarea>'),
       async (el) => {
-        let body;
-        if (l) {
-          const price = val(el, 'f_price');
-          if (!(Number(price) > 0)) throw new Error('单价必须大于 0');
-          body = { current_price: price, remark: val(el, 'f_remark') };
+        const carrier = val(el, 'f_carrier');
+        if (!carrier) throw new Error('请选择快递名称');
+        const price = val(el, 'f_price');
+        if (!(Number(price) > 0)) throw new Error('单价必须大于 0');
+        if (isEdit) {
+          const body = { carrier, current_price: price, remark: val(el, 'f_remark') };
           await API.put(BASE + '/links/' + l.link_id, body);
         } else {
-          const cid = val(el, 'f_customer'), carrier = val(el, 'f_carrier'), price = val(el, 'f_price');
-          if (!cid || !carrier) throw new Error('请选择客户并填写快递名称');
-          if (!(Number(price) > 0)) throw new Error('单价必须大于 0');
-          body = { customer_id: cid, carrier, current_price: price, remark: val(el, 'f_remark') };
+          if (!pickedCust || !pickedCust.customer_id) throw new Error('请搜索并选择客户');
+          const body = { customer_id: pickedCust.customer_id, carrier, current_price: price, remark: val(el, 'f_remark') };
           await API.post(BASE + '/links', body);
         }
-        activeRefresh(); toast('已保存');
+        (onSaved || activeRefresh)();
+        toast('已保存');
       });
+    // ---- 异步填充：快递下拉（companies + 历史 carrier 合并）与客户搜索组件 ----
+    (async () => {
+      try {
+        // 该客户已有的历史 carrier（编辑态=本条客户；否则拉全量链接取该客户——新增态无客户，仅 companies）
+        let history = [];
+        if (l && l.customer_id) {
+          const lr = await API.get(BASE + '/links?customer_id=' + l.customer_id);
+          history = (lr.data || []).map((x) => x.carrier);
+        }
+        const cr = await API.get(BASE + '/companies?pageSize=100');
+        const comps = (cr.data || []).map((c) => c.company_name);
+        const seen = {};
+        const opts = ['<option value="">请选择快递</option>'];
+        comps.forEach((n) => { if (!seen[n]) { seen[n] = 1; opts.push('<option value="' + esc(n) + '">' + esc(n) + '</option>'); } });
+        history.forEach((n) => { if (!seen[n]) { seen[n] = 1; opts.push('<option value="' + esc(n) + '" class="lm-hist">⚠️ 历史值 · ' + esc(n) + '</option>'); } });
+        const sel = document.getElementById('f_carrier');
+        if (sel) {
+          sel.innerHTML = opts.join('');
+          if (l && l.carrier) sel.value = l.carrier; // 编辑态回显（含历史值）
+        }
+        // 选中快递自动带出公司当前价做默认（仅历史值没有对应价）
+        if (sel) sel.onchange = () => {
+          const c = (cr.data || []).find((x) => x.company_name === sel.value);
+          const priceEl = document.getElementById('f_price');
+          if (c && priceEl && !priceEl.value) priceEl.value = c.current_price;
+        };
+      } catch (e) {
+        const sel = document.getElementById('f_carrier');
+        if (sel) sel.innerHTML = '<option value="">加载失败，请刷新重试</option>';
+      }
+      // 客户搜索组件（复用主页面 searchCustomers 范式：debounce + 下拉 + 点外关闭）
+      if (!isEdit) {
+        const inp = document.getElementById('f_customer');
+        const listEl = document.getElementById('lm_cus_list');
+        if (!inp || !listEl) return;
+        const doSearch = debounce(async () => {
+          const kw = inp.value.trim();
+          if (!kw) { listEl.style.display = 'none'; return; }
+          try {
+            const r = await API.get(BASE + '/customers?q=' + encodeURIComponent(kw) + '&pageSize=30');
+            const rows = r.data || [];
+            listEl.innerHTML = rows.length
+              ? rows.map((c) => '<div class="rc-cus-item" data-cid="' + c.customer_id + '" data-name="' + esc(c.company_name) + '" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #f0f4f8">'
+                + '<b>' + esc(c.company_name) + '</b>'
+                + (c.short_name ? ' <span class="hint">（' + esc(c.short_name) + '）</span>' : '')
+                + ' <span class="hint">' + esc(c.customer_code || '') + '</span></div>').join('')
+              : '<div style="padding:12px" class="hint">未找到客户（' + esc(kw || '空关键字') + '）</div>';
+            listEl.style.display = 'block';
+            listEl.querySelectorAll('.rc-cus-item[data-cid]').forEach((it) => {
+              it.onmouseenter = () => it.style.background = '#f0f7ff';
+              it.onmouseleave = () => it.style.background = '#fff';
+              it.onclick = () => {
+                pickedCust = { customer_id: Number(it.dataset.cid), company_name: it.dataset.name };
+                inp.value = it.dataset.name;
+                listEl.style.display = 'none';
+              };
+            });
+          } catch (e) { listEl.innerHTML = '<div style="padding:12px" class="hint">搜索失败</div>'; listEl.style.display = 'block'; }
+        }, 400);
+        inp.addEventListener('input', doSearch);
+        const outside = (ev) => { if (!ev.target.closest('#lm_cus_wrap')) listEl.style.display = 'none'; };
+        document.addEventListener('click', outside);
+        // 弹窗关闭时解绑点外监听（overlay remove 后即失效）
+        const obs = new MutationObserver(() => {
+          if (!document.body.contains(inp)) { document.removeEventListener('click', outside); obs.disconnect(); }
+        });
+        obs.observe(document.body, { childList: true, subtree: true });
+      }
+    })();
   }
 
   async function priceHistory(scope, id) {

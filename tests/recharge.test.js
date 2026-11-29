@@ -400,3 +400,64 @@ test('常规仓共享额度池（pool）：懒创建虚拟行 + 手填价回写�
   assert.equal(svc.listCustomers(d, { q: '甲' }).data.length, 1);
   d.close();
 });
+
+test('客户快递配置按客户分组（grouped）：合并/多价/排除共享额度/快递筛选 + updateLink 改快递名', () => {
+  const d = freshDb();
+  require('../src/db/migrateRecharge').run(d);
+  const svc = require('../src/services/recharge');
+  const user = { user_id: 1, display_name: 'admin' };
+  // 客户1 配两个快递不同价（多价）；客户2 配一个快递；客户1 还有一条 pool 虚拟行（聚合必须排除）
+  svc.createLink(d, { customer_id: 1, carrier: '中通', current_price: 2 }, 'admin');
+  svc.createLink(d, { customer_id: 1, carrier: '申通', current_price: 3 }, 'admin');
+  svc.createLink(d, { customer_id: 2, carrier: '中通', current_price: 2 }, 'admin');
+  const poolRec = svc.createRecord(d, { scope: 'customer', pool: '1', customer_id: 1,
+    waybill_count: 10, unit_price: '0.5', recharge_time: '2026-11-28 09:00' }, null, user);
+  // pool 虚拟行的 link_id
+  const poolLink = d.prepare(`SELECT link_id FROM rc_customer_carriers WHERE carrier='共享额度' AND customer_id=1`).get();
+  // ① 分组合并：客户1 一行 carriers='中通,申通'、多价 null、排除共享额度
+  const g = svc.listLinks(d, { grouped: '1', page: 1, pageSize: 20 });
+  assert.equal(g.total, 2, '两个客户两组（pool 虚拟行被排除）');
+  const g1 = g.data.find((x) => x.customer_id === 1);
+  assert.equal(g1.link_count, 2, '客户1 两行明细（不含共享额度）');
+  assert.ok(g1.carriers.includes('中通') && g1.carriers.includes('申通'), 'carriers 逗号拼接');
+  assert.equal(g1.unit_price, null, '2≠3 → 多价 null');
+  const g2 = g.data.find((x) => x.customer_id === 2);
+  assert.equal(g2.unit_price, 2, '单快递一致显值');
+  assert.equal(g2.links.length, 1);
+  assert.equal(g2.links[0].price_history_count, 1, '批内明细带变更次数（createLink 建档留 1 条初始历史）');
+  svc.updateLink(d, g2.links[0].link_id, { carrier: '中通', current_price: 2.5, remark: '' }, 'admin');
+  const g2b = svc.listLinks(d, { grouped: '1' }).data.find((x) => x.customer_id === 2);
+  assert.equal(g2b.links[0].price_history_count, 2, '调价后变更次数=2');
+  // ② 快递筛选：carrier=中通 → 客户1+客户2 都命中；carrier=申通 → 仅客户1
+  assert.equal(svc.listLinks(d, { grouped: '1', carrier: '中通' }).total, 2);
+  assert.equal(svc.listLinks(d, { grouped: '1', carrier: '申通' }).total, 1);
+  // ③ 客户名模糊筛选
+  assert.equal(svc.listLinks(d, { grouped: '1', q: '不存在的客户' }).total, 0);
+  // ④ 分页：pageSize 最小钳制 5（2 客户一页装下），total=2；page=2 → 空页
+  const pg = svc.listLinks(d, { grouped: '1', page: 1, pageSize: 5 });
+  assert.equal(pg.data.length, 2);
+  assert.equal(pg.total, 2);
+  assert.equal(svc.listLinks(d, { grouped: '1', page: 2, pageSize: 5 }).data.length, 0);
+  // ⑤ updateLink 改快递名：改名成功 + 同客户唯一冲突 + 价格历史/关联不断链
+  const lk = d.prepare(`SELECT * FROM rc_customer_carriers WHERE customer_id=1 AND carrier='中通'`).get();
+  const ret = svc.updateLink(d, lk.link_id, { carrier: '圆通', current_price: 2, remark: lk.remark }, 'admin');
+  assert.equal(ret.carrier_changed, true, '返回 carrier_changed');
+  const renamed = d.prepare(`SELECT carrier FROM rc_customer_carriers WHERE link_id=?`).get(lk.link_id);
+  assert.equal(renamed.carrier, '圆通');
+  // 自身传同名 carrier（非空但 === 旧值）→ 不触发改名分支，正常保存
+  svc.updateLink(d, lk.link_id, { carrier: '圆通', current_price: 2, remark: '' }, 'admin');
+  assert.throws(() => svc.updateLink(d, lk.link_id, { carrier: '申通', current_price: 2, remark: '' }, 'admin'),
+    /已存在/, '同客户下改成已有快递名 → 唯一性冲突');
+  // 改名不影响充值记录关联（按 link_id）；改名本身不新增价格历史（档案初始 1 条不变）
+  assert.equal(d.prepare(`SELECT COUNT(*) c FROM rc_customer_price_history WHERE link_id=?`).get(lk.link_id).c, 1,
+    '只改名不动价格历史（初始建档 1 条）');
+  const cnt = svc.createRecord(d, { scope: 'customer', link_id: lk.link_id, waybill_count: 10,
+    recharge_time: '2026-11-28 10:00' }, null, user);
+  const cntRow = d.prepare(`SELECT link_id,carrier FROM rc_recharge_records WHERE record_id=?`).get(cnt.record_id);
+  assert.equal(cntRow.link_id, lk.link_id, '改名后充值仍落同一 link_id');
+  assert.equal(cntRow.carrier, '圆通', '流水快照 carrier 落新名');
+  // grouped 结果同步更新（改名后聚合 carriers 变化）
+  const gAfter = svc.listLinks(d, { grouped: '1' }).data.find((x) => x.customer_id === 1);
+  assert.ok(gAfter.carriers.includes('圆通'), '聚合 carriers 含新名');
+  d.close();
+});

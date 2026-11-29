@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=245'; // 2026-11-29 → 客户充值仓库化：仓库 chips+客户搜索（常规仓=共享额度池 pool；共享单号=卡内快递下拉）
+  const BUILD_VERSION = 'v=246'; // 2026-11-29 → 客户快递配置深度重构：列表按客户分组合并（多价标记/明细弹窗/＋新增该客户快递）+ 表单客户搜索/快递下拉（companies+历史值兼容）
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

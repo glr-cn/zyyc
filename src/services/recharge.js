@@ -297,19 +297,65 @@ function listCustomers(db, query) {
   })), total: rows.length };
 }
 function listLinks(db, query) {
-  const q = clean(query.q);
-  const customerId = clean(query.customer_id);
+  const q = query || {};
+  // ★ grouped=1：按客户维度合并（m05229 拍板）——一客户一行，快递名逗号拼接，
+  //   单价一致显值否则 null（前端显示「多价」）；排除 pool 虚拟行「共享额度」。
+  if (clean(q.grouped) === '1') return listLinksGrouped(db, q);
+  const qc = clean(q.q);
+  const customerId = clean(q.customer_id);
   const where = ['l.is_deleted=0'];
   const params = [];
   if (customerId) { where.push('l.customer_id=?'); params.push(customerId); }
-  if (q) {
+  if (qc) {
     where.push('(l.customer_name LIKE ? ESCAPE char(92) OR l.carrier LIKE ? ESCAPE char(92))');
-    const like = '%' + escLike(q) + '%'; params.push(like, like);
+    const like = '%' + escLike(qc) + '%'; params.push(like, like);
   }
   const rows = db.prepare(`SELECT l.* FROM ${TABLE_LINK} l WHERE ${where.join(' AND ')}
     ORDER BY l.customer_name, l.carrier`).all(...params);
   const cH = db.prepare(`SELECT COUNT(*) c FROM ${TABLE_CUST_PH} WHERE link_id=?`);
   return { data: rows.map((r) => ({ ...r, price_history_count: cH.get(r.link_id).c })), total: rows.length };
+}
+
+// 按客户聚合的配置列表（分页）：两段式——①分页取客户 ②捞批内明细
+function listLinksGrouped(db, q) {
+  const qc = clean(q.q);
+  const carrier = clean(q.carrier);
+  const where = ["l.is_deleted=0", "l.carrier != '" + POOL_CARRIER + "'"];
+  const params = [];
+  if (qc) { where.push('l.customer_name LIKE ? ESCAPE char(92)'); params.push('%' + escLike(qc) + '%'); }
+  // 快递筛选：客户包含选中快递即展示（link_id IN 子查询，与明细自联）
+  if (carrier) {
+    where.push(`l.link_id IN (SELECT link_id FROM ${TABLE_LINK} WHERE is_deleted=0 AND carrier=?)`);
+    params.push(carrier);
+  }
+  const wSql = where.join(' AND ');
+  const total = db.prepare(`SELECT COUNT(DISTINCT l.customer_id) c FROM ${TABLE_LINK} l WHERE ${wSql}`).get(...params).c;
+  const page = Math.max(1, Number(q.page) || 1);
+  const pageSize = Math.min(100, Math.max(5, Number(q.pageSize) || 20));
+  // GROUP_CONCAT 数字列需 CAST AS TEXT（用户执行要求：carrier 类型转换）
+  const rows = db.prepare(`SELECT l.customer_id,
+      MAX(l.customer_name) customer_name,
+      GROUP_CONCAT(CAST(l.carrier AS TEXT), ',') carriers,
+      GROUP_CONCAT(l.link_id) link_ids,
+      COUNT(*) n,
+      CASE WHEN MIN(l.current_price)=MAX(l.current_price) THEN MIN(l.current_price) ELSE NULL END unit_price
+    FROM ${TABLE_LINK} l WHERE ${wSql}
+    GROUP BY l.customer_id ORDER BY customer_name LIMIT ? OFFSET ?`)
+    .all(...params, pageSize, (page - 1) * pageSize);
+  // ② 批内明细（含变更次数），内存组装 records[] 免二次请求（pool 虚拟行同查询排除）
+  const detail = db.prepare(`SELECT l.*, (SELECT COUNT(*) FROM ${TABLE_CUST_PH} h WHERE h.link_id=l.link_id) price_history_count
+    FROM ${TABLE_LINK} l WHERE l.customer_id=? AND l.is_deleted=0 AND l.carrier != '` + POOL_CARRIER + `' ORDER BY l.carrier`);
+  const data = rows.map((r) => {
+    const links = detail.all(r.customer_id);
+    const prices = links.map((x) => x.current_price);
+    return {
+      customer_id: r.customer_id, customer_name: r.customer_name,
+      carriers: r.carriers, link_ids: r.link_ids, link_count: r.n,
+      unit_price: prices.every((p) => p === prices[0]) ? prices[0] : null,
+      links,
+    };
+  });
+  return { data, rows: data, total, page, pageSize };
 }
 function createLink(db, body, operator) {
   const customerId = Number(body.customer_id);
@@ -330,9 +376,21 @@ function createLink(db, body, operator) {
 function updateLink(db, id, body, operator) {
   const old = db.prepare(`SELECT * FROM ${TABLE_LINK} WHERE link_id=? AND is_deleted=0`).get(id);
   if (!old) { const e = new Error('客户快递配置不存在'); e.code = 404; throw e; }
+  // ★ m05229 拍板：允许修改快递名称（财务配错直接改，不必删了重建断链）
+  const newCarrier = clean(body.carrier);
+  if (newCarrier && newCarrier !== old.carrier) {
+    // 唯一性：同客户下不能有两个同名快递（友好提示）
+    const dup = db.prepare(`SELECT 1 FROM ${TABLE_LINK} WHERE customer_id=? AND carrier=? AND link_id!=? AND is_deleted=0`)
+      .get(old.customer_id, newCarrier, id);
+    if (dup) throw new Error('该客户下已存在快递「' + newCarrier + '」，请勿重复配置');
+  }
   const p = round4(parsePositive(body.current_price, '当前充值单价'));
   db.exec('BEGIN');
   try {
+    // 改名只更新 carrier 与 customer_name 快照无关（link_id 是充值/领用/月报的关联键，改名不断链）
+    if (newCarrier && newCarrier !== old.carrier) {
+      db.prepare(`UPDATE ${TABLE_LINK} SET carrier=? WHERE link_id=?`).run(newCarrier, id);
+    }
     db.prepare(`UPDATE ${TABLE_LINK} SET remark=?,updated_at=datetime('now','localtime') WHERE link_id=?`)
       .run(clean(body.remark), id);
     if (p !== old.current_price) {
@@ -342,7 +400,7 @@ function updateLink(db, id, body, operator) {
     }
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
-  return { price_changed: p !== old.current_price, before: old };
+  return { price_changed: p !== old.current_price, carrier_changed: !!(newCarrier && newCarrier !== old.carrier), before: old };
 }
 function deleteLink(db, id) {
   const old = db.prepare(`SELECT * FROM ${TABLE_LINK} WHERE link_id=? AND is_deleted=0`).get(id);
@@ -910,7 +968,7 @@ module.exports = {
   listShops, createShop, updateShop, deleteShop,
   listCompanies, createCompany, updateCompany, deleteCompany, companyHistory,
   sanitizeShopIds, replaceCompanyShops, listCompanyShops,
-  listCustomers, listLinks, createLink, updateLink, deleteLink, linkHistory,
+  listCustomers, listLinks, listLinksGrouped, createLink, updateLink, deleteLink, linkHistory,
   queryRecords, queryRecordsGrouped, getRecord, readImage, createRecord, updateRecord,
   markRecordDeleted, markBatchDeleted,
   queryIssues, getIssue, getRemaining, createIssue, updateIssue, markIssueDeleted,
