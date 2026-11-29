@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=234'; // 2026-11-29 → 订单导入(新)红字修复：orders-module/oih/pagination 全部裸 DOM 访问加判空兜底
+  const BUILD_VERSION = 'v=235'; // 2026-11-29 → 充值记录页红字修复：主Tab切换 #rcPaneExpress/#rcPaneCustomer 判空兜底 + 快捷卡重复 id 按钮拆分
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

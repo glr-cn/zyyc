@@ -157,8 +157,8 @@
         + '<button id="expExport" class="ghost">导出 Excel</button>'
         + '</div></div>'
         + '<div class="rc-card"><div class="rc-card-title">🎯 选择快递公司 <span class="hint">点击快递公司即展开录入卡（再点收起）；右上角可维护平台店铺 / 快递公司</span>'
-        + '<button id="expAddPlatform" class="ghost" style="margin-left:auto">🏪 平台与店铺</button>'
-        + '<button id="expAddCompany" class="ghost" style="margin-left:6px">⚙️ 快递公司</button></div>'
+        + '<button id="expAddPlatformSub" class="ghost" style="margin-left:auto">🏪 平台与店铺</button>'
+        + '<button id="expAddCompanySub" class="ghost" style="margin-left:6px">⚙️ 快递公司</button></div>'
         + '<div class="rc-chips" id="expQuickChips"></div></div>'
         + '<div id="rcInlineForm"></div>'
         + '<div class="rc-card"><div class="rc-card-title">查询筛选</div>'
@@ -184,6 +184,9 @@
     function bind() {
       $(hostEl, 'expAddPlatform').onclick = () => platformManager();
       $(hostEl, 'expAddCompany').onclick = () => companyManager();
+      // ★ 快捷卡标题上的第二组维护按钮（原与 toolbar 重复 id，querySelector 只绑到第一个，第二组点了没反应）
+      const subPf = $(hostEl, 'expAddPlatformSub'); if (subPf) subPf.onclick = () => platformManager();
+      const subMg = $(hostEl, 'expAddCompanySub'); if (subMg) subMg.onclick = () => companyManager();
       // ★ 快捷选择 chips → 即点即录（2026-11-29 极简流程）：点公司 chip 高亮并直接展开批量录入卡；
       //   再点同一 chip 收起录入卡；点其他 chip 录入卡切换到该公司
       const expQuick = $(hostEl, 'expQuickChips');
@@ -1789,8 +1792,12 @@
       t.onclick = () => {
         activeTab = t.dataset.main;
         host.querySelectorAll('.rc-maintabs .tab').forEach((x) => x.classList.toggle('active', x === t));
-        host.querySelector('#rcPaneExpress').style.display = activeTab === 'express' ? 'block' : 'none';
-        host.querySelector('#rcPaneCustomer').style.display = activeTab === 'customer' ? 'block' : 'none';
+        // ★ 判空兜底（2026-11-29 充值记录页红字 null.style）：keep-alive 悬空闭包下
+        //   host 面板可能已被重建/移除，querySelector 返回 null 时不得再点 .style
+        const paneE = host.querySelector('#rcPaneExpress');
+        const paneC = host.querySelector('#rcPaneCustomer');
+        if (paneE) paneE.style.display = activeTab === 'express' ? 'block' : 'none';
+        if (paneC) paneC.style.display = activeTab === 'customer' ? 'block' : 'none';
         if (activeTab === 'customer') {
           Promise.all([API.get(BASE + '/customers'), API.get(BASE + '/links')]).then(([c, l]) => {
             window.__rcCustomers = c.data || []; window.__rcLinks = l.data || [];
