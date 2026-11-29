@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=237'; // 2026-11-29 → 充值记录页即选即搜改造：去查询按钮/select change+400ms防抖实时刷新/去筛选大标题数据工具栏/空状态贴紧工具栏
+  const BUILD_VERSION = 'v=238'; // 2026-11-29 → 凭证图防缓存：imgUrl() 时间戳参数 + 后端 Cache-Control no-store（裂图复发=旧 JSON 坏图被浏览器 max-age=3600 缓存）
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

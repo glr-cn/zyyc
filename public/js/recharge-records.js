@@ -26,6 +26,10 @@
   }
   // 金额统一 1 位小数（行金额/合计/流水金额列/月报金额/toast，2026-11-29 财务口径）
   function amt(x) { const n = Number(x); return isFinite(n) ? n.toFixed(1) : '0.0'; }
+  // ★ 凭证图 URL 统一走这里：追加时间戳防缓存（2026-11-29 裂图复发——后端 c22ed47 修复前
+  //   的 JSON 坏图被浏览器按 max-age=3600 缓存，修复后同一 URL 仍读缓存坏图）。
+  //   每次打开列表/弹窗都生成新 URL，配合后端 Cache-Control: no-store 双保险。
+  function imgUrl(recordId) { return BASE + '/image/' + recordId + '?t=' + Date.now(); }
   function nowLocal() {
     const d = new Date();
     const pad = (x) => String(x).padStart(2, '0');
@@ -459,7 +463,7 @@
               + '<td class="num">¥' + amt(x.amount) + '</td>'
               + '<td class="num">¥' + num(x.unit_price, 4) + '</td>'
               + '<td class="num">' + x.waybill_count + '</td>'
-              + '<td>' + (x.image_mime ? '<img class="rc-thumb" src="' + BASE + '/image/' + x.record_id + '" data-full="' + BASE + '/image/' + x.record_id + '" alt="截图">' : '—') + '</td>'
+              + '<td>' + (x.image_mime ? '<img class="rc-thumb" src="' + imgUrl(x.record_id) + '" data-full="' + imgUrl(x.record_id) + '" alt="截图">' : '—') + '</td>'
               + '<td>' + esc(x.remark) + '</td>'
               + '<td>' + esc(x.created_by) + '</td>'
               + '<td class="ops"><button class="mini" data-rec="' + x.record_id + '">编辑</button>'
@@ -782,7 +786,7 @@
               + '<td>' + esc(x.recharge_time) + '</td><td>' + esc(x.customer_name) + '</td><td>' + esc(x.carrier) + '</td>'
               + '<td class="num">¥' + amt(x.amount) + '</td><td class="num">¥' + num(x.unit_price, 4) + '</td>'
               + '<td class="num">' + x.waybill_count + '</td>'
-              + '<td>' + (x.image_mime ? '<img class="rc-thumb" src="' + BASE + '/image/' + x.record_id + '" data-full="' + BASE + '/image/' + x.record_id + '" alt="截图">' : '—') + '</td>'
+              + '<td>' + (x.image_mime ? '<img class="rc-thumb" src="' + imgUrl(x.record_id) + '" data-full="' + imgUrl(x.record_id) + '" alt="截图">' : '—') + '</td>'
               + '<td>' + esc(x.remark) + '</td>'
               + '<td class="ops"><button class="mini" data-rec="' + x.record_id + '">编辑</button>'
               + (x.image_mime ? '<button class="mini" data-view="' + x.record_id + '">查看凭证图</button>' : '')
@@ -924,7 +928,7 @@
       b.onclick = () => delConfirm('该充值记录（将进入回收站，可恢复）', BASE + '/records/' + b.dataset.del, refresh);
     });
     box.querySelectorAll('button[data-view]').forEach((b) => {
-      b.onclick = () => viewImage(BASE + '/image/' + b.dataset.view);
+      b.onclick = () => viewImage(imgUrl(b.dataset.view));
     });
     box.querySelectorAll('img.rc-thumb').forEach((img) => {
       img.onclick = () => viewImage(img.dataset.full);
@@ -1069,7 +1073,7 @@
       const selId = isCustomer ? 'f_link' : 'f_company';
       const selLabel = isCustomer ? '客户+快递 *' : '快递公司 *';
       let imgHtml = '';
-      if (rec && rec.image_mime) imgHtml = '<div class="hint full"><img class="rc-thumb" src="' + BASE + '/image/' + rec.record_id + '" alt="当前截图"> 当前截图（上传/粘贴/拖入新图将替换）</div>';
+      if (rec && rec.image_mime) imgHtml = '<div class="hint full"><img class="rc-thumb" src="' + imgUrl(rec.record_id) + '" alt="当前截图"> 当前截图（上传/粘贴/拖入新图将替换）</div>';
 
       const dropzoneHtml = '<div class="rc-dropzone full" id="f_dropzone">'
         + '<div class="rc-dz-icon">📎</div>'

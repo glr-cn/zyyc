@@ -205,9 +205,15 @@ router.get('/records', (req, res) => {
 router.get('/image/:id', (req, res) => {
   try {
     const row = svc.readImage(db, Number(req.params.id));
-    res.set('Content-Type', row.image_mime || 'application/octet-stream');
-    res.set('Cache-Control', 'private, max-age=3600');
-    // ★ 必须包成 Buffer 再 send（2026-11-29 线上裂图事故）：
+    // ★ Content-Type 双保险：显式 setHeader（res.set 内部也是 setHeader，这里按用户要求
+    //   写明，mime 取自入库时校验过的 image_mime，杜绝 default charset/类型误判）
+    res.setHeader('Content-Type', row.image_mime || 'application/octet-stream');
+    // ★ 2026-11-29 裂图复发排查结论：后端二进制修复（c22ed47）本身有效，但旧坏图
+    //   （JSON 体）已被浏览器按 max-age=3600 缓存——同一 URL 一小时内继续读缓存。
+    //   改为 no-store 彻底禁缓存，前端 imgUrl() 同时追加时间戳双保险。
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Pragma', 'no-cache');
+    // ★ 必须包成 Buffer 再 send（2026-11-29 裂图事故）：
     //   原生 node:sqlite 驱动返回 BLOB 为 Uint8Array，Express4 res.send 只认 Buffer，
     //   遇到 Uint8Array 会走 res.json() 把二进制序列化成 {"0":137,"1":80,...} 的 JSON
     //   ——前端 <img> 收到 JSON 直接裂图。wasm 驱动返回 Buffer 所以 E2E 一直没暴露。
