@@ -104,7 +104,7 @@
       // ★ 截图缩略图调大（用户 2026-11-29：预览要能看清单据金额），列表与表单预览共用
       '.rc-thumb{width:72px;height:72px;object-fit:cover;border-radius:6px;cursor:zoom-in;border:1px solid var(--line);}',
       '.rc-subtabs{margin-bottom:10px;}',
-      '.mg-toolbar{display:flex;justify-content:flex-end;margin-bottom:10px;}',
+      '.mg-toolbar{display:flex;justify-content:flex-end;margin-bottom:10px;gap:8px;align-items:center;flex-wrap:wrap;}',
       // ★ 2026-11-29 录入状态强反馈（用户痛点：展开后界面变化不明显看漏）——
       //   更深浅蓝底 + 左侧 3px 强调边 + 外阴影；配合 .rc-entering 闪烁红点 Badge
       '.rc-inline-card{background:#e8f1ff;border:1px solid #91caff;border-left:3px solid #1890ff;border-radius:10px;padding:14px 14px 10px;margin:0 0 10px;box-shadow:0 2px 12px rgba(24,144,255,.18);}',
@@ -136,6 +136,13 @@
       '.rc-sep{border:none;border-top:1px solid var(--line);margin:10px 0;}',
       '.rc-multi-price{color:#fa8c16;font-weight:600;}',
       'td.num b{font-size:13px;}',
+      // ★ m05402 客户快递明细弹窗排版：表头不换行/列宽分配/操作按钮横排
+      '.lgd-table{table-layout:fixed;width:100%;}',
+      '.lgd-table th{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:8px 10px;}',
+      '.lgd-table td{vertical-align:middle;padding:8px 10px;word-break:break-all;}',
+      '.lgd-table .lgd-carry{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;}',
+      '.lgd-table .lgd-ops{white-space:nowrap;text-align:left;}',
+      '.lgd-table .lgd-ops .mini{display:inline-block;margin-right:8px;flex:0 0 auto;}',
       // ★ 2026-11-29 即选即搜改造：筛选区=数据工具栏（贴表头，去大标题）；分隔线贴近表格
       '.rc-toolbar{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px;}',
       '.rc-toolbar .rc-sep{width:100%;margin:4px 0 8px;}',
@@ -902,18 +909,22 @@
       }
 
       // 单客户的快递明细弹窗：在此编辑/删除具体某条，或直接给该客户新增快递
+      // ★ m05402：重写排版——modal 加宽 860px；表格列宽分配+表头不换行；操作按钮横排
       function linkGroupDetail(g) {
         const dEl = document.createElement('div');
         dEl.className = 'modal-overlay';
-        dEl.innerHTML = '<div class="modal" style="display:block;max-width:720px">'
+        dEl.innerHTML = '<div class="modal" style="display:block;max-width:860px;width:92%">'
           + '<div class="modal-head"><span>👤 ' + esc(g.customer_name) + ' · 快递明细（' + g.links.length + ' 条）</span><button class="modal-x">×</button></div>'
-          + '<div class="modal-body"><table class="grid"><thead><tr><th>快递</th><th class="num">当前单价</th><th class="num">变更次数</th><th>备注</th><th style="width:190px" class="ops-head">操作</th></tr></thead><tbody>'
+          + '<div class="modal-body"><table class="grid lgd-table"><thead><tr>'
+          + '<th style="width:22%">快递</th><th style="width:14%" class="num">当前单价</th>'
+          + '<th style="width:12%" class="num">变更次数</th><th style="width:22%">备注</th>'
+          + '<th style="width:30%" class="ops-head">操作</th></tr></thead><tbody>'
           + g.links.map((l) => '<tr>'
-            + '<td>' + esc(l.carrier) + '</td>'
+            + '<td class="lgd-carry">' + esc(l.carrier) + '</td>'
             + '<td class="num">¥' + num(l.current_price, 4) + '</td>'
             + '<td class="num">' + l.price_history_count + '</td>'
             + '<td>' + esc(l.remark) + '</td>'
-            + '<td class="ops"><button class="mini" data-ed="' + l.link_id + '">编辑</button>'
+            + '<td class="ops lgd-ops"><button class="mini" data-ed="' + l.link_id + '">编辑</button>'
             + '<button class="mini" data-hs="' + l.link_id + '">单价历史</button>'
             + '<button class="mini danger" data-dd="' + l.link_id + '">删除</button></td>'
             + '</tr>').join('') + '</tbody></table></div>'
@@ -1272,7 +1283,7 @@
         + '<div class="rc-cus-list" id="lm_cus_list" style="display:none"></div>'
         + '</div></div>')
       + field('快递名称 *', '<select id="f_carrier"><option value="">加载中…</option></select>')
-      + field('当前充值单价 *', '<input id="f_price" type="number" step="0.0001" min="0.0001" value="' + (l ? l.current_price : '') + '">')
+      + field('当前充值单价 *', '<input id="f_price" type="number" step="0.0001" min="0.0001" value="' + (l ? l.current_price : '') + '" placeholder="' + (l ? '' : '请输入客户专属单价') + '">')
       + '<div class="hint full">同一客户下每个快递独立单价；修改单价实时生效，历史不重算。</div>'
       + field('备注', '<textarea id="f_remark">' + esc(l ? l.remark : '') + '</textarea>'),
       async (el) => {
@@ -1311,12 +1322,8 @@
           sel.innerHTML = opts.join('');
           if (l && l.carrier) sel.value = l.carrier; // 编辑态回显（含历史值）
         }
-        // 选中快递自动带出公司当前价做默认（仅历史值没有对应价）
-        if (sel) sel.onchange = () => {
-          const c = (cr.data || []).find((x) => x.company_name === sel.value);
-          const priceEl = document.getElementById('f_price');
-          if (c && priceEl && !priceEl.value) priceEl.value = c.current_price;
-        };
+        // ★ m05402：新增时不自动带价——客户专属价由财务主动填写（编辑态正常回显原价）
+        if (sel) sel.onchange = () => { /* 单价留空给财务填写，不自动带入公司价 */ };
       } catch (e) {
         const sel = document.getElementById('f_carrier');
         if (sel) sel.innerHTML = '<option value="">加载失败，请刷新重试</option>';

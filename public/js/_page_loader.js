@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=246'; // 2026-11-29 → 客户快递配置深度重构：列表按客户分组合并（多价标记/明细弹窗/＋新增该客户快递）+ 表单客户搜索/快递下拉（companies+历史值兼容）
+  const BUILD_VERSION = 'v=247'; // 2026-11-29 → 明细弹窗排版修复（lgd-table 表头不换行/操作横排/加宽 860px）+ 新增配置不自动带价（客户专属价由财务填写）
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {
