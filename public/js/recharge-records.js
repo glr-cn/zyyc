@@ -88,7 +88,8 @@
       '.rc-empty-hint{font-size:13px;color:var(--muted);}',
       '.rc-ops{white-space:nowrap;}',
       '.rc-ops button{margin-right:5px;}',
-      '.rc-thumb{width:38px;height:38px;object-fit:cover;border-radius:4px;cursor:zoom-in;border:1px solid var(--line);}',
+      // ★ 截图缩略图调大（用户 2026-11-29：预览要能看清单据金额），列表与表单预览共用
+      '.rc-thumb{width:72px;height:72px;object-fit:cover;border-radius:6px;cursor:zoom-in;border:1px solid var(--line);}',
       '.rc-subtabs{margin-bottom:14px;}',
       '.mg-toolbar{display:flex;justify-content:flex-end;margin-bottom:10px;}',
       '.rc-inline-card{background:#f0f7ff;border:1px solid #bfdcf5;border-radius:10px;padding:16px 16px 12px;margin:0 0 14px;}',
@@ -105,11 +106,17 @@
       '.rc-chip:hover{border-color:var(--primary);}',
       '.rc-chip.active{border-color:var(--primary);background:var(--primary);color:#fff;font-weight:600;}',
       '.rc-chip .rc-chip-price{opacity:.75;font-size:12px;margin-left:4px;}',
-      '.rc-dropzone{margin-top:6px;padding:16px 12px;border:2px dashed var(--line);border-radius:8px;text-align:center;color:var(--muted);font-size:13px;cursor:pointer;transition:all .15s;background:#fafbfc;}',
+      // ★ 上传区矮横条（用户 2026-11-29：原虚线框太高浪费屏幕空间；提示居中，高约 80px）
+      '.rc-dropzone{margin-top:6px;padding:14px 12px;border:2px dashed var(--line);border-radius:8px;text-align:center;color:var(--muted);font-size:13px;cursor:pointer;transition:all .15s;background:#fafbfc;min-height:80px;display:flex;flex-direction:column;justify-content:center;box-sizing:border-box;}',
       '.rc-dropzone:hover{border-color:var(--primary);color:var(--primary);}',
       '.rc-dropzone.dragover{border-color:var(--primary);background:#f0f6ff;color:var(--primary);border-style:solid;}',
-      '.rc-dropzone .rc-dz-icon{font-size:22px;margin-bottom:6px;}',
-      '.rc-dropzone .rc-dz-main{color:var(--text);margin-bottom:3px;}',
+      '.rc-dropzone .rc-dz-icon{font-size:18px;line-height:1;margin-bottom:4px;}',
+      '.rc-dropzone .rc-dz-main{color:var(--text);margin:0;}',
+      '.rc-dropzone .rc-dz-sub{font-size:12px;opacity:.8;margin-top:2px;}',
+      // ★ 数据面板分隔线（查询筛选 ↑ / 数据列表 ↓ 合并在同一卡片内）
+      '.rc-sep{border:none;border-top:1px solid var(--line);margin:12px 0;}',
+      // ★ 数据面板内的列表标题去掉卡片默认下边距（压缩标题与表格间距）
+      '.rc-card .rc-card-title{margin-bottom:12px;}',
       // ★ 批量录入（快递充值按店铺拆分）：行网格 + 行头 + 合计区
       '.rc-batch-head,.rc-batch-row{display:grid;grid-template-columns:minmax(150px,1.6fr) minmax(110px,1fr) minmax(110px,1fr) minmax(120px,1fr) 34px;gap:8px;align-items:center;}',
       '.rc-batch-head{font-size:12px;color:var(--muted);padding:0 2px 4px;}',
@@ -161,8 +168,10 @@
         + '<label>充值时间 <span class="drp-wrap" id="expDrpSlot"></span></label>'
         + '<label>关键字 <input id="expFQ" placeholder="公司/备注"></label>'
         + '<button id="expSearch" class="primary">查询</button><button id="expReset" class="ghost">重置</button>'
-        + '</div></div>'
-        + '<div class="rc-card"><div class="rc-card-title">充值记录 <span class="hint" id="expCount"></span></div>'
+        + '</div>'
+        // ★ 查询筛选与数据列表合并为同一数据面板卡片（用户 2026-11-29：两张卡割裂感强）
+        + '<hr class="rc-sep">'
+        + '<div class="rc-card-title" style="margin-bottom:8px">充值记录 <span class="hint" id="expCount"></span></div>'
         + '<div id="expRecords"></div></div>';
       bind();
       if (drp && drp.destroy) drp.destroy();
@@ -489,9 +498,11 @@
         + '<label>充值时间 <span class="drp-wrap" id="cusDrpSlot"></span></label>'
         + '<label>关键字 <input id="cusFQ" placeholder="客户/快递/备注"></label>'
         + '<button id="cusSearch" class="primary">查询</button><button id="cusReset" class="ghost">重置</button>'
-        + '</div></div>'
+        + '</div>'
         + '<div id="rcInlineFormCus"></div>'
-        + '<div class="rc-card"><div class="rc-card-title">客户充值记录 <span class="hint" id="cusCount"></span></div><div id="cusRecords"></div></div>'
+        // ★ 查询筛选与数据列表合并为同一数据面板卡片
+        + '<hr class="rc-sep">'
+        + '<div class="rc-card-title" style="margin-bottom:8px">客户充值记录 <span class="hint" id="cusCount"></span></div><div id="cusRecords"></div></div>'
         + '</div>'
         + '<div id="cusSubIssue" class="rc-panel" style="display:none;">'
         + '<div class="rc-card"><div class="rc-card-title">查询筛选</div><div class="rc-filter">'
@@ -500,16 +511,20 @@
         + '<label>领用时间 <span class="drp-wrap" id="issDrpSlot"></span></label>'
         + '<button id="issSearch" class="primary">查询</button><button id="issReset" class="ghost">重置</button>'
         + '<button id="issExport" class="ghost">导出</button>'
-        + '</div></div>'
-        + '<div class="rc-card"><div class="rc-card-title">面单领用记录 <span class="hint" id="issCount"></span></div><div id="cusIssues"></div></div>'
+        + '</div>'
+        // ★ 合并为同一数据面板卡片
+        + '<hr class="rc-sep">'
+        + '<div class="rc-card-title" style="margin-bottom:8px">面单领用记录 <span class="hint" id="issCount"></span></div><div id="cusIssues"></div></div>'
         + '</div>'
         + '<div id="cusSubStock" class="rc-panel" style="display:none;">'
         + '<div class="rc-card"><div class="rc-card-title">查询筛选</div><div class="rc-filter">'
         + '<label>客户 <select id="stkFCustomer"><option value="">全部</option></select></label>'
         + '<label>快递 <input id="stkFCarrier" placeholder="快递名称"></label>'
         + '<button id="stkSearch" class="primary">查询</button><button id="stkExport" class="ghost">导出库存统计</button>'
-        + '</div></div>'
-        + '<div class="rc-card"><div class="rc-card-title">库存统计（客户 + 快递） <span class="hint">实时汇总：累计充值 − 累计领用</span></div><div id="cusStock"></div></div>'
+        + '</div>'
+        // ★ 合并为同一数据面板卡片
+        + '<hr class="rc-sep">'
+        + '<div class="rc-card-title" style="margin-bottom:8px">库存统计（客户 + 快递） <span class="hint">实时汇总：累计充值 − 累计领用</span></div><div id="cusStock"></div></div>'
         + '<div class="rc-card"><div class="rc-card-title">📅 按月对账报表 <span class="hint">财务结账：期初结余 / 本月充值 / 本月领用 / 期末结余</span></div>'
         + '<div class="rc-filter">'
         + '<label>对账月份 <input id="mnMonth" type="month" value="' + (sub.monthly.month || '') + '"></label>'
@@ -1009,7 +1024,7 @@
       const dropzoneHtml = '<div class="rc-dropzone full" id="f_dropzone">'
         + '<div class="rc-dz-icon">📎</div>'
         + '<div class="rc-dz-main">点击选择文件，或将图片<b>拖拽至此</b>，或按 <b>Ctrl+V</b> 粘贴</div>'
-        + '<div style="font-size:12px;opacity:.8">支持 JPG / PNG / GIF / WEBP / BMP，≤ 5MB</div>'
+        + '<div class="rc-dz-sub">支持 JPG / PNG / GIF / WEBP / BMP，≤ 5MB</div>'
         + '</div>';
 
       const el = document.createElement('div');
@@ -1231,7 +1246,7 @@
       const dropzoneHtml = '<div class="rc-dropzone full" id="f_dropzone">'
         + '<div class="rc-dz-icon">📎</div>'
         + '<div class="rc-dz-main">点击选择文件，或将图片<b>拖拽至此</b>，或按 <b>Ctrl+V</b> 粘贴</div>'
-        + '<div style="font-size:12px;opacity:.8">支持 JPG / PNG / GIF / WEBP / BMP，≤ 5MB</div>'
+        + '<div class="rc-dz-sub">支持 JPG / PNG / GIF / WEBP / BMP，≤ 5MB</div>'
         + '</div>';
       container.innerHTML = '<div class="rc-inline-card">'
         + '<div class="rc-card-title">📝 录入充值 · ' + scopeName + '<button class="close" type="button" id="rcInlineClose" style="margin-left:auto">×</button></div>'
@@ -1409,6 +1424,10 @@
   function loadRecordsFor(scope) {
     if (scope === 'customer' && customerReload) customerReload();
     else if (expressReload) expressReload();
+    // ★ 保存后平滑滚动到流水列表顶部（用户 2026-11-29：录入卡在上方，保存后卡收起，
+    //   视口停在原处看不见新记录，容易误以为没存进去）
+    const pane = scope === 'customer' ? $(host, 'cusRecords') : $(host, 'expRecords');
+    if (pane) setTimeout(() => { pane.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 80);
   }
   // ============================================================
   //  ★ 批量录入卡（快递充值按店铺拆分 · 2026-11-29 财务按店铺核算成本）
@@ -1431,7 +1450,7 @@
       const dropzoneHtml = '<div class="rc-dropzone full" id="b_dropzone">'
         + '<div class="rc-dz-icon">📎</div>'
         + '<div class="rc-dz-main">点击选择文件，或将图片<b>拖拽至此</b>，或按 <b>Ctrl+V</b> 粘贴（整批共用一张打款截图）</div>'
-        + '<div style="font-size:12px;opacity:.8">支持 JPG / PNG / GIF / WEBP / BMP，≤ 5MB</div>'
+        + '<div class="rc-dz-sub">支持 JPG / PNG / GIF / WEBP / BMP，≤ 5MB</div>'
         + '</div>';
       container.innerHTML = '<div class="rc-inline-card">'
         // ★ 按钮组上移到标题栏右侧（用户 2026-11-29 反馈：卡片长，填完要滚到底才能提交）。
@@ -1750,6 +1769,9 @@
   function activeRefresh() {
     if (activeTab === 'express' && expressReload) expressReload();
     else if (activeTab === 'customer' && customerReload) customerReload();
+    // ★ 弹窗保存后同样滚到流水列表顶部，立即看到刚存的数据（与内联卡行为一致）
+    const pane = $(host, activeTab === 'customer' ? 'cusRecords' : 'expRecords');
+    if (pane) setTimeout(() => { pane.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 80);
   }
   let expressReload = null, customerReload = null;
   let activeTab = 'express';

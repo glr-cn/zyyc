@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=232'; // 2026-11-29 → 批量录入卡按钮上移到标题栏右侧（取消/确认添加不再沉底，免滚动即可提交）
+  const BUILD_VERSION = 'v=233'; // 2026-11-29 → 收尾布局修复：上传区矮横条80px/缩略图72px/保存后滚动到流水列表/筛选与列表合并单卡
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

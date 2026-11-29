@@ -21,7 +21,7 @@ ok(/c > 0 && p > 0\) \? c \* p : 0/.test(src), '公式 c*p（正数才计）');
 ok(/countEl\.oninput = \(\) => \{ amtEl\.textContent[\s\S]{0,40}recalcAll\(\); \};/.test(src), '单号 oninput → 行金额+合计实时重算');
 ok(/pEl\.oninput = \(\) => \{ amtEl\.textContent[\s\S]{0,40}recalcAll\(\); \};/.test(src), '单价 oninput → 行金额+合计实时重算');
 // ④ Esc 锁回：恢复默认价 + 行金额 + recalcAll
-ok(/if \(e\.key === 'Escape'\)[\s\S]{0,200}recalcAll\(\);/.test(src), 'Esc 锁回默认价并重算');
+ok(/if \(e\.key === 'Escape'\)[\s\S]{0,300}recalcAll\(\);/.test(src), 'Esc 锁回默认价并重算');
 // ⑤ 删行：行直接移除 + recalcAll 扣减合计（即点即录模式：店铺行自动生成，无勾选 chips）
 ok(/\.rc-del'\)\.onclick = \(\) => \{\s*row\.remove\(\);\s*recalcAll\(\);/.test(src), '× 删行 → 行移除 + 合计扣减');
 // ⑥ 即点即录：点快递公司 chip 直接展开录入卡（无 +新增充值 按钮）
@@ -37,6 +37,13 @@ ok(/shops\.forEach\(\(s\) => addRow\(s\)\)/.test(src), 'loadBoundShops 自动为
 // ⑧ 按钮上移标题栏（用户 2026-11-29：卡片长，免滚动提交；底部按钮区不得重复）
 ok(/rc-card-title">[^]*?id="b_cancel"[^]*?id="b_save"[^]*?id="rcInlineClose"/.test(src), '标题栏内依次为 取消→确认添加→×（Flex 右侧按钮组）');
 ok(!src.includes("'<div class=\"mg-toolbar\" style=\"margin-bottom:0\"><button class=\"ghost\" type=\"button\" id=\"b_cancel\""), '底部按钮区已移除（无重复绑定源）');
+// ⑨ 收尾布局修复（用户 2026-11-29 线上截图反馈）
+ok(/rc-thumb\{width:72px;height:72px/.test(src), '截图缩略图调大到 72px（看清单据金额）');
+ok(/rc-dropzone\{[^}]*min-height:80px/.test(src), '上传区矮横条 min-height:80px');
+ok(src.includes('rc-dz-sub'), '上传区格式提示改 rc-dz-sub class（去内联样式）');
+ok(/scrollIntoView\(\{ behavior: 'smooth', block: 'start' \}\)/.test(src), '保存后平滑滚动到流水列表顶部');
+ok(/rc-sep\{border:none;border-top:1px solid/.test(src), '数据面板分隔线样式存在');
+ok((src.match(/rc-sep"/g) || []).length === 4, '四处数据面板（快递流水/客户充值/领用/库存）均合并为单卡');
 // ⑧ 金额统一 1 位小数（amt）用于行金额/合计/toast/流水金额列
 ok(/function amt\(x\) \{[\s\S]{0,80}toFixed\(1\)/.test(src), 'amt() 金额统一 1 位小数');
 ok(/amt\(rowAmount\(row\)\)/.test(src), '行金额走 amt()');
