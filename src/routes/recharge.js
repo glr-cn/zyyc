@@ -207,7 +207,11 @@ router.get('/image/:id', (req, res) => {
     const row = svc.readImage(db, Number(req.params.id));
     res.set('Content-Type', row.image_mime || 'application/octet-stream');
     res.set('Cache-Control', 'private, max-age=3600');
-    res.send(row.image_blob);
+    // ★ 必须包成 Buffer 再 send（2026-11-29 线上裂图事故）：
+    //   原生 node:sqlite 驱动返回 BLOB 为 Uint8Array，Express4 res.send 只认 Buffer，
+    //   遇到 Uint8Array 会走 res.json() 把二进制序列化成 {"0":137,"1":80,...} 的 JSON
+    //   ——前端 <img> 收到 JSON 直接裂图。wasm 驱动返回 Buffer 所以 E2E 一直没暴露。
+    res.send(Buffer.from(row.image_blob));
   } catch (e) {
     if (e && e.code === 404) return res.status(404).json({ error: e.message });
     return sendServerError(res, e);

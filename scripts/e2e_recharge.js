@@ -111,6 +111,10 @@ async function main() {
   const imgRes = await fetch(base + '/api/recharge/image/' + ij.record_id, { headers: H });
   assert.equal(imgRes.status, 200);
   assert.ok(imgRes.headers.get('content-type').startsWith('image/png'));
+  // ★ 2026-11-29 裂图事故回归断言：响应体必须是真 PNG 二进制（magic 89504e470d0a1a0a），
+  //   不能是 res.json() 序列化出的 {"0":137,...} JSON（Uint8Array 被 Express 当 object 的坑）
+  const imgBytes = Buffer.from(await imgRes.arrayBuffer());
+  assert.equal(imgBytes.slice(0, 8).toString('hex'), '89504e470d0a1a0a', '图片响应体必须是 PNG 魔数（非 JSON 序列化）');
   // 9. 超额领用拦截（剩余 70，领用 71 应 400）
   const over = await postExpectFail('/api/recharge/issues', { link_id: l1.link_id, quantity: 71, issue_time: '2026-11-28 12:00' });
   assert.match(over.error || over.message || '', /超过剩余库存/, '拦截文案');
