@@ -74,22 +74,32 @@ $null = robocopy $ROOT $stage /E /NFL /NDL /NJH /NJS /NP /MT:8 `
   /XD node_modules .git dist data logs .workbuddy .publish_staged_db .vscode __pycache__ tests `
   /XF *.db *.db-wal *.db-shm *.db-journal *.sqlite *.sqlite3 *.sqlite3-journal `
       *.bak *.bak-* *.backup *.backup-* *.snapshot *.snapshot-* *.pre-drop-* *.empty-* `
-      *.log jwt.secret .env exec_config.json version.json
+      *.log jwt.secret *.env exec_config.json version.json
 $rc = $LASTEXITCODE
 if ($rc -ge 8) { Fail "robocopy 打包失败（exit=$rc）" }
 Write-Host "暂存目录：$stage"
 
-# 安全校验（第二道防线）：包内不得出现任何数据库 / 备份文件
+# 安全校验（第二道防线）：包内不得出现任何数据库 / 备份 / 密钥配置文件
 $bad = Get-ChildItem -Path $stage -Recurse -Force -File | Where-Object {
   $_.Extension -in @('.db','.sqlite','.sqlite3','.bak','.backup','.snapshot') -or
-  $_.Name -match '\.(db|db-wal|db-shm|db-journal|sqlite3?)(-wal|-shm|-journal)?$'
+  $_.Name -match '\.(db|db-wal|db-shm|db-journal|sqlite3?)(-wal|-shm|-journal)?$' -or
+  $_.Name -match '\.env($|\.)' -or $_.Name -in @('jwt.secret','exec_config.json')
 }
 if ($bad) {
   $list = ($bad | Select-Object -First 10 -ExpandProperty FullName) -join "`n"
-  Fail "打包安全校验失败，发现数据库/备份文件（绝不允许上传）：`n$list"
+  Fail "打包安全校验失败，发现数据库/备份/密钥文件（绝不允许上传）：`n$list"
 }
 $fileCount = (Get-ChildItem -Path $stage -Recurse -Force -File | Measure-Object).Count
-Write-Host "安全校验通过：$fileCount 个文件，无任何数据库文件。"
+Write-Host "安全校验通过：$fileCount 个文件，无数据库/备份/密钥文件。"
+
+# ★ 在本机（有 .git 的源码目录）取真实 git SHA 写入 version.json 随包上传——
+#   绝不能在服务器上取：包内 /XD .git 已排除 git 元数据，远端 git rev-parse 必然失败回退 unknown。
+$buildSha = (& git -C $ROOT rev-parse --short HEAD 2>$null)
+if (-not $buildSha) { $buildSha = 'unknown' }
+$buildTime = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+$versionJson = '{"build_version":"' + $buildSha + '-' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + '","build_time":"' + $buildTime + '"}'
+[System.IO.File]::WriteAllText((Join-Path $stage 'version.json'), $versionJson, (New-Object System.Text.UTF8Encoding($false)))
+Write-Host "版本号（本机 git SHA）：$buildSha"
 
 if (Test-Path $pkgPath) { Remove-Item -Force $pkgPath }
 & tar.exe -czf $pkgPath -C $stage .
@@ -139,9 +149,8 @@ if [ -d "$APP" ]; then mv "$APP" "$APP.prev"; fi
 mkdir -p "$APP"
 echo "[bg-deploy] 解压新代码 -> $APP"
 tar -xzf "$PKG" -C "$APP"
-echo "[bg-deploy] 写入 version.json（当前提交哈希+时间戳，供前端刷新提示与线上核验）..."
-BUILD_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
-printf '{"build_version":"%s-%s","build_time":"%s"}' "$BUILD_SHA" "$(date +%s)" "$(date -Iseconds)" > "$APP/version.json"
+# version.json 已在本机打包时用真实 git SHA 生成并随包上传（远端无 .git，绝不在此取 SHA）
+echo "[bg-deploy] version.json: $(cat "$APP/version.json" 2>/dev/null || echo '缺失')"
 echo "[bg-deploy] 安装依赖 (npm ci --omit=dev --ignore-scripts)..."
 cd "$APP"
 npm ci --omit=dev --ignore-scripts
@@ -206,16 +215,33 @@ ACTIVE=$(grep -oE 'server[[:space:]]+127\.0\.0\.1:(3001|3002)' "$CFG" | grep -oE
 if [ -z "$ACTIVE" ]; then echo "[bg-switch] 无法确定当前 upstream 端口"; exit 1; fi
 if [ "$ACTIVE" = "3001" ]; then NEW=3002; NEWSVC=green; OLDSVC=blue; else NEW=3001; NEWSVC=blue; OLDSVC=green; fi
 echo "[bg-switch] $ACTIVE -> $NEW ($OLDSVC -> $NEWSVC)"
-sed -i "s/server 127.0.0.1:$ACTIVE/server 127.0.0.1:$NEW/" "$CFG"
+cp -f "$CFG" "$CFG.bak-switch"
+# 失败时把 upstream 配置回滚到切换前（nginx -t 失败/健康检查失败都覆盖）
+rollback=1
+cleanup() {
+  if [ "$rollback" = "1" ]; then
+    echo "[bg-switch] 回滚 upstream 配置"
+    cp -f "$CFG.bak-switch" "$CFG"
+    nginx -t && nginx -s reload || true
+  fi
+}
+trap cleanup EXIT
+# sed -E 正则容错：server 与地址间允许任意空白（\s+），与上面 grep 的 [[:space:]]+ 同口径
+sed -i -E "s/server[[:space:]]+127\.0\.0\.1:$ACTIVE/server 127.0.0.1:$NEW/" "$CFG"
+# 切流前先验证配置合法，避免把坏配置 reload 到线上
 nginx -t
+if ! grep -qE "server[[:space:]]+127\.0\.0\.1:$NEW" "$CFG"; then
+  echo "[bg-switch] upstream 未成功替换为 $NEW（配置格式可能异常）"; exit 1
+fi
 nginx -s reload
 sleep 3
-if ! curl -fsS http://127.0.0.1/__HEALTHPATH__ 2>/dev/null | grep -q '"status":"ok"'; then
-  echo "[bg-switch] 切流后健康检查失败，回滚 upstream"
-  sed -i "s/server 127.0.0.1:$NEW/server 127.0.0.1:$ACTIVE/" "$CFG"
-  nginx -s reload
+# --max-time 防假死；失败时 cleanup trap 会自动回滚
+if ! curl -fsS --max-time 10 http://127.0.0.1/__HEALTHPATH__ 2>/dev/null | grep -q '"status":"ok"'; then
+  echo "[bg-switch] 切流后健康检查失败"
   exit 1
 fi
+rollback=0
+rm -f "$CFG.bak-switch"
 echo "[bg-switch] 切流成功，等待旧连接排空..."
 sleep 15
 systemctl stop "light-erp@$OLDSVC" 2>/dev/null || true
