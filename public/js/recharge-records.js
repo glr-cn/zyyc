@@ -1434,7 +1434,14 @@
         + '<div style="font-size:12px;opacity:.8">支持 JPG / PNG / GIF / WEBP / BMP，≤ 5MB</div>'
         + '</div>';
       container.innerHTML = '<div class="rc-inline-card">'
-        + '<div class="rc-card-title">📝 批量录入充值 · 一笔打款拆多店铺<button class="close" type="button" id="rcInlineClose" style="margin-left:auto">×</button></div>'
+        // ★ 按钮组上移到标题栏右侧（用户 2026-11-29 反馈：卡片长，填完要滚到底才能提交）。
+        //   标题居左、[取消][确认添加]居右、×收起最后；按钮 id/class 不变，事件绑定照旧。
+        + '<div class="rc-card-title">📝 批量录入充值 · 一笔打款拆多店铺'
+        + '<span style="margin-left:auto;display:inline-flex;gap:8px;align-items:center">'
+        + '<button class="ghost" type="button" id="b_cancel" style="margin:0">取消</button>'
+        + '<button class="primary" type="button" id="b_save" style="margin:0">确认添加</button>'
+        + '<button class="close" type="button" id="rcInlineClose" title="收起录入卡">×</button>'
+        + '</span></div>'
         + '<div class="rc-field"><span>当前录入快递</span><div class="rc-price-hint" id="b_company" style="font-weight:600;font-size:14px">📦 '
         + esc(companyName) + '（当前单价 ¥' + num(Number(companyPrice), 4) + '，店铺行单价默认取此价，可解锁修改）</div></div>'
         + field('充值时间 *（整批共用）', '<input id="b_time" type="datetime-local" value="' + nowLocal() + '">')
@@ -1447,7 +1454,6 @@
         + '<div class="rc-preview full" id="b_preview"></div>'
         + field('备注（整批共用）', '<textarea id="b_remark"></textarea>')
         + '<div class="err full" style="display:none"></div>'
-        + '<div class="mg-toolbar" style="margin-bottom:0"><button class="ghost" type="button" id="b_cancel">取消</button><button class="primary" type="button" id="b_save">确认添加</button></div>'
         + '</div>';
       container.scrollIntoView({ behavior: 'smooth', block: 'center' });
 
