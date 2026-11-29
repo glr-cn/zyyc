@@ -23,12 +23,17 @@ router.use((req, res, next) => {
   next();
 });
 
-// 列表（不含密码）
+// 列表（不含密码）★ 2026-11-29 分页标准化：支持 page/pageSize（默认 20，上限 1000；pageSize=all 全量——工时页提交人下拉等场景），返回 total
 router.get('/', (req, res) => {
+  const pageSizeRaw = req.query.pageSize;
+  const pageSize = pageSizeRaw === 'all' ? 100000
+    : Math.min(1000, Math.max(1, Number(pageSizeRaw) || 20));
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const total = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
   const rows = db
-    .prepare('SELECT u.user_id,u.username,u.display_name,r.role_name,u.created_at,u.last_login_at FROM users u JOIN roles r ON r.role_id=u.role_id ORDER BY u.user_id')
-    .all();
-  res.json({ data: rows });
+    .prepare(`SELECT u.user_id,u.username,u.display_name,r.role_name,u.created_at,u.last_login_at FROM users u JOIN roles r ON r.role_id=u.role_id ORDER BY u.user_id LIMIT ? OFFSET ?`)
+    .all(pageSize, (page - 1) * pageSize);
+  res.json({ data: rows, total, page, pages: Math.max(1, Math.ceil(total / pageSize)) });
 });
 
 // 新增用户

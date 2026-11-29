@@ -2180,7 +2180,7 @@ function createWorkhoursPage(warehouse, opts) {
     // 修改提交人（仅管理员）：下拉选择系统内真实用户，保存后写审计（只记 submitter 前后值）
     async function openSubmitterModal(id) {
       let users = [];
-      try { users = (await API.get('/users')).data || []; } catch (ex) { errAlert('读取用户列表失败', ex.message); return; }
+      try { users = (await API.get('/users?pageSize=all')).data || []; } catch (ex) { errAlert('读取用户列表失败', ex.message); return; } // ★ 分页后下拉仍需全量
       const names = [...new Set(users.map((u) => u.display_name || u.username).filter(Boolean))];
       if (!names.length) { errAlert('操作受限', '系统内暂无可选用户'); return; }
       const row = state.lastRows.find((x) => Number(x.work_id) === Number(id)) || {};

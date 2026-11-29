@@ -37,7 +37,16 @@ router.get('/', (req, res) => {
        FROM shops ${whereSql}
       ORDER BY sort_order, shop_id`
   ).all(...params);
-  res.json({ data: rows, total: rows.length });
+  // ★ 2026-11-29 分页标准化：支持 page/pageSize（默认 20，上限 1000），返回 total/pages；
+  //   不传分页参数时保持旧全量行为（page=1&pageSize=all 兼容）
+  const pageSizeRaw = req.query.pageSize;
+  const pageSize = pageSizeRaw === 'all' ? rows.length
+    : Math.min(1000, Math.max(1, Number(pageSizeRaw) || 20));
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const total = rows.length;
+  const paged = pageSizeRaw === 'all' || total === 0 ? rows
+    : rows.slice((page - 1) * pageSize, page * pageSize);
+  res.json({ data: paged, total, page, pages: Math.max(1, Math.ceil(total / pageSize)) });
 });
 
 // 进入记录：谁点了「进入」（★ 2026-11-24 需求：平台登录态存浏览器 Cookie 与 ERP 账号无关，

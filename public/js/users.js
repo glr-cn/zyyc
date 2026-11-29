@@ -12,15 +12,21 @@ window.ERP_PAGES.users = function (host) {
     <table class="grid">
       <thead><tr><th>用户名</th><th>显示名</th><th>角色</th><th>创建时间</th><th>最后登录时间</th><th>操作</th></tr></thead>
       <tbody id="userBody"><tr><td colspan="6" class="empty">加载中…</td></tr></tbody>
-    </table>`;
+    </table>
+    <div id="userPager"></div>`;
 
   $('addBtn').onclick = () => openModal(null);
   load();
 
+  // ★ 2026-11-29 分页标准化：公共分页组件（条数 20~1000 + 上一页/下一页 + 跳至 N 页）
+  const pagerState = { page: 1, pageSize: 20 };
+
   async function load() {
-    const r = await API.get('/users');
+    const r = await API.get('/users?page=' + pagerState.page + '&pageSize=' + pagerState.pageSize);
     const body = $('userBody');
     const rows = r.data || [];
+    const total = r.total != null ? r.total : rows.length;
+    const pages = r.pages || Math.max(1, Math.ceil(total / pagerState.pageSize));
     body.innerHTML = rows.length
       ? rows.map(rowHtml).join('')
       : '<tr><td colspan="6" class="empty">暂无用户</td></tr>';
@@ -30,6 +36,12 @@ window.ERP_PAGES.users = function (host) {
       if (eb) eb.onclick = () => openModal(u);
       if (db) db.onclick = () => del(u.user_id);
     });
+    if (window.ERP && ERP.renderPagination) {
+      ERP.renderPagination($('userPager'), {
+        page: pagerState.page, pages, total, pageSize: pagerState.pageSize,
+        onChange: (p, size) => { pagerState.page = p; if (size !== pagerState.pageSize) { pagerState.pageSize = size; pagerState.page = 1; } load(); },
+      });
+    }
   }
 
   function rowHtml(u) {

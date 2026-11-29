@@ -1,4 +1,4 @@
-// ============================================================
+﻿// ============================================================
 //  充值记录（顶级直达主菜单）：快递充值 + 客户充值（单页双 Tab）
 //  ------------------------------------------------------------
 //  ★ UI：向 workhours.js 看齐——顶部标准 Tab + 右上固定操作按钮 +
@@ -48,13 +48,7 @@
       + (actionText ? '<div class="rc-empty-hint">' + esc(actionText) + '</div>' : '')
       + '</div>';
   }
-  function pagerHtml(page, pages, total, ids) {
-    return '<div class="pager">'
-      + '<button id="' + ids.prev + '" ' + (page <= 1 ? 'disabled' : '') + '>‹ 上一页</button>'
-      + '<span>第 ' + page + ' / ' + pages + ' 页（共 ' + total + ' 条）</span>'
-      + '<button id="' + ids.next + '" ' + (page >= pages ? 'disabled' : '') + '>下一页 ›</button>'
-      + '</div>';
-  }
+
   function makeDrp(slot, state, onChange) {
     if (!slot || !window.DateRangePicker) return null;
     return new window.DateRangePicker({

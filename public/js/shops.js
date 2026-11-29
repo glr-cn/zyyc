@@ -33,14 +33,14 @@
   }
 
   function createPage() {
-    const state = { q: '' };
+    const state = { q: '', page: 1, pageSize: 20 };
     let host = null;
     const $ = (id) => host && host.querySelector('#' + id);
 
     async function load() {
       try {
-        const r = await API.get('/shops' + (state.q ? '?q=' + encodeURIComponent(state.q) : ''));
-        render(r.data || []);
+        const r = await API.get('/shops?page=' + state.page + '&pageSize=' + state.pageSize + (state.q ? '&q=' + encodeURIComponent(state.q) : ''));
+        render(r.data || [], r);
       } catch (e) {
         host.innerHTML = '<div class="empty">加载失败：' + esc(e.message) +
           ' <a href="#" id="shopRetry">重试</a></div>';
@@ -49,7 +49,9 @@
       }
     }
 
-    function render(rows) {
+    function render(rows, meta) {
+      const total = (meta && meta.total) != null ? meta.total : rows.length;
+      const pages = (meta && meta.pages) || Math.max(1, Math.ceil(total / state.pageSize));
       host.innerHTML = `
         <div class="toolbar">
           <input id="shopSearch" placeholder="搜索平台 / 店铺名称 / 账号" value="${esc(state.q)}">
@@ -65,10 +67,19 @@
           <tbody id="shopBody">
             ${rows.length ? rows.map(rowHtml).join('') : '<tr><td colspan="' + (canWrite() ? 10 : 9) + '" class="empty">暂无店铺</td></tr>'}
           </tbody>
-        </table>`;
-      $('shopSearchBtn').onclick = () => { state.q = $('shopSearch').value.trim(); load(); };
-      $('shopSearch').onkeydown = (e) => { if (e.key === 'Enter') { state.q = $('shopSearch').value.trim(); load(); } };
+        </table>
+        <div id="shopPager"></div>`;
+      const searchGo = () => { state.q = $('shopSearch').value.trim(); state.page = 1; load(); }; // ★ 查询重置回第 1 页
+      $('shopSearchBtn').onclick = searchGo;
+      $('shopSearch').onkeydown = (e) => { if (e.key === 'Enter') searchGo(); };
       const add = $('shopAdd'); if (add) add.onclick = () => openModal(null);
+      // ★ 2026-11-29 分页标准化：公共分页组件（条数 20~1000 + 上一页/下一页 + 跳至 N 页）
+      if (window.ERP && ERP.renderPagination) {
+        ERP.renderPagination($('shopPager'), {
+          page: state.page, pages, total, pageSize: state.pageSize,
+          onChange: (p, size) => { state.page = p; if (size !== state.pageSize) { state.pageSize = size; state.page = 1; } load(); },
+        });
+      }
       rows.forEach((s) => {
         const enter = $('enter_' + s.shop_id);
         if (enter) enter.onclick = () => openEnter(s.shop_id);
