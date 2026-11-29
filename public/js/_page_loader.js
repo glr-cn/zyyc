@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=229'; // 2026-11-29 → 快递充值即点即录：点公司chip直接展开录入卡自动列店铺行；金额统一1位小数
+  const BUILD_VERSION = 'v=230'; // 2026-11-29 → 修复即点即录红字报错：recalcAll 判空 b_empty + loadBoundShops 竞态序号防护
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

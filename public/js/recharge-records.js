@@ -1439,7 +1439,7 @@
         + field('充值时间 *（整批共用）', '<input id="b_time" type="datetime-local" value="' + nowLocal() + '">')
         + '<div class="rc-field"><span>分行明细 *（已自动列出该公司绑定的店铺，填「充值单号」即可；行可点 ✕ 移除）</span>'
         + '<div class="rc-batch-head"><span>店铺</span><span>充值单号</span><span>单价（可解锁）</span><span>行金额</span><span></span></div>'
-        + '<div id="b_rows"><div class="rc-price-hint" id="b_empty" style="padding:8px 0">正在加载绑定店铺…</div></div>'
+        + '<div id="b_rows"><div class="rc-price-hint" style="padding:8px 0">正在加载绑定店铺…</div></div>'
         + '<div class="rc-price-hint" id="b_shops_hint"></div></div>'
         + '<div class="rc-batch-total full">共 <b id="b_nrows">0</b> 行 · 总单号 <b id="b_tcount">0</b> · 总金额 ¥<b id="b_tamount">0.0</b></div>'
         + field('打款截图（整批共用）', '<input id="b_image" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" style="display:none">' + dropzoneHtml)
@@ -1484,7 +1484,10 @@
         container.querySelector('#b_nrows').textContent = rows.length;
         container.querySelector('#b_tcount').textContent = tc;
         container.querySelector('#b_tamount').textContent = amt(ta);
-        container.querySelector('#b_empty').style.display = rows.length ? 'none' : '';
+        // ★ b_empty 占位仅在「加载中」瞬间存在（成功/失败分支都会重绘 #b_rows），
+        //   addRow 触发本函数时占位已被清掉 —— 必须判空，否则线上报 null.style（2026-11-29 红字事故）
+        const emptyEl = container.querySelector('#b_empty');
+        if (emptyEl) emptyEl.style.display = rows.length ? 'none' : '';
       }
       // 生成一行店铺明细（即点即录模式：行直接由绑定店铺生成，无需勾选 chips）
       function addRow(shop) {
@@ -1524,16 +1527,20 @@
         wrap.appendChild(row);
         recalcAll();
       }
-      // ★ 即点即录：展开/切换公司时自动列出绑定的店铺行（无需勾选 chips）
+      // ★ 即点即录：展开/切换公司时自动列出绑定的店铺行（无需勾选 chips）。
+      //   loadSeq 序号防竞态：快速连点切换公司时，晚返回的旧请求直接丢弃渲染
+      let loadSeq = 0;
       async function loadBoundShops(companyChip) {
         const rowsBox = container.querySelector('#b_rows');
         const hint = container.querySelector('#b_shops_hint');
         const saveBtn = container.querySelector('#b_save');
-        rowsBox.innerHTML = '<div class="rc-price-hint" id="b_empty" style="padding:8px 0">正在加载绑定店铺…</div>';
-        recalcAll();
         if (!companyChip) return;
+        const seq = ++loadSeq;
+        rowsBox.innerHTML = '<div class="rc-price-hint" style="padding:8px 0">正在加载绑定店铺…</div>';
+        recalcAll();
         try {
           const r = await API.get(BASE + '/companies/' + companyChip.dataset.id + '/shops');
+          if (seq !== loadSeq) return; // 已切到别的公司，过期响应丢弃
           const shops = r.data || [];
           if (!shops.length) {
             rowsBox.innerHTML = emptyState('该快递公司暂未绑定店铺', '请点「⚙️ 快递公司」→ 编辑该公司 → 勾选绑定店铺');
@@ -1546,6 +1553,7 @@
           hint.textContent = '💡 填「充值单号」即可，单价默认取快递公司当前价（可点击解锁修改，Esc 锁回）；不需要的店铺行点 ✕ 移除';
           saveBtn.disabled = false;
         } catch (e) {
+          if (seq !== loadSeq) return;
           rowsBox.innerHTML = emptyState('加载绑定店铺失败', e.message || '请重试');
         }
       }

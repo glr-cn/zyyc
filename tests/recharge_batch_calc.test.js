@@ -34,6 +34,12 @@ ok(/function amt\(x\) \{[\s\S]{0,80}toFixed\(1\)/.test(src), 'amt() 金额统一
 ok(/amt\(rowAmount\(row\)\)/.test(src), '行金额走 amt()');
 ok(/#b_tamount'\)\.textContent = amt\(ta\)/.test(src), '底部合计走 amt()');
 ok(!/textContent = num\(ta\)/.test(src), '合计不再用 2 位小数 num()');
+// ⑧b 红字事故回归（2026-11-29 线上 null.style）：recalcAll 访问 #b_empty 必须判空，且不允许裸 .style 链
+ok(/const emptyEl = container\.querySelector\('#b_empty'\);\s*if \(emptyEl\)/.test(src), 'recalcAll 访问 #b_empty 判空保护');
+ok(!/querySelector\('#b_empty'\)\.style/.test(src), '无裸 #b_empty).style 访问链');
+ok(!/expAddRecord|btnAddRecord/.test(src), '无已删按钮（+新增充值）残留引用');
+// ⑧c 竞态防护：loadBoundShops 序号校验，过期响应丢弃渲染
+ok(/const seq = \+\+loadSeq;[\s\S]{0,400}if \(seq !== loadSeq\) return;/.test(src), 'loadBoundShops 竞态序号防护');
 // ⑨ 汇总逻辑监听行变化：recalcAll 遍历全部 .rc-batch-row
 ok(/function recalcAll\(\) \{[\s\S]{0,120}querySelectorAll\('\.rc-batch-row'\)[\s\S]{0,400}#b_nrows[\s\S]{0,200}#b_tcount[\s\S]{0,200}#b_tamount/.test(src), 'recalcAll 汇总行数/总单号/总金额');
 
