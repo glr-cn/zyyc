@@ -198,12 +198,15 @@ function run(db, { verbose = false } = {}) {
   } else if (tableExists(db, 'rc_company_shops')) {
     db.exec('CREATE INDEX IF NOT EXISTS idx_rc_cs_shop ON rc_company_shops(shop_id)');
   }
-  // ★ 历史回填（新结构）：快递充值流水已用过的 公司×店铺 组合补进绑定表（幂等 OR IGNORE）
+  // ★ 历史回填（新结构）：快递充值流水已用过的 公司×店铺 组合补进绑定表（幂等 OR IGNORE）。
+  //   is_deleted 列是 migrateRechargeSoftDelete 补的，可能晚于本迁移执行，此处防御性判断。
   if (tableExists(db, 'rc_recharge_records') && tableExists(db, 'rc_company_shops')) {
+    const recCols = db.prepare('PRAGMA table_info(rc_recharge_records)').all().map((c) => c.name);
+    const delFilter = recCols.includes('is_deleted') ? ' AND r.is_deleted = 0' : '';
     db.exec(`INSERT OR IGNORE INTO rc_company_shops (company_id, shop_id)
       SELECT DISTINCT r.company_id, r.shop_id FROM rc_recharge_records r
       JOIN rc_express_companies c ON c.company_id = r.company_id AND c.is_deleted = 0
-      WHERE r.scope = 'express' AND r.shop_id IS NOT NULL AND r.is_deleted = 0`);
+      WHERE r.scope = 'express' AND r.shop_id IS NOT NULL${delFilter}`);
   }
   if (!changed) log('充值记录相关表已存在，跳过');
   return { changed };
