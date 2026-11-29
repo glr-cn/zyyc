@@ -22,6 +22,10 @@ ok(/countEl\.oninput = \(\) => \{ amtEl\.textContent[\s\S]{0,40}recalcAll\(\); \
 ok(/pEl\.oninput = \(\) => \{ amtEl\.textContent[\s\S]{0,40}recalcAll\(\); \};/.test(src), '单价 oninput → 行金额+合计实时重算');
 // ④ Esc 锁回：恢复默认价 + 行金额 + recalcAll
 ok(/if \(e\.key === 'Escape'\)[\s\S]{0,300}recalcAll\(\);/.test(src), 'Esc 锁回默认价并重算');
+// ⑫ 时间归一（m05626）：normalizeTime regex 全局版（兼容旧浏览器，不用 replaceAll）+ 四个时间框 onblur 失焦归一
+ok(/function normalizeTime\(t\) \{[\s\S]{0,150}replace\(\/\[\/T\]\/g[\s\S]{0,100}\}/.test(src), 'normalizeTime 用 /[/T]/g regex 全局替换（不依赖 ES2021 replaceAll）');
+ok((src.match(/bindTimeBlur\(/g) || []).length >= 5, 'bindTimeBlur 定义 + 四个时间框接线（编辑弹窗/单行/共享批量/快递批量/领用）');
+ok(/addEventListener\('blur'[\s\S]{0,120}normalizeTime\(/.test(src), '时间框 onblur 失焦归一（光标离开当场纠正斜杠）');
 // ⑤ 删行：行直接移除 + recalcAll 扣减合计（即点即录模式：店铺行自动生成，无勾选 chips）
 ok(/\.rc-del'\)\.onclick = \(\) => \{\s*row\.remove\(\);\s*recalcAll\(\);/.test(src), '× 删行 → 行移除 + 合计扣减');
 // ⑥ 即点即录：点快递公司 chip 直接展开录入卡（无 +新增充值 按钮）

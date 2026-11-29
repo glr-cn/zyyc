@@ -35,12 +35,21 @@
     const pad = (x) => String(x).padStart(2, '0');
     return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
   }
-  // ★ m05596 时间值统一归一：T→空格 + 斜杠→连字符。
+  // ★ m05596/m05626 时间值统一归一：T→空格 + 斜杠→连字符（regex 全局版，兼容一切浏览器——
+  //   replaceAll 是 ES2021，旧 WebView 无此方法会运行时抛错）。
   //   datetime-local 规范 value 是 yyyy-MM-ddTHH:mm，但部分浏览器/输入法环境下
   //   读取 .value 会得到本地化斜杠（2026/11/29 23:21），后端严格校验直接拦截。
-  //   所有提交点（单行/共享批量/快递批量/领用）必须经此函数再发后端。
   function normalizeTime(t) {
-    return String(t || '').replace('T', ' ').replaceAll('/', '-').trim();
+    return String(t || '').replace(/[/T]/g, (m) => (m === 'T' ? ' ' : '-')).trim();
+  }
+  // ★ m05626 根治：日期输入框 onblur 归一——光标离开时把斜杠本地化值当场改回标准格式，
+  //   用户肉眼可见地看到格式已纠正，而不是等到点提交才报红字。
+  function bindTimeBlur(input) {
+    if (!input) return;
+    input.addEventListener('blur', function () {
+      const v = this.value;
+      if (v && /[/T]/.test(v)) this.value = normalizeTime(v);
+    });
   }
   // ---------- 通用：防抖（即选即搜关键字输入，2026-11-29 交互升级） ----------
   // 返回防抖后的函数；表单销毁时调用 .cancel() 清掉挂起的定时器，避免对已卸载 DOM 发请求
@@ -1468,6 +1477,7 @@
         if (warnEl) warnEl.style.display = (rec && Number(countEl.value) !== origCount) ? 'block' : 'none';
       }
       countEl.oninput = recalc;
+      bindTimeBlur(el.querySelector('#f_time')); // ★ 时间框失焦归一（m05626）
       if (priceEl) {
         // ★ 单价默认只读（自动带出），点击输入框解锁才允许手改
         priceEl.onclick = function () { this.removeAttribute('readonly'); this.focus(); this.select(); };
@@ -1816,6 +1826,7 @@
       lockEl.dataset.id = linkId;
       lockEl.dataset.price = linkPrice;
       lockEl.dataset.name = linkName;
+      bindTimeBlur(container.querySelector('#f_time')); // ★ 时间框失焦归一（斜杠当场纠正）
       // ★ m05461：批量卡无单行 count/price/calc 元素——单行交互仅非批量卡执行
       function currentPrice() {
         if (priceEl && priceEl.value.trim()) return Number(priceEl.value);
@@ -1839,6 +1850,7 @@
         };
         recalc();
       }
+      bindTimeBlur(container.querySelector('#f_time')); // ★ 时间框失焦归一（m05626）
 
       function handleImageFile(f) {
         if (!f) return;
@@ -2170,6 +2182,7 @@
       }
       await loadBoundShops();
       recalcAll();
+      bindTimeBlur(container.querySelector('#b_time')); // ★ 时间框失焦归一（m05626）
 
       function handleImageFile(f) {
         if (!f) return;
@@ -2299,6 +2312,7 @@
       + field('领用单号数量 *', '<input id="f_qty" type="number" step="1" min="1" value="' + (issue ? issue.quantity : '') + '">')
       + field('备注', '<textarea id="f_remark">' + esc(issue ? issue.remark : '') + '</textarea>'),
       async (el) => {
+        bindTimeBlur(el.querySelector('#f_time')); // ★ 时间框失焦归一（m05626）
         const qty = val(el, 'f_qty'); const time = normalizeTime(val(el, 'f_time'));
         if (!(Number.isInteger(Number(qty)) && Number(qty) > 0)) throw new Error('领用数量必须为正整数');
         if (!time) throw new Error('请填写领用时间');
