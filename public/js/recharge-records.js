@@ -147,9 +147,10 @@
         + '<button id="expAddCompany" class="ghost">⚙️ 快递公司维护</button>'
         + '<button id="expExport" class="ghost">导出 Excel</button>'
         + '</div></div>'
-        + '<div class="rc-card"><div class="rc-card-title">🎯 选择快递公司 <span class="hint">点选快递公司后点「+ 新增充值」，在筛选卡与流水之间展开录入表单</span>'
+        + '<div class="rc-card"><div class="rc-card-title">🎯 选择快递公司 <span class="hint">点选快递公司后点「+ 新增充值」，录入卡在快捷 chips 与查询筛选之间展开</span>'
         + '<button id="expAddRecord" class="primary" style="margin-left:auto">+ 新增充值</button></div>'
         + '<div class="rc-chips" id="expQuickChips"></div></div>'
+        + '<div id="rcInlineForm"></div>'
         + '<div class="rc-card"><div class="rc-card-title">查询筛选</div>'
         + '<div class="rc-filter">'
         + '<label>快递公司 <select id="expFCompany"><option value="">全部</option></select></label>'
@@ -158,7 +159,6 @@
         + '<label>关键字 <input id="expFQ" placeholder="公司/备注"></label>'
         + '<button id="expSearch" class="primary">查询</button><button id="expReset" class="ghost">重置</button>'
         + '</div></div>'
-        + '<div id="rcInlineForm"></div>'
         + '<div class="rc-card"><div class="rc-card-title">充值记录 <span class="hint" id="expCount"></span></div>'
         + '<div id="expRecords"></div></div>';
       bind();
@@ -439,7 +439,7 @@
     }
 
     shell();
-    return shell;
+    return loadRecords;
   }
 
   // ============================================================
@@ -822,7 +822,7 @@
     }
 
     shell();
-    return shell;
+    return loadRecords;
   }
 
   // ---------- 通用：参数 / 导出 / 记录操作绑定 ----------
@@ -1400,7 +1400,6 @@
     if (scope === 'customer' && customerReload) customerReload();
     else if (expressReload) expressReload();
   }
-
   // ============================================================
   //  ★ 批量录入卡（快递充值按店铺拆分 · 2026-11-29 财务按店铺核算成本）
   //  一笔打款拆多个店铺：选快递 → 勾店铺（每店一行）→ 各行填单号数
@@ -1461,8 +1460,9 @@
       function activeCompany() { return container.querySelector('#b_company .rc-chip.active'); }
       function rowAmount(row) {
         const c = Number(row.querySelector('.rc-bcount').value) || 0;
-        const pEl = row.querySelector('.rc-bprice input');
-        const p = pEl.value.trim() ? Number(pEl.value) : Number(row.dataset.price || 0);
+        // ★ 修复：单价输入框本身 class=rc-bprice（不是其子元素），此前 .rc-bprice input 永远查到 null → 行金额恒 ¥0.00
+        const pEl = row.querySelector('.rc-bprice');
+        const p = pEl && pEl.value.trim() ? Number(pEl.value) : Number(row.dataset.price || 0);
         return (c > 0 && p > 0) ? c * p : 0;
       }
       function recalcAll() {
@@ -1499,15 +1499,17 @@
         pEl.onclick = function () { this.removeAttribute('readonly'); this.focus(); this.select(); };
         pEl.oninput = () => { amtEl.textContent = '¥' + num(rowAmount(row)); recalcAll(); };
         pEl.onkeydown = function (e) {
-          if (e.key === 'Escape') { // 锁回当前快递公司默认价
+          if (e.key === 'Escape') { // 锁回当前快递公司默认价并重算
             this.value = num(Number(row.dataset.price), 4);
             this.setAttribute('readonly', '');
-            amtEl.textContent = '¥' + num(rowAmount(row)); recalcAll();
+            amtEl.textContent = '¥' + num(rowAmount(row));
+            recalcAll();
           }
         };
         row.querySelector('.rc-del').onclick = () => {
           row.remove();
-          const chip = Array.from(container.querySelectorAll('#b_shops .rc-chip')).find((c) => c.dataset.id === row.dataset.shopId && c.classList.contains('active'));
+          // ★ 点 × 删除行：对应店铺 chip 恢复未选中 + 底部合计同步扣减
+          const chip = Array.from(container.querySelectorAll('#b_shops .rc-chip')).find((c) => c.dataset.id === row.dataset.shopId);
           if (chip) chip.classList.remove('active');
           recalcAll();
         };
@@ -1568,6 +1570,7 @@
           chip.classList.remove('active');
           const row = Array.from(container.querySelectorAll('.rc-batch-row')).find((r) => r.dataset.shopId === chip.dataset.id);
           if (row) row.remove();
+          recalcAll(); // 取消勾选立即扣减合计
         } else {
           if (!activeCompany()) { toast('请先点选快递公司', 'error'); return; }
           chip.classList.add('active');
@@ -1679,8 +1682,7 @@
           const r = await API.upload(BASE + '/records/batch', fd);
           collapse();
           loadRecordsFor('express');
-          toast('已保存整批 ' + payload.length + ' 行，总单号 ' + (r && r.data ? r.data.total_count : '') + '，总金额 ¥' + num(r && r.data ? r.data.total_amount : 0));
-        } catch (e) {
+          toast('已保存整批 ' + payload.length + ' 行，总单号 ' + (r && r.data ? r.data.total_count : '') + '，总金额 ¥' + num(r && r.data ? r.data.total_amount : 0));        } catch (e) {
           errEl.textContent = e.message || '保存失败'; errEl.style.display = 'block';
           btn.disabled = false; btn.textContent = '保存整批';
         }
