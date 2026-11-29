@@ -231,13 +231,18 @@ function createCompany(db, body, operator) {
   if (db.prepare(`SELECT 1 FROM ${TABLE_COMPANY} WHERE company_name=? AND is_deleted=0`).get(name)) {
     throw new Error('快递公司名称已存在');
   }
-  const info = db.prepare(`INSERT INTO ${TABLE_COMPANY} (company_name,current_price,remark) VALUES (?,?,?)`)
-    .run(name, round4(price), clean(body.remark));
-  const companyId = Number(info.lastInsertRowid);
-  db.prepare(`INSERT INTO ${TABLE_EXP_PH} (company_id,old_price,new_price,operator) VALUES (?,?,?,?)`)
-    .run(companyId, 0, round4(price), operator);
-  // ★ 绑定店铺（可选）：创建时一并写入
-  replaceCompanyShops(db, companyId, sanitizeShopIds(db, body.shop_ids));
+  // ★ m06653：店铺合法性校验提到事务前（只读）——店铺无效时连公司都不建，杜绝孤儿档案
+  const shopIds = sanitizeShopIds(db, body.shop_ids);
+  let companyId;
+  withImmediateTx(db, () => {
+    const info = db.prepare(`INSERT INTO ${TABLE_COMPANY} (company_name,current_price,remark) VALUES (?,?,?)`)
+      .run(name, round4(price), clean(body.remark));
+    companyId = Number(info.lastInsertRowid);
+    db.prepare(`INSERT INTO ${TABLE_EXP_PH} (company_id,old_price,new_price,operator) VALUES (?,?,?,?)`)
+      .run(companyId, 0, round4(price), operator);
+    // ★ 绑定店铺（可选）：创建时一并写入；三步同一事务，任一步失败整段回滚
+    replaceCompanyShops(db, companyId, shopIds);
+  });
   return companyId;
 }
 function updateCompany(db, id, body, operator) {

@@ -72,9 +72,12 @@ New-Item -ItemType Directory -Force -Path $stage | Out-Null
 # robocopy 退出码 0-7 为成功，>=8 为失败
 $null = robocopy $ROOT $stage /E /NFL /NDL /NJH /NJS /NP /MT:8 `
   /XD node_modules .git dist data logs .workbuddy .publish_staged_db .vscode __pycache__ tests `
+      archive node_modules-apicache docs _samples `
   /XF *.db *.db-wal *.db-shm *.db-journal *.sqlite *.sqlite3 *.sqlite3-journal `
       *.bak *.bak-* *.backup *.backup-* *.snapshot *.snapshot-* *.pre-drop-* *.empty-* `
-      *.log jwt.secret *.env exec_config.json version.json
+      *.log jwt.secret *.env exec_config.json version.json `
+      *.tar.gz *.tgz test_*.txt test_*.js _query.sql _verify_*.js _tmp_*.js *.md
+# ★ 注意：绝不全局排除 *.sql —— src/db/schema.sql 与 menu_seed.sql 是运行时必需的建表/菜单种子文件
 $rc = $LASTEXITCODE
 if ($rc -ge 8) { Fail "robocopy 打包失败（exit=$rc）" }
 Write-Host "暂存目录：$stage"
