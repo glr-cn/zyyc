@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=218'; // 2026-11-29 → 分页标准化：新增公共分页组件 pagination.js（条数20~1000+上一页/下一页+跳页），13 个页面统一接入；导出上限 10万→50万
+  const BUILD_VERSION = 'v=219'; // 2026-11-29 → users.js TDZ 修复：pagerState 声明移到 load() 首调之前（线上「加载中…」卡死）；pagination.js/shops.js 已排查无同类问题
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

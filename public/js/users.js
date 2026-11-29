@@ -15,11 +15,12 @@ window.ERP_PAGES.users = function (host) {
     </table>
     <div id="userPager"></div>`;
 
+  // ★ 2026-11-29 分页标准化：公共分页组件（条数 20~1000 + 上一页/下一页 + 跳至 N 页）
+  // ★ v=219 修复：pagerState 必须在 load() 调用之前声明——原写在 load() 之后触发 TDZ（暂时性死区）ReferenceError
+  const pagerState = { page: 1, pageSize: 20 };
+
   $('addBtn').onclick = () => openModal(null);
   load();
-
-  // ★ 2026-11-29 分页标准化：公共分页组件（条数 20~1000 + 上一页/下一页 + 跳至 N 页）
-  const pagerState = { page: 1, pageSize: 20 };
 
   async function load() {
     const r = await API.get('/users?page=' + pagerState.page + '&pageSize=' + pagerState.pageSize);
