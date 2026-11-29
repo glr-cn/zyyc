@@ -287,6 +287,9 @@ router.post('/records/batch', upload.single('image'), (req, res) => {
     if (rows.length > 50) { const e = new Error('单次批量最多 50 行'); e.code = 400; throw e; }    // ★ 财务反馈：某店铺今天没充值（单号留空/0）是常态 —— 后端同口径过滤
     //   waybill_count <= 0 的行，全部过滤后为空才 400（与前端"跳过空行+二次确认"对齐）
     rows = rows.filter((r) => r && Number(r.waybill_count) > 0);
+    // ★ m05790 诊断日志：后端收到的原始时间参数（journalctl -u light-erp@<slot> 可查）——
+    //   若前端已清洗而后端仍报时间格式错，此处打印值即真相（区分前端脏值 vs 后端旧代码）
+    console.log('[recharge][batch] 收到时间参数:', req.body.recharge_time, '| 有效行数:', rows.length);
     if (rows.length === 0) {
       const e = new Error('请至少填写一行有效的充值单号'); e.code = 400; throw e;
     }

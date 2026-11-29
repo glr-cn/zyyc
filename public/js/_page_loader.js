@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=252'; // 2026-11-29 → 后端 parseTime 终极兜底：斜杠/T 统一归一化（服务端一劳永逸，旧客户端脏值也能落库）
+  const BUILD_VERSION = 'v=253'; // 2026-11-29 → batch 路由加诊断日志（收到时间参数/有效行数，journalctl 可查）——前端 payload 链路审计无问题（行级不含时间，FormData 级已清洗）
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {
