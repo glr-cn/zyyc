@@ -625,18 +625,18 @@
             <tbody>${rows}</tbody>
           </table>
         </div>
-        <div style="margin-top:10px;display:flex;align-items:center;gap:10px;font-size:13px;color:#606266;justify-content:flex-end;">
-          <span>共 <b>${oqState.total.toLocaleString()}</b> 条</span>
-          <select id="oqPageSize" style="padding:4px 6px;border:1px solid #dcdfe6;border-radius:4px;">
-            ${[20, 50, 100, 200].map((n) => `<option value="${n}" ${n === oqState.pageSize ? 'selected' : ''}>${n} 条/页</option>`).join('')}
-          </select>
-          <button id="oqPrev" style="padding:4px 12px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;cursor:pointer;" ${oqState.page <= 1 ? 'disabled' : ''}>上一页</button>
-          <span>第 ${oqState.page} / ${pages} 页</span>
-          <button id="oqNext" style="padding:4px 12px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;cursor:pointer;" ${oqState.page >= pages ? 'disabled' : ''}>下一页</button>
-        </div>`;
-      wrap.querySelector('#oqPageSize').onchange = (e) => { oqState.pageSize = Number(e.target.value); oqState.page = 1; doQuery(); };
-      wrap.querySelector('#oqPrev').onclick = () => { if (oqState.page > 1) { oqState.page--; doQuery(); } };
-      wrap.querySelector('#oqNext').onclick = () => { const pages2 = Math.ceil(oqState.total / oqState.pageSize); if (oqState.page < pages2) { oqState.page++; doQuery(); } };
+        <div style="margin-top:10px;"></div>`;
+      // 2026-11-29 分页标准化：统一公共分页组件（条数 20~1000 + 上一页/下一页 + 跳至 N 页）
+      const pagerHost = document.createElement('div');
+      wrap.appendChild(pagerHost);
+      ERP.renderPagination(pagerHost, {
+        page: oqState.page, pages, total: oqState.total, pageSize: oqState.pageSize,
+        onChange: (p, size) => {
+          oqState.page = p;
+          if (size !== oqState.pageSize) oqState.pageSize = size;
+          doQuery();
+        },
+      });
     }
 
     function doQuery() {

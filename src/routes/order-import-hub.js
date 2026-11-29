@@ -584,7 +584,7 @@ router.post('/stream/abort', auth, gate, (req, res) => {
 router.get('/query', auth, gate, (req, res) => {
   try {
     const { f, sqlWhere, args } = parseFilters(req.query);
-    const pageSize = Math.min(100, Math.max(1, parseInt(req.query.pageSize || '50', 10) || 50));  // ★ 收紧到 ≤100
+    const pageSize = Math.min(1000, Math.max(1, parseInt(req.query.pageSize || '50', 10) || 50));  // 2026-11-29 分页标准化：放宽到 ≤1000（前端统一条数下拉 20~1000）
     const total = db.prepare(`SELECT COUNT(*) c FROM oih_rows ${sqlWhere}`).get(...args).c;
 
     const COLS = `row_id,batch_id,platform,sheet_name,waybill_no,owner_name,shop_name,
@@ -930,7 +930,7 @@ router.get('/export', auth, gate, (req, res) => {
     const rows = db.prepare(`
       SELECT waybill_no,platform,sheet_name,owner_name,shop_name,carrier,order_date,
         to_province,to_city,to_district,region_class,receiver_address
-      FROM oih_rows ${sqlWhere} ORDER BY order_date DESC, row_id DESC LIMIT 100000
+      FROM oih_rows ${sqlWhere} ORDER BY order_date DESC, row_id DESC LIMIT 500000
     `).all(...args);
     const xlsx = require('xlsx');
     const aoa = [['快递单号', '平台', '来源Sheet', '货主', '店铺', '快递公司', '日期', '省', '市', '区县', '地区分类', '收件地址']];
@@ -964,7 +964,7 @@ router.get('/rejects', auth, gate, (req, res) => {
     if (type && type !== '全部') { where.push('reason_type=?'); args.push(type); }
     const sqlWhere = where.length ? 'WHERE ' + where.join(' AND ') : '';
     const page = Math.max(1, parseInt(req.query.page || '1', 10) || 1);
-    const pageSize = Math.min(500, Math.max(1, parseInt(req.query.pageSize || '50', 10) || 50));
+    const pageSize = Math.min(1000, Math.max(1, parseInt(req.query.pageSize || '50', 10) || 50));  // 2026-11-29 分页标准化：放宽到 ≤1000
     const total = db.prepare(`SELECT COUNT(*) c FROM oih_rejects ${sqlWhere}`).get(...args).c;
     const rows = db.prepare(`
       SELECT reject_id,batch_id,platform,sheet_name,excel_row,reason_type,reason,waybill_no,owner_name,raw_json,created_at
@@ -987,7 +987,7 @@ router.get('/rejects/export', auth, gate, (req, res) => {
     const sqlWhere = where.length ? 'WHERE ' + where.join(' AND ') : '';
     const rows = db.prepare(`
       SELECT batch_id,platform,sheet_name,excel_row,reason_type,reason,waybill_no,owner_name,raw_json
-      FROM oih_rejects ${sqlWhere} ORDER BY batch_id DESC, reject_id ASC LIMIT 100000
+      FROM oih_rejects ${sqlWhere} ORDER BY batch_id DESC, reject_id ASC LIMIT 500000
     `).all(...args);
     const xlsx = require('xlsx');
     const TYPE_LABEL = { duplicate: '重复跳过', filtered: '条件过滤', empty: '空数据失败', write_error: '写入失败' };

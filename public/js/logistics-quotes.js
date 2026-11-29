@@ -67,13 +67,18 @@
           <thead><tr><th>网点名称</th><th>快递编码</th><th>抛比</th><th>覆盖规则数</th><th>操作</th></tr></thead>
           <tbody>${rows.length ? rows.map(rowHtml).join('') : `<tr><td colspan="5" class="empty">暂无数据</td></tr>`}</tbody>
         </table>
-        <div class="pager">
-          <button id="prevBtn" ${state.page <= 1 ? 'disabled' : ''}>上一页</button>
-          <span>第 ${state.page} / ${state.pages} 页（共 ${total} 条）</span>
-          <button id="nextBtn" ${state.page >= state.pages ? 'disabled' : ''}>下一页</button>
-        </div>`;
+        <div class="pager" id="lqPager"></div>`;
       bind();
       bindRows();
+      // 2026-11-29 分页标准化：统一公共分页组件
+      ERP.renderPagination(host.querySelector('#lqPager'), {
+        page: state.page, pages: state.pages, total, pageSize: state.pageSize,
+        onChange: (p, size) => {
+          state.page = p;
+          if (size !== state.pageSize) { state.pageSize = size; state.page = 1; }
+          load();
+        },
+      });
     }
 
     function rowHtml(g) {
@@ -104,8 +109,6 @@
         $('xlsInput').onchange = onUpload;
       }
       $('exportBtn').onclick = onExport; // 导出只读：所有可访问本页角色均可用
-      $('prevBtn').onclick = () => { if (state.page > 1) { state.page--; load(); } };
-      $('nextBtn').onclick = () => { if (state.page < state.pages) { state.page++; load(); } };
     }
     // 列表按钮统一按 data-code + data-act 委托绑定
     function bindRows() {

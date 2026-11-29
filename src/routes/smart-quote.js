@@ -1,4 +1,4 @@
-// 智能测单路由（单据 → 智能测单 / 历史测算）：单笔测算 + Excel 导入测算 + 模板下载
+﻿// 智能测单路由（单据 → 智能测单 / 历史测算）：单笔测算 + Excel 导入测算 + 模板下载
 // + 管理员高级配置（起步重量 / 面单类型白名单）+ 历史测算批次
 // 权限：auth + menuGate('smart_quote')（仅菜单授权角色可见可用）
 //       PUT /config 额外 roleGate（管理员 / 超级管理员）才可调
@@ -245,7 +245,7 @@ router.get('/history/:id/records', (req, res) => {
   if (!id) return res.status(400).json({ error: '缺少批次 id' });
   const q = (req.query.q || '').trim();
   const page = Math.max(1, Number(req.query.page) || 1);
-  const pageSize = 20;
+  const pageSize = Math.min(1000, Math.max(1, Number(req.query.pageSize) || 20)); // 2026-11-29 分页标准化：支持条数下拉
   const where = ['batch_id=?'];
   const params = [id];
   if (q) { where.push('so_no LIKE ? ESCAPE char(92)'); params.push('%' + escLike(q) + '%'); }

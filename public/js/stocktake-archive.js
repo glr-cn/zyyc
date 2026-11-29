@@ -1,4 +1,4 @@
-// ============================================================================
+﻿// ============================================================================
 //  盘点归档独立列表页 · v200
 //  ----------------------------------------------------------------------------
 //  四个新需求：① 数据来源列 + 筛选；② 盘点方式列；③ 起止日期（默认本月）；
@@ -8,7 +8,6 @@
 (function () {
   const PAGE = 'stocktake_archive';
   const API_BASE = '/stocktakes';
-  const PAGE_SIZES = [20, 30, 50, 100, 200, 500];
 
   let host = null;
   let archives = [];
@@ -61,21 +60,8 @@
   }
 
   function paginationBar() {
-    const pages = Math.max(1, Math.ceil(total / pageSize));
-    const cur = page + 1;  // 显示给用户 1-based
-    const prev = page > 0 ? '<button class="st-page-btn" data-p="' + (page - 1) + '">◀ 上一页</button>' : '';
-    const next = cur < pages ? '<button class="st-page-btn" data-p="' + (page + 1) + '">下一页 ▶</button>' : '';
-    const sizeOpts = PAGE_SIZES.map((s) =>
-      '<option value="' + s + '"' + (s === pageSize ? ' selected' : '') + '>' + s + '</option>').join('');
-    return '<div class="st-arch-pager">' +
-      '<span class="st-arch-pager-info">共 ' + total + ' 条，第 ' + cur + '/' + pages + ' 页</span>' +
-      prev +
-      '<span class="st-arch-pager-num">' + cur + '</span>' +
-      next +
-      '<label class="st-arch-size">每页' +
-        '<select id="stArchPageSize">' + sizeOpts + '</select>条' +
-      '</label>' +
-    '</div>';
+    // 2026-11-29 分页标准化：占位容器，事件渲染在 bind() 里由公共组件接管
+    return '<div class="st-arch-pager" id="stArchPager"></div>';
   }
 
   function archiveTable() {
@@ -183,12 +169,18 @@
     const ownerInp = host.querySelector('#stArchOwner');
     if (ownerInp && fbtn) ownerInp.onkeydown = (e) => { if (e.key === 'Enter') fbtn.click(); };
 
-    // 分页大小
-    const sizeSel = host.querySelector('#stArchPageSize');
-    if (sizeSel) sizeSel.onchange = () => { pageSize = parseInt(sizeSel.value, 10) || 20; page = 0; loadArchives(); };
-    host.querySelectorAll('.st-page-btn').forEach((el) => {
-      el.onclick = () => { page = parseInt(el.dataset.p, 10); loadArchives(); };
-    });
+    // 分页（2026-11-29 分页标准化：公共组件；内部 page 从 0 起 → 组件用 1 起）
+    const pagerHost = host.querySelector('#stArchPager');
+    if (pagerHost) {
+      ERP.renderPagination(pagerHost, {
+        page: page + 1, pages: Math.max(1, Math.ceil(total / pageSize)), total, pageSize,
+        onChange: (p, size) => {
+          page = p - 1;
+          if (size !== pageSize) { pageSize = size; page = 0; }
+          loadArchives();
+        },
+      });
+    }
 
     // 操作
     host.querySelectorAll('.st-view').forEach((el) => el.onclick = () => openDetail(Number(el.dataset.id), 'view'));

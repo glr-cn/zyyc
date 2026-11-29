@@ -192,11 +192,7 @@
             ${pageRows.length ? pageRows.map(resultRowHtml).join('') : `<tr><td colspan="12" class="empty">暂无测算结果，上传 Excel 后自动生成；单笔试算请切换到「单笔测算」Tab</td></tr>`}
           </tbody>
         </table>
-        <div class="pager">
-          <button id="prevBtn" type="button" ${state.page <= 1 ? 'disabled' : ''}>上一页</button>
-          <span>第 ${state.page} / ${state.pages} 页（符合 ${filteredN} 条）${filterNote}</span>
-          <button id="nextBtn" type="button" ${state.page >= state.pages ? 'disabled' : ''}>下一页</button>
-        </div>`;
+        <div class="pager" id="sqPager"></div>`;
     }
 
     function renderBatch() {
@@ -216,9 +212,26 @@
       onB('tplBtn', 'onclick', onDownloadTemplate);
       onB('xlsBtn', 'onclick', onPickFile);
       onB('xlsInput', 'onchange', onUpload);
-      // 分页
-      onB('prevBtn', 'onclick', () => { if (state.page > 1) { state.page--; renderBatch(); } });
-      onB('nextBtn', 'onclick', () => { if (state.page < state.pages) { state.page++; renderBatch(); } });
+      // 分页（2026-11-29 分页标准化：公共组件；filterNote 迁移到组件上方提示行）
+      const sqPager = panelBatch.querySelector('#sqPager');
+      if (sqPager) {
+        const frLen = filtered().length, totalN = state.results.length;
+        if (frLen !== totalN) {
+          const note = document.createElement('div');
+          note.className = 'muted';
+          note.style.cssText = 'font-size:12px;margin-top:8px;';
+          note.textContent = '按配置筛选：' + frLen + '/' + totalN + ' 条符合，其余未计入复制';
+          sqPager.parentNode.insertBefore(note, sqPager);
+        }
+        ERP.renderPagination(sqPager, {
+          page: state.page, pages: state.pages, total: frLen, pageSize: state.pageSize,
+          onChange: (p, size) => {
+            state.page = p;
+            if (size !== state.pageSize) { state.pageSize = size; state.page = 1; }
+            renderBatch();
+          },
+        });
+      }
       // 分批复制
       onB('copyAllBtn', 'onclick', () => doCopy(soNumbers().join('\n'), '已复制全部 ' + soNumbers().length + ' 个 SO 单号'));
       panelBatch.querySelectorAll('.copyBatch').forEach((b) => {

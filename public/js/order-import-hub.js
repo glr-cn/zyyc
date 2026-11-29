@@ -118,17 +118,15 @@
           };
         });
         const pages = Math.max(1, Math.ceil(data.total / pageSize));
-        $('#__oihRejPager').innerHTML = `
-          <span>共 ${data.total.toLocaleString()} 条</span>
-          <select id="__oihRejSize" style="padding:4px 6px;border:1px solid #dcdfe6;border-radius:4px;">
-            ${[50, 100, 200].map((n) => `<option value="${n}" ${n === pageSize ? 'selected' : ''}>${n} 条/页</option>`).join('')}
-          </select>
-          <button id="__oihRejPrev" style="padding:4px 12px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;cursor:pointer;" ${page <= 1 ? 'disabled' : ''}>上一页</button>
-          <span>第 ${page} / ${pages} 页</span>
-          <button id="__oihRejNext" style="padding:4px 12px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;cursor:pointer;" ${page >= pages ? 'disabled' : ''}>下一页</button>`;
-        $('#__oihRejSize').onchange = (e) => { pageSize = Number(e.target.value); page = 1; load(); };
-        $('#__oihRejPrev').onclick = () => { if (page > 1) { page--; load(); } };
-        $('#__oihRejNext').onclick = () => { if (page < pages) { page++; load(); } };
+        // 2026-11-29 分页标准化：统一公共分页组件（条数 20~1000 + 上一页/下一页 + 跳至 N 页）
+        ERP.renderPagination($('#__oihRejPager'), {
+          page, pages, total: data.total, pageSize,
+          onChange: (p, size) => {
+            page = p;
+            if (size !== pageSize) { pageSize = size; page = 1; }
+            load();
+          },
+        });
       }).catch((e) => {
         $('#__oihRejBody').innerHTML = `<div style="padding:30px;text-align:center;color:#f56c6c;">❌ 加载失败：${esc(e.message)}</div>`;
       });
@@ -1020,19 +1018,32 @@
               <th style="padding:7px;border:1px solid #ebeef5;">收件地区</th><th style="padding:7px;border:1px solid #ebeef5;">分类</th>
             </tr></thead><tbody>${body}</tbody></table>
           </div>
-          <div style="margin-top:10px;display:flex;align-items:center;gap:10px;font-size:13px;color:#606266;justify-content:flex-end;">
-            <span>共 <b>${total.toLocaleString()}</b> 条</span>
-            <span style="color:#c0c4cc;">（游标翻页 · 最多 100 页，更早历史请用导出）</span>
-            <select id="oihPageSize" style="padding:4px 6px;border:1px solid #dcdfe6;border-radius:4px;">
-              ${[20, 50, 100].map((n) => `<option value="${n}" ${n === pageSize ? 'selected' : ''}>${n} 条/页</option>`).join('')}
-            </select>
-            <button id="oihPrev" style="padding:4px 12px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;cursor:pointer;" ${!hasPrev ? 'disabled' : ''}>← 上一页</button>
-            <span>第 ${page} 页</span>
-            <button id="oihNext" style="padding:4px 12px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;cursor:pointer;" ${!hasMore ? 'disabled' : ''}>下一页 →</button>
-          </div>`;
-        $('#oihPageSize').onchange = (e) => { pageSize = Number(e.target.value); resetCursor(); doQuery(); };
-        $('#oihPrev').onclick = () => { if (hasPrev) { page = Math.max(1, page - 1); doQuery('prev'); } };
-        $('#oihNext').onclick = () => { if (hasMore) { page = page + 1; doQuery('next'); } };
+          <div style="margin-top:10px;"></div>`;
+        // 2026-11-29 分页标准化：统一公共分页组件。
+        // 翻页策略：相邻页（上一页/下一页）仍走 keyset 游标（0.2ms）；跳页走后端 OFFSET 兜底（≤100 页）。
+        const maxPage = Math.min(data.pageLimit || 100, Math.max(1, Math.ceil(total / pageSize)));
+        const pagerHost = document.createElement('div');
+        $('#oihQResult').appendChild(pagerHost);
+        const hint = document.createElement('div');
+        hint.style.cssText = 'font-size:12px;color:#c0c4cc;text-align:right;margin-top:4px;';
+        hint.textContent = '更早历史（超过 ' + maxPage + ' 页）请使用「导出」';
+        $('#oihQResult').appendChild(hint);
+        ERP.renderPagination(pagerHost, {
+          page, pages: maxPage, total, pageSize,
+          onChange: (p, size) => {
+            if (size !== pageSize) {           // 条数变化 → 重置回第 1 页
+              pageSize = size; resetCursor(); doQuery(); return;
+            }
+            if (p === page - 1 && hasPrev) {   // 相邻上一页 → 游标回退
+              page = p; doQuery('prev'); return;
+            }
+            if (p === page + 1 && hasMore) {   // 相邻下一页 → 游标前进
+              page = p; doQuery('next'); return;
+            }
+            // 跳页（含跳回第 1 页）→ 清游标走 OFFSET 兜底
+            page = p; curCursor = null; history = []; doQuery();
+          },
+        });
       }).catch((e) => {
         $('#oihQResult').innerHTML = `<div style="padding:24px;text-align:center;color:#f56c6c;">❌ 查询失败：${esc(e.message)}</div>`;
       });

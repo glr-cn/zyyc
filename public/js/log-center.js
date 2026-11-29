@@ -232,13 +232,18 @@
           <tbody>${rows.length ? rows.map(rowHtml).join('')
             : '<tr><td colspan="7" class="empty">暂无符合条件的日志</td></tr>'}</tbody>
         </table>
-        <div class="pager">
-          <button id="prevBtn" ${state.page <= 1 ? 'disabled' : ''}>上一页</button>
-          <span>第 ${state.page} / ${state.pages} 页（共 ${total} 条）</span>
-          <button id="nextBtn" ${state.page >= state.pages ? 'disabled' : ''}>下一页</button>
-        </div>`;
+        <div class="pager" id="logPager"></div>`;
       bind();
       initDateRange();
+      // 2026-11-29 分页标准化：统一公共分页组件
+      ERP.renderPagination(host.querySelector('#logPager'), {
+        page: state.page, pages: state.pages, total, pageSize: state.pageSize,
+        onChange: (p, size) => {
+          state.page = p;
+          if (size !== state.pageSize) { state.pageSize = size; state.page = 1; }
+          load();
+        },
+      });
       rows.forEach((row) => {
         const b = $('view_' + row.id);
         if (b) b.onclick = () => openDetail(row.id);
@@ -264,8 +269,6 @@
       };
       $('opSel').onchange = () => { collect(); state.page = 1; load(); };
       $('actSel').onchange = () => { collect(); state.page = 1; load(); };
-      $('prevBtn').onclick = () => { if (state.page > 1) { state.page--; load(); } };
-      $('nextBtn').onclick = () => { if (state.page < state.pages) { state.page++; load(); } };
     }
 
     // ---------- 详情弹窗：先看"一句话说明"，技术信息按需展开 ----------

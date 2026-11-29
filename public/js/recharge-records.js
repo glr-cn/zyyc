@@ -228,12 +228,18 @@
               + (x.image_mime ? '<button class="mini" data-view="' + x.record_id + '">查看凭证图</button>' : '')
               + '<button class="mini danger" data-del="' + x.record_id + '">删除</button></td>'
               + '</tr>').join('') + '</tbody></table>'
-            + pagerHtml(st.page, pages, st.total, { prev: 'expPrev', next: 'expNext' });
+            + '<div data-rc-pager="exp"></div>';
         }
         box.innerHTML = html;
-        const pv = $(hostEl, 'expPrev'), nx = $(hostEl, 'expNext');
-        if (pv) pv.onclick = () => { if (st.page > 1) { st.page--; loadRecords(); } };
-        if (nx) nx.onclick = () => { if (st.page < pages) { st.page++; loadRecords(); } };
+        // 2026-11-29 分页标准化：统一公共分页组件
+        ERP.renderPagination(box, {
+          page: st.page, pages, total: st.total, pageSize: st.pageSize,
+          onChange: (p, size) => {
+            st.page = p;
+            if (size !== st.pageSize) { st.pageSize = size; st.page = 1; }
+            loadRecords();
+          },
+        });
         bindRecordOps(box, r.data, loadRecords);
       } catch (e) { toast(e.message || '加载充值记录失败', 'error'); }
     }
@@ -465,12 +471,19 @@
               + (x.image_mime ? '<button class="mini" data-view="' + x.record_id + '">查看凭证图</button>' : '')
               + '<button class="mini danger" data-del="' + x.record_id + '">删除</button></td>'
               + '</tr>').join('') + '</tbody></table>'
-            + pagerHtml(st.page, pages, st.total, { prev: 'cusPrev', next: 'cusNext' });
+            + '<div data-rc-pager="cus"></div>';
         }
         box.innerHTML = html;
-        const pv = $(hostEl, 'cusPrev'), nx = $(hostEl, 'cusNext');
-        if (pv) pv.onclick = () => { if (st.page > 1) { st.page--; loadRecords(); } };
-        if (nx) nx.onclick = () => { if (st.page < pages) { st.page++; loadRecords(); } };
+        // 2026-11-29 分页标准化：统一公共分页组件
+        const cusPager = box.querySelector('[data-rc-pager="cus"]');
+        if (cusPager) ERP.renderPagination(cusPager, {
+          page: st.page, pages, total: st.total, pageSize: st.pageSize,
+          onChange: (p, size) => {
+            st.page = p;
+            if (size !== st.pageSize) { st.pageSize = size; st.page = 1; }
+            loadRecords();
+          },
+        });
         bindRecordOps(box, r.data, loadRecords);
       } catch (e) { toast(e.message || '加载客户充值记录失败', 'error'); }
     }
@@ -496,12 +509,19 @@
               + '<td class="num">' + x.quantity + '</td><td>' + esc(x.remark) + '</td><td>' + esc(x.created_by) + '</td>'
               + '<td class="ops"><button class="mini" data-iedit="' + x.issue_id + '">编辑</button>'
               + '<button class="mini danger" data-idel="' + x.issue_id + '">删除</button></td></tr>').join('') + '</tbody></table>'
-            + pagerHtml(sub.issue.page, pages, sub.issue.total, { prev: 'issPrev', next: 'issNext' });
+            + '<div data-rc-pager="iss"></div>';
         }
         box.innerHTML = html;
-        const pv = $(hostEl, 'issPrev'), nx = $(hostEl, 'issNext');
-        if (pv) pv.onclick = () => { if (sub.issue.page > 1) { sub.issue.page--; loadIssues(); } };
-        if (nx) nx.onclick = () => { if (sub.issue.page < pages) { sub.issue.page++; loadIssues(); } };
+        // 2026-11-29 分页标准化：统一公共分页组件
+        const issPager = box.querySelector('[data-rc-pager="iss"]');
+        if (issPager) ERP.renderPagination(issPager, {
+          page: sub.issue.page, pages, total: sub.issue.total, pageSize: st.pageSize,
+          onChange: (p, size) => {
+            sub.issue.page = p;
+            if (size !== st.pageSize) { st.pageSize = size; sub.issue.page = 1; }
+            loadIssues();
+          },
+        });
         box.querySelectorAll('button[data-iedit]').forEach((b) => {
           b.onclick = () => issueForm(r.data.find((x) => x.issue_id === Number(b.dataset.iedit)));
         });

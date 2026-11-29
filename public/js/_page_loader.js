@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=217'; // 2026-11-29 → 看板冷热分离（/dashboard 按时间范围分流：冷=只查统计表快照，热=原表近3天，混合=聚合表+热段合并）+ stats worker 空库容错
+  const BUILD_VERSION = 'v=218'; // 2026-11-29 → 分页标准化：新增公共分页组件 pagination.js（条数20~1000+上一页/下一页+跳页），13 个页面统一接入；导出上限 10万→50万
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

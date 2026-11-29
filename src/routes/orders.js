@@ -344,7 +344,7 @@ router.get('/query/export', auth, menuGate('order_dashboard'), (req, res) => {
     const t = filters.start; filters.start = filters.end; filters.end = t;
   }
   try {
-    const rows = ordersQuery.queryAll(db, filters, ownerScope(req), 100000);
+    const rows = ordersQuery.queryAll(db, filters, ownerScope(req), 500000);  // 2026-11-29 分页标准化：导出上限 10万→50万
     const EXPORT_HEADERS = ['快递单号', '平台', '快递公司', '客户名称', '货主名称', '发货量', '单位', '订单日期', '付款状态', '收件省', '收件市', '收件区县', '地区分类'];
     const aoa = [EXPORT_HEADERS].concat(rows.map((r) => [
       r.order_no, r.wms_platform, r.waybill_type || '未标注', r.customer_name || '', r.owner_name,

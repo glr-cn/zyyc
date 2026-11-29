@@ -38,7 +38,9 @@ test('前端 PAGE_META / 懒加载 MAP / ERP_PAGES 注册齐全', () => {
   // 西玛京东单真实功能：Excel 导入+行内清洗+A4 打印+归档
   assert.ok(page.includes('Excel 导入清洗') || page.includes('行内清洗'), '页面应含清洗功能');
   assert.ok((page.includes('A4 打印') || page.includes('A4 portrait') || /@page\{size:A4/.test(page)), '页面应含 A4 打印功能');
-  assert.ok((page.includes('页码') || page.includes('页，共')) && page.includes('拣货人'), '页面应含页码/拣货人打印需求点');
+  // 2026-11-29：sima-jd 数据分页改用公共 ERP.renderPagination（原「页码按钮」注释已删），
+  // 打印需求点改为断言打印页脚的真实文案（ftr-page「第 x / y 页」+ 拣货人）
+  assert.ok(/第 \$\{p \+ 1\} \/ \$\{pages\.length\} 页/.test(page) && page.includes('拣货人'), '页面应含打印页码/拣货人需求点');
 });
 
 test('菜单版本 v16+ 前后端一致（顶级菜单→单据子菜单，后续可 bump 到更高版本）', () => {

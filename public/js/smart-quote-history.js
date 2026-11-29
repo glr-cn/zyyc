@@ -1,4 +1,4 @@
-// 历史测算（单据 → 历史测算）：查看每次 Excel 上传的测算批次及明细
+﻿// 历史测算（单据 → 历史测算）：查看每次 Excel 上传的测算批次及明细
 (function () {
   const PAGE = 'smart_quote_history';
 
@@ -14,7 +14,7 @@
   };
 
   function createPage() {
-    const state = { view: 'list', batches: [], batchId: null, batchName: '', records: [], page: 1, pages: 1, q: '' };
+    const state = { view: 'list', batches: [], batchId: null, batchName: '', records: [], page: 1, pages: 1, total: 0, pageSize: 20, q: '' };
     let host = null;
     const $ = (id) => host && host.querySelector('#' + id);
 
@@ -74,11 +74,7 @@
           </tr></thead>
           <tbody>${rows}</tbody>
         </table>
-        <div class="pager">
-          <button id="prevBtn" ${state.page <= 1 ? 'disabled' : ''}>上一页</button>
-          <span>第 ${state.page} / ${state.pages} 页（共 ${state.records.length ? '' : ''}）</span>
-          <button id="nextBtn" ${state.page >= state.pages ? 'disabled' : ''}>下一页</button>
-        </div>`;
+        <div class="pager" id="sqhPager"></div>`;
     }
 
     function render() {
@@ -95,8 +91,11 @@
         $('backBtn').onclick = () => { state.view = 'list'; state.batchId = null; state.batchName = ''; loadList(); };
         $('recSearch').onclick = () => { state.q = $('recQ').value.trim(); state.page = 1; loadRecords(); };
         $('recQ').onkeydown = (e) => { if (e.key === 'Enter') { state.q = $('recQ').value.trim(); state.page = 1; loadRecords(); } };
-        $('prevBtn').onclick = () => { if (state.page > 1) { state.page--; loadRecords(); } };
-        $('nextBtn').onclick = () => { if (state.page < state.pages) { state.page++; loadRecords(); } };
+        // 2026-11-29 分页标准化：统一公共分页组件
+        ERP.renderPagination($('sqhPager'), {
+          page: state.page, pages: state.pages, total: state.total, pageSize: state.pageSize,
+          onChange: (p, size) => { state.page = p; if (size !== state.pageSize) { state.pageSize = size; state.page = 1; } loadRecords(); },
+        });
       }
     }
 
@@ -110,11 +109,12 @@
       loadRecords();
     }
     function loadRecords() {
-      API.get('/smart-quote/history/' + state.batchId + '/records?page=' + state.page + (state.q ? '&q=' + encodeURIComponent(state.q) : ''))
+        API.get('/smart-quote/history/' + state.batchId + '/records?page=' + state.page + '&pageSize=' + state.pageSize + (state.q ? '&q=' + encodeURIComponent(state.q) : ''))
         .then((r) => {
           state.records = (r && r.data) || [];
           state.pages = (r && r.pages) || 1;
           state.page = (r && r.page) || 1;
+          state.total = (r && r.total) || 0;
           render();
         })
         .catch((e) => alert('加载明细失败：' + e.message));

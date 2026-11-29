@@ -1,4 +1,4 @@
-/* ============================================================
+﻿/* ============================================================
    Sima-JD 拣货系统 — 西玛京东单拣货
    页面注入：window.ERP_PAGES.sima_jd = createPage()
    ============================================================ */
@@ -83,7 +83,7 @@
   let goodsLoadPromise = null;
   function preloadGoods() { if (!goodsLoadPromise) goodsLoadPromise = loadGoods(); return goodsLoadPromise; }
   let goodsPage = 1;
-  const GOODS_PAGE_SIZE = 20;
+  let goodsPageSize = 20; // 2026-11-29 分页标准化：支持条数下拉（20~1000）
 
   function saveSession() {
     try {
@@ -522,10 +522,10 @@
     ) : goodsList;
     // 计算分页
     const total = filtered.length;
-    const totalPages = Math.max(1, Math.ceil(total / GOODS_PAGE_SIZE));
+    const totalPages = Math.max(1, Math.ceil(total / goodsPageSize));
     if (goodsPage > totalPages) goodsPage = totalPages;
-    const startIdx = (goodsPage - 1) * GOODS_PAGE_SIZE;
-    const pageData = filtered.slice(startIdx, startIdx + GOODS_PAGE_SIZE);
+    const startIdx = (goodsPage - 1) * goodsPageSize;
+    const pageData = filtered.slice(startIdx, startIdx + goodsPageSize);
     // 渲染表格
     const html = pageData.map((g, i) => {
       const codeAttr = esc(g.goods_code);
@@ -542,7 +542,7 @@
       (kw ? '无匹配' : '暂无货品资料，点击上方 Excel 导入批量添加') + '</td></tr>';
     tbody.innerHTML = html;
     dlg.querySelector('#simaGoodsCount').textContent = '共 ' + total + ' 条';
-    // 渲染分页控件
+    // 渲染分页控件（2026-11-29 分页标准化：统一公共分页组件）
     let pager = dlg.querySelector('#simaGoodsPager');
     if (!pager) {
       pager = document.createElement('div');
@@ -550,39 +550,12 @@
       pager.style.cssText = 'display:flex;align-items:center;gap:6px;padding:8px 10px;background:#fafbfc;border-top:1px solid #eee;flex:0 0 auto;';
       dlg.querySelector('.st-mdl-body').appendChild(pager);
     }
-    let pagerHtml = '<button class="st-btn sm" id="gpPrev"' + (goodsPage <= 1 ? ' disabled' : '') + '>‹ 上一页</button>';
-    pagerHtml += '<span style="margin:0 8px;font-size:12px;color:#666;">第 <b>' + goodsPage + '</b> / ' + totalPages + ' 页</span>';
-    pagerHtml += '<button class="st-btn sm" id="gpNext"' + (goodsPage >= totalPages ? ' disabled' : '') + '>下一页 ›</button>';
-    // 页码按钮（最多显示 7 个）
-    const btnHtml = renderPageButtons(goodsPage, totalPages);
-    if (btnHtml) pagerHtml += '<span style="margin:0 8px;">' + btnHtml + '</span>';
-    pager.innerHTML = pagerHtml;
-    pager.querySelectorAll('[data-gp]').forEach(b => {
-      b.onclick = () => { goodsPage = Number(b.dataset.gp); renderGoodsDialog(); };
+    ERP.renderPagination(pager, {
+      page: goodsPage, pages: totalPages, total, pageSize: goodsPageSize,
+      onChange: (p, size) => { goodsPage = p; if (size !== goodsPageSize) { goodsPageSize = size; goodsPage = 1; } renderGoodsDialog(); },
     });
-    const prev = pager.querySelector('#gpPrev');
-    if (prev) prev.onclick = () => { if (goodsPage > 1) { goodsPage--; renderGoodsDialog(); } };
-    const next = pager.querySelector('#gpNext');
-    if (next) next.onclick = () => { if (goodsPage < totalPages) { goodsPage++; renderGoodsDialog(); } };
   }
-  function renderPageButtons(cur, total) {
-    if (total <= 7) {
-      let h = '';
-      for (let i = 1; i <= total; i++) h += '<button class="st-btn sm"' + (i === cur ? ' style="background:#409eff;border-color:#409eff;color:#fff;"' : '') + ' data-gp="' + i + '">' + i + '</button>';
-      return h;
-    }
-    let h = '';
-    const show = [1];
-    if (cur > 3) show.push('...');
-    for (let i = Math.max(2, cur - 1); i <= Math.min(total - 1, cur + 1); i++) show.push(i);
-    if (cur < total - 2) show.push('...');
-    show.push(total);
-    show.forEach(x => {
-      if (x === '...') h += '<span style="padding:0 4px;color:#999;">…</span>';
-      else h += '<button class="st-btn sm"' + (x === cur ? ' style="background:#409eff;border-color:#409eff;color:#fff;"' : '') + ' data-gp="' + x + '">' + x + '</button>';
-    });
-    return h;
-  }
+
   async function openGoodsDialog() {
     // 没加载过 → 等加载；已加载过 → 立即返回（不重复发请求）
     if (!goodsLoaded) {

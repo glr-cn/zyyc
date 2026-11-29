@@ -1,4 +1,4 @@
-/* ============================================================
+﻿/* ============================================================
    海洋演义蟹卡 — 前端页面（布局参考盘点单 stocktake.js）
    ============================================================ */
 (function () {
@@ -214,7 +214,7 @@
   let invFilterCode = '';   // 搜索关键字（卡号/货物代码/货物名称）
   let invSelectedCode = ''; // 汇总表选中的货物代码（空=全部）
   let invPage = 1;          // 当前页码
-  const INV_PAGE_SIZE = 20; // 每页条数
+  let invPageSize = 20; // 每页条数（2026-11-29 分页标准化：支持条数下拉 20~1000）
   let invTotal = 0;         // 总条数（后端返回）
 
   // 拉取一页卡号：status=状态筛选, keyword=搜索, page=页码, product_code=代码筛选
@@ -222,7 +222,7 @@
     opts = opts || {};
     const params = new URLSearchParams();
     params.set('page', opts.page || invPage || 1);
-    params.set('pageSize', INV_PAGE_SIZE);
+    params.set('pageSize', invPageSize);
     if (opts.status && opts.status !== 'all') params.set('status', opts.status);
     if (opts.keyword) params.set('keyword', opts.keyword);
     if (opts.product_code) params.set('product_code', opts.product_code);
@@ -453,7 +453,7 @@
       return '<tr>' +
         '<td style="text-align:center;"><input type="checkbox" class="oc-inv-check" data-id="' + r.id + '"' +
           (selectedInvIds.has(r.id) ? ' checked' : '') + (canEdit ? '' : ' disabled') + '></td>' +
-        '<td style="color:#888;">' + ((invPage - 1) * INV_PAGE_SIZE + i + 1) + '</td>' +
+        '<td style="color:#888;">' + ((invPage - 1) * invPageSize + i + 1) + '</td>' +
         '<td style="font-family:monospace;">' + esc(r.card_no) + '</td>' +
         '<td>' + esc(r.product_code) + '</td>' +
         '<td>' + esc(r.product_name) + '</td>' +
@@ -514,24 +514,15 @@
     renderInvPager();
   }
 
-  // 底部分页条
+  // 底部分页条（2026-11-29 分页标准化：统一公共分页组件）
   function renderInvPager() {
     const pager = document.querySelector('#ocInvPager');
     if (!pager) return;
-    const totalPages = Math.max(1, Math.ceil(invTotal / INV_PAGE_SIZE));
-    const current = invPage;
-    const prevDisabled = current <= 1 ? ' disabled' : '';
-    const nextDisabled = current >= totalPages ? ' disabled' : '';
-    pager.innerHTML =
-      '<button id="ocInvPrev" class="st-btn ghost" type="button"' + prevDisabled + '>◀ 上一页</button>' +
-      '<span style="font-size:13px; color:#606266;">第 <b style="color:#409eff;">' + current + '</b> / ' + totalPages + ' 页（共 ' + invTotal + ' 条）</span>' +
-      '<button id="ocInvNext" class="st-btn ghost" type="button"' + nextDisabled + '>下一页 ▶</button>';
-    pager.querySelector('#ocInvPrev').onclick = async () => {
-      if (invPage > 1) { invPage--; await reloadInvList(); }
-    };
-    pager.querySelector('#ocInvNext').onclick = async () => {
-      if (invPage < totalPages) { invPage++; await reloadInvList(); }
-    };
+    const totalPages = Math.max(1, Math.ceil(invTotal / invPageSize));
+    ERP.renderPagination(pager, {
+      page: invPage, pages: totalPages, total: invTotal, pageSize: invPageSize,
+      onChange: async (p, size) => { invPage = p; if (size !== invPageSize) { invPageSize = size; invPage = 1; } await reloadInvList(); },
+    });
   }
 
   async function editInvCard(id) {
