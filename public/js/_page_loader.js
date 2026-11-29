@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=241'; // 2026-11-29 → UI 视觉优化：录入卡强反馈(深浅蓝底+左3px强调边+外阴影+闪烁「录入中」Badge)、选中chip高亮光环、卡片间距/内边距/表格行高紧凑化
+  const BUILD_VERSION = 'v=242'; // 2026-11-29 → 录入卡按钮去冗余：移除[×]关闭图标（与[取消]重复），右侧保留[取消][确认添加] gap:8px 主次分明
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

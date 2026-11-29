@@ -35,7 +35,7 @@ ok(/await loadBoundShops\(\);/.test(src), '展开即按锁定公司自动加载�
 // ⑦ 录入卡自动列绑定店铺行（loadBoundShops 直接 addRow，不经勾选）
 ok(/shops\.forEach\(\(s\) => addRow\(s\)\)/.test(src), 'loadBoundShops 自动为每个绑定店铺生成行');
 // ⑧ 按钮上移标题栏（用户 2026-11-29：卡片长，免滚动提交；底部按钮区不得重复）
-ok(/rc-card-title">[^]*?id="b_cancel"[^]*?id="b_save"[^]*?id="rcInlineClose"/.test(src), '标题栏内依次为 取消→确认添加→×（Flex 右侧按钮组）');
+ok(/rc-card-title">[^]*?id="b_cancel"[^]*?id="b_save"/.test(src) && !src.includes('rcInlineClose'), '标题栏右侧按钮组=取消→确认添加（[×]已移除，与[取消]重复）');
 ok(!src.includes("'<div class=\"mg-toolbar\" style=\"margin-bottom:0\"><button class=\"ghost\" type=\"button\" id=\"b_cancel\""), '底部按钮区已移除（无重复绑定源）');
 // ⑨ 收尾布局修复（用户 2026-11-29 线上截图反馈）
 ok(/rc-thumb\{width:72px;height:72px/.test(src), '截图缩略图调大到 72px（看清单据金额）');

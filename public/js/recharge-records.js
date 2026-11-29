@@ -1312,7 +1312,6 @@
         + '<span style="margin-left:auto;display:inline-flex;gap:8px;align-items:center">'
         + '<button class="ghost" type="button" id="f_cancel" style="margin:0">取消</button>'
         + '<button class="primary" type="button" id="f_save" style="margin:0">确认添加</button>'
-        + '<button class="close" type="button" id="rcInlineClose" title="收起录入卡">×</button>'
         + '</span></div>'
         + '<div class="rc-field"><span>当前录入' + (isCustomer ? '客户+快递' : '快递公司') + '</span><div class="rc-price-hint" id="f_link_lock" style="font-weight:600;font-size:14px">'
         + (isCustomer ? '👤 ' : '📦 ') + esc(linkName) + '（当前单价 ¥' + num(Number(linkPrice), 4) + '，可解锁修改）</div></div>'
@@ -1347,7 +1346,7 @@
         document.removeEventListener('paste', onPaste);
         container.innerHTML = '';
       }
-      container.querySelector('#rcInlineClose').onclick = collapse;
+      // ★ 2026-11-29 [×] 图标已移除（与 [取消] 功能重复）；收起统一走 取消/保存成功/chip 再点
       container.querySelector('#f_cancel').onclick = collapse;
 
       // ---- 锁定的客户+快递（只读提示行携带 dataset，供保存与 Esc 锁回取值）----
@@ -1515,7 +1514,6 @@
         + '<span style="margin-left:auto;display:inline-flex;gap:8px;align-items:center">'
         + '<button class="ghost" type="button" id="b_cancel" style="margin:0">取消</button>'
         + '<button class="primary" type="button" id="b_save" style="margin:0">确认添加</button>'
-        + '<button class="close" type="button" id="rcInlineClose" title="收起录入卡">×</button>'
         + '</span></div>'
         + '<div class="rc-field"><span>当前录入快递</span><div class="rc-price-hint" id="b_company" style="font-weight:600;font-size:14px">📦 '
         + esc(companyName) + '（当前单价 ¥' + num(Number(companyPrice), 4) + '，店铺行单价默认取此价，可解锁修改）</div></div>'
@@ -1545,7 +1543,7 @@
         document.removeEventListener('paste', onPaste);
         container.innerHTML = '';
       }
-      container.querySelector('#rcInlineClose').onclick = collapse;
+      // ★ 2026-11-29 [×] 图标已移除（与 [取消] 功能重复）；收起统一走 取消/保存成功/chip 再点
       container.querySelector('#b_cancel').onclick = collapse;
 
       // ★ 公司锁定为单一对象（只读提示行，无 chips）；绑定时给 dataset 供 rowAmount/save 取 id 与默认价
