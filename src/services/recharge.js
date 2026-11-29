@@ -157,7 +157,10 @@ function resolveScopeRefs(db, body, scope) {
     link = { ...link, current_price: round4(manualPrice) };
   }
   return {
-    company_id: null, customer_id: link.customer_id, link_id: link.link_id,
+    // ★ m06004：必须显式返回 shop_id:null —— 缺此字段会让 INSERT 第4个参数(shop_id)为 undefined，
+    //   native node:sqlite 绑定 undefined 直接抛 "Provided value cannot be bound to SQLite parameter 4"。
+    //   （express 分支在 :131 已显式返回 shop_id，customer 分支此前遗漏）
+    company_id: null, customer_id: link.customer_id, shop_id: null, link_id: link.link_id,
     carrier: link.carrier, company_name: link.customer_name, customer_name: link.customer_name,
     price: link.current_price,
   };
@@ -573,14 +576,18 @@ function createRecord(db, body, file, user, batchId) {
   const amount = round2(count * price);
   const t = parseTime(body.recharge_time);
   const img = extractImage(file);
+  // ★ m06004 兜底：native node:sqlite 绑定 undefined 会抛 "Provided value cannot be bound to SQLite parameter N"，
+  //   而 wasm 回退驱动会把 undefined 当 null。统一 undefined→null，杜绝驱动差异导致的隐藏分叉。
+  const nn = (v) => (v === undefined ? null : v);
   const info = db.prepare(`INSERT INTO ${TABLE_RECORD}
     (scope,company_id,customer_id,shop_id,link_id,carrier,company_name,customer_name,amount,unit_price,waybill_count,
      recharge_time,image_blob,image_mime,image_name,remark,batch_id,created_by,created_by_id)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(scope, refs.company_id, refs.customer_id, refs.shop_id, refs.link_id, refs.carrier, refs.company_name, refs.customer_name,
-      amount, round4(price), count, t, img.blob, img.mime, img.name, clean(body.remark),
-      clean(batchId) || ('rec_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8)),
-      operatorName({ user }), user.user_id);
+    .run(nn(scope), nn(refs.company_id), nn(refs.customer_id), nn(refs.shop_id), nn(refs.link_id), nn(refs.carrier),
+      nn(refs.company_name), nn(refs.customer_name), nn(amount), nn(round4(price)), nn(count), nn(t),
+      nn(img.blob), nn(img.mime), nn(img.name), nn(clean(body.remark)),
+      nn(clean(batchId) || ('rec_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8))),
+      nn(operatorName({ user })), nn(user && user.user_id));
   return { record_id: Number(info.lastInsertRowid), waybill_count: count, amount, scope,
     batch_id: clean(batchId) || ('rec_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8)) };
 }

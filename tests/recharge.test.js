@@ -485,3 +485,39 @@ test('客户快递配置按客户分组（grouped）：合并/多价/排除共�
   assert.ok(gAfter.carriers.includes('圆通'), '聚合 carriers 含新名');
   d.close();
 });
+
+// ★ m06004 回归：native node:sqlite 严格绑定 undefined 会抛 "Provided value cannot be bound to SQLite parameter N"。
+//   客户充值(scope=customer)走 resolveScopeRefs 的 customer 分支，此前漏返回 shop_id → INSERT 第4个参数 undefined → 线上崩溃。
+//   wasm 回退驱动把 undefined 当 null 所以测试一直绿——必须用 native 驱动才能捕获。
+test('客户充值批量插入参数零 undefined（native node:sqlite 严格绑定，m06004）', (t) => {
+  let DatabaseSync;
+  try { DatabaseSync = require('node:sqlite').DatabaseSync; }
+  catch (_) { t.skip('native node:sqlite 不可用'); return; }
+  const svc = require('../src/services/recharge');
+  const d = new DatabaseSync(':memory:');
+  d.exec(`CREATE TABLE customers(customer_id INTEGER PRIMARY KEY, company_name TEXT, is_deleted INTEGER DEFAULT 0);
+    CREATE TABLE rc_customer_carriers(link_id INTEGER PRIMARY KEY, customer_id INTEGER, customer_name TEXT, carrier TEXT,
+      current_price REAL, remark TEXT, is_deleted INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT);
+    CREATE TABLE rc_customer_price_history(history_id INTEGER PRIMARY KEY, link_id INTEGER, old_price REAL, new_price REAL,
+      effective_at TEXT, operator TEXT);
+    CREATE TABLE rc_recharge_records(record_id INTEGER PRIMARY KEY, scope TEXT, company_id INTEGER, customer_id INTEGER,
+      shop_id INTEGER, link_id INTEGER, carrier TEXT, company_name TEXT, customer_name TEXT, amount REAL, unit_price REAL,
+      waybill_count INTEGER, recharge_time TEXT, image_blob BLOB, image_mime TEXT, image_name TEXT, remark TEXT,
+      batch_id TEXT, created_by TEXT, created_by_id INTEGER, is_deleted INTEGER DEFAULT 0, deleted_at TEXT,
+      created_at TEXT, updated_at TEXT);
+    INSERT INTO customers(customer_id,company_name) VALUES(1,'测试客户');
+    INSERT INTO rc_customer_carriers(link_id,customer_id,customer_name,carrier,current_price) VALUES(10,1,'测试客户','中通',5);`);
+  const user = { user_id: 1, username: 'admin' };
+  // 客户共享单号：scope=customer、link_id=10、无 shop_id —— 线上翻车形态
+  const r = svc.createRecord(d, { scope: 'customer', link_id: 10, waybill_count: 3,
+    recharge_time: '2026-11-30 00:15' }, null, user, 'batch_test');
+  const row = d.prepare(`SELECT scope,customer_id,shop_id,link_id,carrier,customer_name,amount,unit_price,waybill_count
+    FROM rc_recharge_records WHERE record_id=?`).get(r.record_id);
+  assert.equal(row.shop_id, null, 'shop_id 必须是 null 而非 undefined（INSERT 第4参数）');
+  assert.equal(row.customer_id, 1, 'link_id 查出的 customer_id 快照正确填入');
+  assert.equal(row.link_id, 10);
+  assert.equal(row.carrier, '中通', 'link_id 查出的 carrier 快照正确填入');
+  assert.equal(row.customer_name, '测试客户', '客户名快照正确填入');
+  assert.equal(row.amount, 15, '金额 = 单号 × 单价');
+  d.close();
+});
