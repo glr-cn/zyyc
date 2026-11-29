@@ -149,6 +149,14 @@
 
     function bind() {
       $(hostEl, 'expAddCompany').onclick = () => companyManager();
+      // ★ 快捷选择 chips：事件委托绑在容器上（loadCompanies 重绘 innerHTML 只换子节点，容器监听不丢）
+      const expQuick = $(hostEl, 'expQuickChips');
+      expQuick.onclick = (ev) => {
+        const chip = ev.target.closest('.rc-chip');
+        if (!chip) return;
+        expQuick.querySelectorAll('.rc-chip.active').forEach((c) => c.classList.remove('active'));
+        chip.classList.add('active'); // 高亮反馈 + recordInline 读取此 active 项预填
+      };
       $(hostEl, 'expAddRecord').onclick = () => {
         const active = $(hostEl, 'expQuickChips') && $(hostEl, 'expQuickChips').querySelector('.rc-chip.active');
         if (!active) { toast('请先在上方点选快递公司', 'error'); return; }
@@ -383,6 +391,14 @@
         };
       });
       $(hostEl, 'cusAddLink').onclick = () => linkManager();
+      // ★ 快捷选择 chips：事件委托绑在容器上（loadLinks 重绘 innerHTML 只换子节点，容器监听不丢）
+      const cusQuick = $(hostEl, 'cusQuickChips');
+      cusQuick.onclick = (ev) => {
+        const chip = ev.target.closest('.rc-chip');
+        if (!chip) return;
+        cusQuick.querySelectorAll('.rc-chip.active').forEach((c) => c.classList.remove('active'));
+        chip.classList.add('active'); // 高亮反馈 + recordInline 读取此 active 项预填
+      };
       $(hostEl, 'cusAddRecord').onclick = () => {
         const active = $(hostEl, 'cusQuickChips') && $(hostEl, 'cusQuickChips').querySelector('.rc-chip.active');
         if (!active) { toast('请先在上方点选客户快递', 'error'); return; }
