@@ -72,6 +72,18 @@ ok(src.indexOf('rc-batch-footer">') > src.indexOf('<div id="b_rows">')
 const cssFooter = src.replace(/'\s*\+\s*'/g, '');
 ok(cssFooter.includes('.rc-batch-footer{display:grid;grid-template-columns:minmax(150px,1.6fr) minmax(110px,1fr) minmax(110px,1fr) minmax(120px,1fr) 34px;gap:8px;align-items:center;background:#f9f9f9;'), 'Footer 与表头同 grid 模板列对齐 + 浅灰底 #f9f9f9');
 ok(/合计（共 <b id="b_nrows">0<\/b> 行）/.test(src) && /<span>¥<b id="b_tamount">/.test(src) && /<span style="color:var\(--muted\)">—<\/span>/.test(src), 'Footer 四列：合计（共X行）/总单号/—/¥总金额');
+// ⑫ 批次合并流水（2026-11-29 user 拍板：同一「确认添加」批次合并一行汇总）
+ok(/data-batch="' \+ esc\(x\.batch_id\) \+ '"/.test(src), '明细按钮携带 data-batch=batch_id');
+ok(src.includes("batchDetailForm(b.dataset.batch, refresh)"), '明细按钮 → batchDetailForm（批内明细弹窗）');
+ok(/data-bdel="' \+ esc\(x\.batch_id\) \+ '"/.test(src), '删除按钮携带 data-bdel=batch_id（整批删除）');
+ok(/删除整批充值/.test(src) && /此操作影响库存，确定删除整批？/.test(src), '整批删除红色警告确认文案');
+ok(src.includes("API.del(BASE + '/records/batch/' + encodeURIComponent(b.dataset.bdel))"), '整批删除调用 DELETE /records/batch/:batchId');
+ok(src.includes("batch.records.find((x) => x.record_id === Number(b.dataset.ed))"), '批内编辑复用 recordForm（拍板：明细弹窗复用现有编辑逻辑）');
+ok(src.includes("delConfirm('该充值记录（批内单行，将进入回收站，可恢复）'"), '批内删单行复用 delConfirm（拍板两档删除：明细=删单行）');
+ok(src.includes("unit_price != null ? '¥' + num(x.unit_price, 4) : '<span class=\"rc-multi-price\">多价</span>'"), '单价一致显示值否则「多价」（拍板②）');
+ok(/shop_count > 1[\s\S]{0,80}家店铺/.test(src), '多店铺批显示「N 家店铺」（拍板①只算命中明细）');
+ok(src.includes('.rc-multi-price{color:#fa8c16;font-weight:600;}'), '多价标记样式 rc-multi-price 存在');
+ok(/batch_id \+ encodeURIComponent/.test(src) === false && src.includes("encodeURIComponent(b.dataset.bdel)"), '整批删除 URL 编码 batch_id');
 
 // ⑧ 数值公式行为验证（与页面 JS 同构）
 function rowAmount(cRaw, pRaw, dPrice) {

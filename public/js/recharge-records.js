@@ -134,6 +134,8 @@
       '.rc-dropzone .rc-dz-sub{font-size:12px;opacity:.8;margin-top:2px;}',
       // ★ 数据面板分隔线（查询筛选 ↑ / 数据列表 ↓ 合并在同一卡片内）
       '.rc-sep{border:none;border-top:1px solid var(--line);margin:10px 0;}',
+      '.rc-multi-price{color:#fa8c16;font-weight:600;}',
+      'td.num b{font-size:13px;}',
       // ★ 2026-11-29 即选即搜改造：筛选区=数据工具栏（贴表头，去大标题）；分隔线贴近表格
       '.rc-toolbar{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px;}',
       '.rc-toolbar .rc-sep{width:100%;margin:4px 0 8px;}',
@@ -468,24 +470,34 @@
         if (!box) return;
         let html = '';
         if (!r.data || !r.data.length) {
-          html = emptyState('暂无充值记录', '暂无数据，点击右上角「+ 新增充值」开始录入');
+          html = emptyState('暂无充值记录', '点击顶部快递公司 chip 即选即录');
         } else {
-          html = '<table class="grid"><thead><tr><th>充值时间</th><th>快递公司</th><th>店铺</th><th class="num">总金额</th><th class="num">单价(快照)</th>'
+          // ★ 批次合并流水（2026-11-29）：同一「确认添加」批次合并一行汇总（r.data=批次对象，
+          //   含 records[] 明细）；「明细」打开批内弹窗可编辑/删单行，「删除」= 整批删除（红色警告）。
+          html = '<table class="grid"><thead><tr><th>充值时间</th><th>快递公司</th><th>店铺</th><th class="num">总金额</th><th class="num">单价</th>'
             + '<th class="num">充值单号</th><th>截图</th><th>备注</th><th>录入人</th><th style="width:210px" class="ops-head">操作</th></tr></thead><tbody>'
-            + r.data.map((x) => '<tr>'
-              + '<td>' + esc(x.recharge_time) + '</td>'
-              + '<td>' + esc(x.company_name) + '</td>'
-              + '<td>' + esc(x.customer_name || '未指定') + '</td>'
-              + '<td class="num">¥' + amt(x.amount) + '</td>'
-              + '<td class="num">¥' + num(x.unit_price, 4) + '</td>'
-              + '<td class="num">' + x.waybill_count + '</td>'
-              + '<td>' + (x.image_mime ? '<img class="rc-thumb" src="' + imgUrl(x.record_id) + '" data-full="' + imgUrl(x.record_id) + '" alt="截图">' : '—') + '</td>'
-              + '<td>' + esc(x.remark) + '</td>'
-              + '<td>' + esc(x.created_by) + '</td>'
-              + '<td class="ops"><button class="mini" data-rec="' + x.record_id + '">编辑</button>'
-              + (x.image_mime ? '<button class="mini" data-view="' + x.record_id + '">查看凭证图</button>' : '')
-              + '<button class="mini danger" data-del="' + x.record_id + '">删除</button></td>'
-              + '</tr>').join('') + '</tbody></table>'
+            + r.data.map((x) => {
+              const isMulti = x.record_count > 1;
+              const shopTxt = x.shop_count > 1
+                ? '<b>' + x.shop_count + '</b> 家店铺'
+                : esc((x.shop_names && x.shop_names[0]) || '未指定');
+              const priceTxt = x.unit_price != null ? '¥' + num(x.unit_price, 4) : '<span class="rc-multi-price">多价</span>';
+              const imgRid = x.image_record_id;
+              return '<tr>'
+                + '<td>' + esc(x.recharge_time) + '</td>'
+                + '<td>' + esc(x.company_name) + '</td>'
+                + '<td>' + shopTxt + '</td>'
+                + '<td class="num"><b>¥' + amt(x.amount) + '</b></td>'
+                + '<td class="num">' + priceTxt + '</td>'
+                + '<td class="num">' + x.waybill_count + '</td>'
+                + '<td>' + (imgRid ? '<img class="rc-thumb" src="' + imgUrl(imgRid) + '" data-full="' + imgUrl(imgRid) + '" alt="截图">' : '—') + '</td>'
+                + '<td>' + esc(x.remark) + '</td>'
+                + '<td>' + esc(x.created_by) + '</td>'
+                + '<td class="ops"><button class="mini" data-batch="' + esc(x.batch_id) + '">明细(' + x.record_count + ')</button>'
+                + (imgRid ? '<button class="mini" data-view="' + imgRid + '">查看凭证图</button>' : '')
+                + '<button class="mini danger" data-bdel="' + esc(x.batch_id) + '" data-blabel="' + esc(x.company_name) + '" data-bamount="' + amt(x.amount) + '" data-bcount="' + x.waybill_count + '" data-brows="' + x.record_count + '">删除</button></td>'
+                + '</tr>';
+            }).join('') + '</tbody></table>'
             + '<div data-rc-pager="exp"></div>';
         }
         box.innerHTML = html;
@@ -801,18 +813,27 @@
         if (!r.data || !r.data.length) {
           html = emptyState('暂无客户充值记录', '点击上方「客户 + 快递」chip 即点即录，或先在「⚙️ 客户快递配置」里建档');
         } else {
-          html = '<table class="grid"><thead><tr><th>充值时间</th><th>客户</th><th>快递</th><th class="num">总金额</th><th class="num">单价(快照)</th>'
+          // ★ 批次合并流水（2026-11-29）：与快递侧同构——同一「确认添加」批次合并一行汇总，
+          //   单店批显示快递名，多快递批显示「N 个快递」；「多价」= 批内单价不一致。
+          html = '<table class="grid"><thead><tr><th>充值时间</th><th>客户</th><th>快递</th><th class="num">总金额</th><th class="num">单价</th>'
             + '<th class="num">充值单号</th><th>截图</th><th>备注</th><th style="width:210px" class="ops-head">操作</th></tr></thead><tbody>'
-            + r.data.map((x) => '<tr>'
-              + '<td>' + esc(x.recharge_time) + '</td><td>' + esc(x.customer_name) + '</td><td>' + esc(x.carrier) + '</td>'
-              + '<td class="num">¥' + amt(x.amount) + '</td><td class="num">¥' + num(x.unit_price, 4) + '</td>'
-              + '<td class="num">' + x.waybill_count + '</td>'
-              + '<td>' + (x.image_mime ? '<img class="rc-thumb" src="' + imgUrl(x.record_id) + '" data-full="' + imgUrl(x.record_id) + '" alt="截图">' : '—') + '</td>'
-              + '<td>' + esc(x.remark) + '</td>'
-              + '<td class="ops"><button class="mini" data-rec="' + x.record_id + '">编辑</button>'
-              + (x.image_mime ? '<button class="mini" data-view="' + x.record_id + '">查看凭证图</button>' : '')
-              + '<button class="mini danger" data-del="' + x.record_id + '">删除</button></td>'
-              + '</tr>').join('') + '</tbody></table>'
+            + r.data.map((x) => {
+              const carrierTxt = x.shop_count > 1
+                ? '<b>' + x.shop_count + '</b> 个快递'
+                : esc((x.shop_names && x.shop_names[0]) || x.carrier || '未指定');
+              const priceTxt = x.unit_price != null ? '¥' + num(x.unit_price, 4) : '<span class="rc-multi-price">多价</span>';
+              const imgRid = x.image_record_id;
+              return '<tr>'
+                + '<td>' + esc(x.recharge_time) + '</td><td>' + esc(x.customer_name || x.company_name) + '</td><td>' + carrierTxt + '</td>'
+                + '<td class="num"><b>¥' + amt(x.amount) + '</b></td><td class="num">' + priceTxt + '</td>'
+                + '<td class="num">' + x.waybill_count + '</td>'
+                + '<td>' + (imgRid ? '<img class="rc-thumb" src="' + imgUrl(imgRid) + '" data-full="' + imgUrl(imgRid) + '" alt="截图">' : '—') + '</td>'
+                + '<td>' + esc(x.remark) + '</td>'
+                + '<td class="ops"><button class="mini" data-batch="' + esc(x.batch_id) + '">明细(' + x.record_count + ')</button>'
+                + (imgRid ? '<button class="mini" data-view="' + imgRid + '">查看凭证图</button>' : '')
+                + '<button class="mini danger" data-bdel="' + esc(x.batch_id) + '" data-blabel="' + esc(x.customer_name || x.company_name) + '" data-bamount="' + amt(x.amount) + '" data-bcount="' + x.waybill_count + '" data-brows="' + x.record_count + '">删除</button></td>'
+                + '</tr>';
+            }).join('') + '</tbody></table>'
             + '<div data-rc-pager="cus"></div>';
         }
         box.innerHTML = html;
@@ -954,6 +975,60 @@
     box.querySelectorAll('img.rc-thumb').forEach((img) => {
       img.onclick = () => viewImage(img.dataset.full);
     });
+    // ★ 批次合并流水：明细弹窗（批内编辑/删单行）+ 整批删除（红色警告，user 拍板两档删除）
+    box.querySelectorAll('button[data-batch]').forEach((b) => {
+      b.onclick = () => batchDetailForm(b.dataset.batch, refresh);
+    });
+    box.querySelectorAll('button[data-bdel]').forEach((b) => {
+      b.onclick = async () => {
+        const ok = await confirmDialog('⚠️ 删除整批充值',
+          '将删除本批全部 ' + b.dataset.brows + ' 行充值记录（' + esc(b.dataset.blabel)
+          + '，合计 ¥' + b.dataset.bamount + '、' + b.dataset.bcount + ' 个单号），全部进入回收站可恢复。此操作影响库存，确定删除整批？');
+        if (!ok) return;
+        try { await API.del(BASE + '/records/batch/' + encodeURIComponent(b.dataset.bdel)); refresh(); toast('已删除整批（可在回收站恢复）'); }
+        catch (e) { toast(e.message || '删除失败', 'error'); }
+      };
+    });
+  }
+
+  // ★ 批内明细弹窗（2026-11-29 批次合并流水）：列出同批所有店铺行，编辑/删除复用现有单条
+  //   逻辑（recordForm / delConfirm），本弹窗在操作后关闭由外层 refresh 重载汇总行。
+  function batchDetailForm(batchId, refresh) {
+    (async () => {
+      let batches = null;
+      try { batches = await API.get(BASE + '/records?scope=' + activeTab + '&batch_id=' + encodeURIComponent(batchId) + '&page=1&pageSize=50'); }
+      catch (e) { toast(e.message || '加载批次明细失败', 'error'); return; }
+      const batch = batches && batches.data && batches.data.find((x) => x.batch_id === batchId);
+      if (!batch || !batch.records || !batch.records.length) { toast('批次不存在或已删除', 'error'); return; }
+      const el = document.createElement('div');
+      el.className = 'modal-overlay';
+      el.innerHTML = '<div class="modal wide" style="width:auto;max-width:860px"><div class="modal-head"><span>📋 批次明细 · ' + esc(batch.recharge_time) + ' · 共 ' + batch.records.length + ' 行</span><button class="close" type="button">×</button></div>'
+        + '<div class="modal-body"><table class="grid"><thead><tr><th>'
+        + (activeTab === 'express' ? '店铺' : '快递')
+        + '</th><th class="num">单价</th><th class="num">充值单号</th><th class="num">金额</th><th>备注</th><th style="width:130px" class="ops-head">操作</th></tr></thead><tbody>'
+        + batch.records.map((r0) => '<tr data-rid="' + r0.record_id + '">'
+          + '<td>' + esc(activeTab === 'express' ? (r0.customer_name || '未指定') : (r0.carrier || '未指定')) + '</td>'
+          + '<td class="num">¥' + num(r0.unit_price, 4) + '</td>'
+          + '<td class="num">' + r0.waybill_count + '</td>'
+          + '<td class="num">¥' + amt(r0.amount) + '</td>'
+          + '<td>' + esc(r0.remark) + '</td>'
+          + '<td class="ops"><button class="mini" data-ed="' + r0.record_id + '">编辑</button>'
+          + '<button class="mini danger" data-dd="' + r0.record_id + '">删除本行</button></td>'
+          + '</tr>').join('')
+        + '</tbody></table></div>'
+        + '<div class="modal-foot" style="justify-content:space-between"><span style="font-weight:600">合计：¥' + amt(batch.amount) + ' · ' + batch.waybill_count + ' 个单号</span>'
+        + '<button class="close" type="button">关 闭</button></div></div>';
+      document.body.appendChild(el);
+      const close = () => el.remove();
+      el.querySelectorAll('.close').forEach((b) => { b.onclick = close; });
+      const reload = () => { close(); refresh(); };
+      el.querySelectorAll('button[data-ed]').forEach((b) => {
+        b.onclick = () => { close(); recordForm(batch.records.find((x) => x.record_id === Number(b.dataset.ed))); };
+      });
+      el.querySelectorAll('button[data-dd]').forEach((b) => {
+        b.onclick = () => delConfirm('该充值记录（批内单行，将进入回收站，可恢复）', BASE + '/records/' + b.dataset.dd, reload);
+      });
+    })();
   }
 
   // ============================================================

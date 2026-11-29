@@ -571,6 +571,7 @@ CREATE TABLE IF NOT EXISTS rc_recharge_records (
   image_mime    TEXT,                                  -- image/jpeg、image/png 等
   image_name    TEXT NOT NULL DEFAULT '',              -- 原始文件名
   remark        TEXT NOT NULL DEFAULT '',
+  batch_id      TEXT NOT NULL DEFAULT '',       -- 批次号（同一次「确认添加」多行共用；历史行='rec_'||record_id 每条自成一批）
   created_by    TEXT NOT NULL DEFAULT '',
   created_by_id INTEGER,
   is_deleted    INTEGER NOT NULL DEFAULT 0,     -- 软删除：1=已删除（进回收站，可恢复）
@@ -582,8 +583,9 @@ CREATE INDEX IF NOT EXISTS idx_rc_rec_scope_time ON rc_recharge_records(scope, r
 CREATE INDEX IF NOT EXISTS idx_rc_rec_company ON rc_recharge_records(company_id);
 CREATE INDEX IF NOT EXISTS idx_rc_rec_link ON rc_recharge_records(link_id);
 CREATE INDEX IF NOT EXISTS idx_rc_rec_customer ON rc_recharge_records(customer_id);
--- ★ idx_rc_rec_shop 不写在本文件：老库 rc_recharge_records 无 shop_id 列，顶层 exec 会崩进程（2026-11-29 发布事故）；
---   该索引由 migrateRecharge.js 在补列后守卫创建。
+-- ★ idx_rc_rec_batch 与 idx_rc_rec_shop 均不写在本文件顶层：老库 rc_recharge_records
+--   可能缺 shop_id / batch_id 列，顶层 exec 会崩进程（2026-11-29 发布事故教训）；
+--   两个索引均由 migrateRecharge.js 在补列后守卫创建。
 
 -- 面单领用记录（客户+快递维度；记录一经录入不可改单价，领用数量为事实快照）
 CREATE TABLE IF NOT EXISTS rc_label_issues (

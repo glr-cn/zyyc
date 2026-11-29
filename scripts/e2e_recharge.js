@@ -145,7 +145,62 @@ async function main() {
   const rb = await get('/api/recycle-bin/list');
   assert.ok((rb.list || []).some((x) => x.module === '充值记录'), '回收站含充值记录软删条目');
 
-  console.log('✅ E2E 全部通过：建档/录入/单价变更快照/新单价折算/客户充值/领用/库存/按月对账(客户+快递/快递流水/导出)/导出/图片BLOB/超额拦截/软删回收站');
+  // 11. ★ 批次合并流水（2026-11-29 批量合并）：多店铺批量 → 列表 1 行汇总 + 整批删除 + 回收站恢复
+  const c2 = await post('/api/recharge/companies', { company_name: 'E2E快递B', current_price: 2 });
+  // 绑定两个店铺（平台/店铺建档 + 关联：replaceCompanyShops 走 PUT /companies/:id 全量更新）
+  const p1 = await post('/api/recharge/platforms', { platform_name: 'E2E平台' });
+  const sh1 = await post('/api/recharge/shops', { platform_id: p1.platform_id, shop_name: '店铺甲' });
+  const sh2 = await post('/api/recharge/shops', { platform_id: p1.platform_id, shop_name: '店铺乙' });
+  await put('/api/recharge/companies/' + c2.company_id, { company_name: 'E2E快递B', current_price: 2, shop_ids: [sh1.shop_id, sh2.shop_id] });
+  const b2 = await postForm('/api/recharge/records/batch', mkBatchFd([
+    { company_id: c2.company_id, shop_id: sh1.shop_id, waybill_count: 10, unit_price: '', recharge_time: '2026-11-28 14:00' },
+    { company_id: c2.company_id, shop_id: sh2.shop_id, waybill_count: 20, unit_price: '3', recharge_time: '2026-11-28 14:00' },
+  ]));
+  assert.ok(b2.ok, '双店铺批量应成功：' + JSON.stringify(b2.j));
+  assert.equal(b2.j.records.length, 2, '两行都落库');
+  const grp = await get('/api/recharge/records?scope=express&page=1&pageSize=20');
+  const batchRow = grp.data.find((x) => x.batch_id === b2.j.records[0].batch_id);
+  assert.ok(batchRow, '列表按 batch_id 汇总出一行');
+  assert.equal(batchRow.record_count, 2, '汇总行 record_count=2');
+  assert.equal(batchRow.waybill_count, 30, '汇总单号 = 10+20（只算命中明细）');
+  assert.equal(batchRow.amount, 20 + 60, '汇总金额 = 10×2 + 20×3 = 80（单价快照：行1取当前价2，行2手填3）');
+  assert.equal(batchRow.unit_price, null, '批内单价不一致（2 vs 3）→ unit_price=null，前端显示「多价」');
+  assert.equal(batchRow.shop_count, 2, '店铺数=2（多店铺标记）');
+  assert.ok(Array.isArray(batchRow.records) && batchRow.records.length === 2, '汇总行携带 records[] 明细（弹窗免二次请求）');
+  // 批内明细：单店批仍显示单价（历史 rec_ 批次自成一批，单行）
+  const soloRow = grp.data.find((x) => x.batch_id && x.record_count === 1 && x.unit_price != null);
+  assert.ok(soloRow, '历史/单行批次单价正常显示（非多价）');
+  assert.match(soloRow.batch_id, /^rec_/, '单条录入兜底批次号以 rec_ 开头（历史行由迁移回填 rec_||record_id）');
+  // 批次号精确筛选（前端明细弹窗数据源）
+  const byBatch = await get('/api/recharge/records?scope=express&batch_id=' + encodeURIComponent(batchRow.batch_id));
+  assert.equal(byBatch.total, 1, '按 batch_id 精确筛选返回 1 个汇总行');
+  assert.equal(byBatch.data[0].records.length, 2, '明细弹窗拿到批内 2 行');
+  // 整批删除 → 列表/库存变化 → 回收站逐条恢复
+  //   （/stock 是客户+快递维度，快递充值库存走 monthlyExpressRows 口径 —— 用流水列表核对）
+  const dbatch = await del('/api/recharge/records/batch/' + encodeURIComponent(batchRow.batch_id));
+  assert.equal(dbatch.count, 2, '整批删除删除 2 行');
+  const grpAfter = await get('/api/recharge/records?scope=express&page=1&pageSize=20');
+  assert.ok(!grpAfter.data.some((x) => x.batch_id === batchRow.batch_id), '整批删除后汇总行消失');
+  // 回收站恢复整批 2 行（ recycle-bin 恢复接口按条目逐条恢复）
+  const rb2 = await get('/api/recycle-bin/list');
+  const batchItems = (rb2.list || []).filter((x) => x.module === '充值记录' && batchRow.records.some((r0) => r0.record_id === Number(x.recordId)));
+  assert.equal(batchItems.length, 2, '回收站含整批删除的 2 条');
+  for (const it of batchItems) await post('/api/recycle-bin/' + it.id + '/restore', {});
+  const grpRestored = await get('/api/recharge/records?scope=express&page=1&pageSize=20');
+  const restoredRow = grpRestored.data.find((x) => x.batch_id === batchRow.batch_id);
+  assert.ok(restoredRow, '回收站恢复后汇总行回归');
+  assert.equal(restoredRow.waybill_count, 30, '恢复后汇总单号回正（30）');
+  assert.equal(restoredRow.amount, 80, '恢复后汇总金额回正（80）');
+  // 月报口径核对整批删除/恢复对库存的影响（快递公司维度月度充值单号）
+  const mnAfter = await get('/api/recharge/stock/monthly?month=2026-11');
+  const expB = mnAfter.express.find((x) => x.company_name === 'E2E快递B');
+  assert.ok(expB && expB.month_recharge === 30, '恢复后快递B本月充值单号 30（月报口径）');
+  // 导出仍为明细展开 + 新增批次列（拍板④）
+  const er2 = await fetch(base + '/api/recharge/records/export?scope=express', { headers: H });
+  assert.equal(er2.status, 200);
+  assert.ok(er2.headers.get('content-type').includes('spreadsheetml'), '导出仍可用（明细展开模式）');
+
+  console.log('✅ E2E 全部通过：建档/录入/单价变更快照/新单价折算/客户充值/领用/库存/按月对账(客户+快递/快递流水/导出)/导出/图片BLOB/超额拦截/软删回收站/批次合并流水(汇总/多价/整批删/恢复)');
   server.close(() => process.exit(0));
 }
 main().catch((e) => { console.error(e); process.exit(1); });

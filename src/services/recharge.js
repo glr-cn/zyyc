@@ -348,10 +348,103 @@ function queryRecords(db, query) {
   const { page, pageSize, offset } = parsePagination(q, q._export ? { maxPageSize: 200000 } : undefined);
   const total = db.prepare(`SELECT COUNT(*) c FROM ${TABLE_RECORD} ${whereSql}`).get(...params).c;
   const rows = db.prepare(`SELECT record_id,scope,company_id,customer_id,shop_id,link_id,carrier,company_name,customer_name,
-    amount,unit_price,waybill_count,recharge_time,image_mime,image_name,remark,created_by,created_at,updated_at
+    amount,unit_price,waybill_count,recharge_time,image_mime,image_name,remark,batch_id,created_by,created_at,updated_at
     FROM ${TABLE_RECORD} ${whereSql} ORDER BY recharge_time DESC, record_id DESC LIMIT ? OFFSET ?`)
     .all(...params, pageSize, offset);
   return { rows, data: rows, total, page, pageSize };
+}
+
+// ★ 批次聚合查询（2026-11-29 批量合并流水）：同一「确认添加」批次在流水列表合并为一行汇总。
+//   两段式：① 筛选明细 → 按 batch_id 分组分页（排序键=批内 MAX(recharge_time)/MAX(record_id)）；
+//           ② 取当前页批次全部明细，内存组装汇总行（amount/waybill_count=SUM 只算命中明细，
+//              筛选命中的店铺数/名称、单价一致显示单价否则「多价」、凭证图取批内任一行）。
+//   每个汇总行携带 records[]（批内明细），前端明细弹窗无需二次请求。
+function queryRecordsGrouped(db, query) {
+  const q = query || {};
+  const scope = q.scope === 'customer' ? 'customer' : 'express';
+  const where = ['scope=?', 'is_deleted=0'];
+  const params = [scope];
+  if (scope === 'express') {
+    const cid = clean(q.company_id);
+    if (cid) { where.push('company_id=?'); params.push(cid); }
+    if (q.shop_id === 'none') { where.push('shop_id IS NULL'); }
+    else {
+      const sid = clean(q.shop_id);
+      if (sid) { where.push('shop_id=?'); params.push(sid); }
+    }
+  } else {
+    const cid = clean(q.customer_id);
+    if (cid) { where.push('customer_id=?'); params.push(cid); }
+    const lid = clean(q.link_id);
+    if (lid) { where.push('link_id=?'); params.push(lid); }
+  }
+  const carrier = clean(q.carrier);
+  if (carrier) { where.push('carrier LIKE ? ESCAPE char(92)'); params.push('%' + escLike(carrier) + '%'); }
+  // ★ 批次号精确筛选（前端明细弹窗按 batch_id 拉批内明细）
+  const batchIdQ = clean(q.batch_id);
+  if (batchIdQ) { where.push('batch_id=?'); params.push(batchIdQ); }
+  const dtFrom = clean(q.dateFrom);
+  if (dtFrom) { where.push('recharge_time >= ?'); params.push(dtFrom.length === 10 ? dtFrom + ' 00:00' : dtFrom); }
+  const dtTo = clean(q.dateTo);
+  if (dtTo) { where.push('recharge_time <= ?'); params.push(dtTo.length === 10 ? dtTo + ' 23:59' : dtTo); }
+  const keyword = clean(q.q);
+  if (keyword) {
+    where.push('(company_name LIKE ? ESCAPE char(92) OR customer_name LIKE ? ESCAPE char(92) OR remark LIKE ? ESCAPE char(92))');
+    const like = '%' + escLike(keyword) + '%'; params.push(like, like, like);
+  }
+  const whereSql = 'WHERE ' + where.join(' AND ');
+  const { page, pageSize, offset } = parsePagination(q, q._export ? { maxPageSize: 200000 } : undefined);
+  // ① 分组分页：总批数 = 命中明细的 DISTINCT batch_id 数
+  const total = db.prepare(`SELECT COUNT(DISTINCT batch_id) c FROM ${TABLE_RECORD} ${whereSql}`).get(...params).c;
+  const batchRows = db.prepare(`SELECT batch_id,
+      MAX(recharge_time) AS recharge_time, MAX(record_id) AS last_record_id
+    FROM ${TABLE_RECORD} ${whereSql}
+    GROUP BY batch_id
+    ORDER BY recharge_time DESC, last_record_id DESC
+    LIMIT ? OFFSET ?`).all(...params, pageSize, offset);
+  if (!batchRows.length) return { data: [], rows: [], total, page, pageSize };
+  // ② 批内明细一次捞出（复用同 where 再加 batch_id IN）
+  const ids = batchRows.map((b) => b.batch_id);
+  const detailWhere = whereSql + ` AND batch_id IN (${ids.map(() => '?').join(',')})`;
+  const details = db.prepare(`SELECT record_id,scope,company_id,customer_id,shop_id,link_id,carrier,company_name,customer_name,
+      amount,unit_price,waybill_count,recharge_time,image_mime,image_name,remark,batch_id,created_by,created_at,updated_at
+    FROM ${TABLE_RECORD} ${detailWhere}
+    ORDER BY recharge_time DESC, record_id DESC`).all(...params, ...ids);
+  const byBatch = new Map();
+  for (const d of details) {
+    if (!byBatch.has(d.batch_id)) byBatch.set(d.batch_id, []);
+    byBatch.get(d.batch_id).push(d);
+  }
+  const data = batchRows.map((b) => {
+    const rows = byBatch.get(b.batch_id) || [];
+    const first = rows[0] || {};
+    const prices = [...new Set(rows.map((x) => round4(x.unit_price)))];
+    const shopKey = scope === 'express' ? 'customer_name' : 'carrier';
+    const names = [...new Set(rows.map((x) => clean(x[shopKey]) || '未指定'))];
+    const imgRow = rows.find((x) => x.image_mime) || null;
+    return {
+      batch_id: b.batch_id,
+      recharge_time: first.recharge_time,
+      company_name: first.company_name,   // express：快递公司；customer：客户名（同批同客户/公司，取任意行）
+      customer_name: first.customer_name,
+      carrier: first.carrier,
+      // ★ 汇总值 = SUM(命中筛选的明细)；单店批正常展示，多店批前端显示「N 家店铺」
+      amount: round2(rows.reduce((s, x) => s + x.amount, 0)),
+      waybill_count: rows.reduce((s, x) => s + x.waybill_count, 0),
+      unit_price: prices.length === 1 ? prices[0] : null,   // null → 前端显示「多价」
+      unit_prices: prices,
+      shop_count: names.length,
+      shop_names: names,
+      image_mime: imgRow ? imgRow.image_mime : null,
+      image_record_id: imgRow ? imgRow.record_id : null,
+      remark: first.remark,
+      created_by: first.created_by,
+      created_at: first.created_at,
+      record_count: rows.length,
+      records: rows,
+    };
+  });
+  return { data, rows: data, total, page, pageSize };
 }
 function getRecord(db, id) {
   return db.prepare(`SELECT * FROM ${TABLE_RECORD} WHERE record_id=? AND is_deleted=0`).get(id);
@@ -361,7 +454,7 @@ function readImage(db, id) {
   if (!row || !row.image_blob) { const e = new Error('图片不存在'); e.code = 404; throw e; }
   return row;
 }
-function createRecord(db, body, file, user) {
+function createRecord(db, body, file, user, batchId) {
   const scope = body.scope === 'customer' ? 'customer' : 'express';
   const refs = resolveScopeRefs(db, body, scope);
   // ★ 口径反转：操作员录「充值单号数」（正整数），总金额 = 单号 × 单价 由后端反算快照。
@@ -376,11 +469,14 @@ function createRecord(db, body, file, user) {
   const img = extractImage(file);
   const info = db.prepare(`INSERT INTO ${TABLE_RECORD}
     (scope,company_id,customer_id,shop_id,link_id,carrier,company_name,customer_name,amount,unit_price,waybill_count,
-     recharge_time,image_blob,image_mime,image_name,remark,created_by,created_by_id)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+     recharge_time,image_blob,image_mime,image_name,remark,batch_id,created_by,created_by_id)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(scope, refs.company_id, refs.customer_id, refs.shop_id, refs.link_id, refs.carrier, refs.company_name, refs.customer_name,
-      amount, round4(price), count, t, img.blob, img.mime, img.name, clean(body.remark), operatorName({ user }), user.user_id);
-  return { record_id: Number(info.lastInsertRowid), waybill_count: count, amount, scope };
+      amount, round4(price), count, t, img.blob, img.mime, img.name, clean(body.remark),
+      clean(batchId) || ('rec_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8)),
+      operatorName({ user }), user.user_id);
+  return { record_id: Number(info.lastInsertRowid), waybill_count: count, amount, scope,
+    batch_id: clean(batchId) || ('rec_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8)) };
 }
 // 编辑单号数：按原快照单价反算金额（库存随之变化，由前端二次确认承担告知义务）
 function updateRecord(db, id, body, file) {
@@ -405,6 +501,15 @@ function markRecordDeleted(db, id) {
   if (!old) { const e = new Error('充值记录不存在'); e.code = 404; throw e; }
   db.prepare(`UPDATE ${TABLE_RECORD} SET is_deleted=1,deleted_at=datetime('now','localtime'),updated_at=datetime('now','localtime') WHERE record_id=?`).run(id);
   return old;
+}
+
+// ★ 整批软删（2026-11-29 批量合并流水）：返回批内全部未删行，UPDATE 由路由在回收站归档后执行。
+function markBatchDeleted(db, batchId) {
+  const rows = db.prepare(`SELECT * FROM ${TABLE_RECORD} WHERE batch_id=? AND is_deleted=0 ORDER BY record_id`).all(clean(batchId));
+  if (!rows.length) { const e = new Error('批次不存在或已删除'); e.code = 404; throw e; }
+  db.prepare(`UPDATE ${TABLE_RECORD} SET is_deleted=1,deleted_at=datetime('now','localtime'),updated_at=datetime('now','localtime')
+    WHERE batch_id=? AND is_deleted=0`).run(clean(batchId));
+  return rows;
 }
 
 // ---------- 面单领用 ----------
@@ -759,7 +864,8 @@ module.exports = {
   listCompanies, createCompany, updateCompany, deleteCompany, companyHistory,
   sanitizeShopIds, replaceCompanyShops, listCompanyShops,
   listCustomers, listLinks, createLink, updateLink, deleteLink, linkHistory,
-  queryRecords, getRecord, readImage, createRecord, updateRecord, markRecordDeleted,
+  queryRecords, queryRecordsGrouped, getRecord, readImage, createRecord, updateRecord,
+  markRecordDeleted, markBatchDeleted,
   queryIssues, getIssue, getRemaining, createIssue, updateIssue, markIssueDeleted,
   stockRows, monthRange, monthlyStockRows, monthlyExpressRows, monthlyShopRows,
 };

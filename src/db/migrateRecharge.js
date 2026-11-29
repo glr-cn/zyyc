@@ -163,6 +163,13 @@ function run(db, { verbose = false } = {}) {
       db.exec('ALTER TABLE rc_recharge_records ADD COLUMN shop_id INTEGER');
       changed = true;
     }
+    // ★ 批次号列（2026-11-29 批量合并流水）：同一次「确认添加」落库的多行共用一个 batch_id，
+    //   流水列表按批 GROUP BY 汇总展示。历史行回填 batch_id='rec_'||record_id（每条自成一批，
+    //   展示效果与旧行式完全一致，无缝兼容）。见下方 BACKFILL 步骤。
+    if (!cols.includes('batch_id')) {
+      db.exec("ALTER TABLE rc_recharge_records ADD COLUMN batch_id TEXT NOT NULL DEFAULT ''");
+      changed = true;
+    }
     const legacyShop = ensureLegacyShop(db);
     if (legacyShop) {
       const r = db.prepare(`UPDATE rc_recharge_records SET shop_id = ${legacyShop}
@@ -171,6 +178,11 @@ function run(db, { verbose = false } = {}) {
     }
     // 列补齐后兜底建索引（首循环跳过的 shop_id 索引）
     try { db.exec('CREATE INDEX IF NOT EXISTS idx_rc_rec_shop ON rc_recharge_records(shop_id)'); } catch (e) { /* 已存在或异常忽略 */ }
+    // ★ 批次索引（分组聚合查询核心索引）+ 历史回填：batch_id 为空的行补 'rec_'||record_id
+    try { db.exec('CREATE INDEX IF NOT EXISTS idx_rc_rec_batch ON rc_recharge_records(batch_id)'); } catch (e) { /* 已存在或异常忽略 */ }
+    const rBatch = db.prepare(`UPDATE rc_recharge_records SET batch_id = 'rec_' || record_id
+      WHERE batch_id = '' OR batch_id IS NULL`).run();
+    if (rBatch.changes) log(`历史充值记录 ${rBatch.changes} 行已回填批次号（每条自成一批）`);
   }
   // ★ rc_company_shops 结构重建（customer_id → shop_id）：SQLite 安全做法——
   //   旧表仍在时建 rc_company_shops_new 搬数据换名，绝不 DROP 业务数据。

@@ -198,7 +198,10 @@ router.get('/links/:id/history', (req, res) => {
 
 // ========== 充值记录 ==========
 router.get('/records', (req, res) => {
-  try { res.json(svc.queryRecords(db, req.query)); }
+  try {
+    // ★ 默认按批次聚合返回（汇总行 + records[] 明细）；前端旧行式渲染已切换为汇总模式。
+    res.json(svc.queryRecordsGrouped(db, req.query));
+  }
   catch (e) { return sendServerError(res, e); }
 });
 
@@ -226,14 +229,27 @@ router.get('/image/:id', (req, res) => {
 
 router.get('/records/export', (req, res) => {
   try {
+    // ★ 导出保持「明细展开」模式（一行一店铺，财务要用透视表），另补批次号列（user 拍板）。
+    //   批次小计：批内每行都带同值（filter/透视友好），批内单行时小计=金额。
     const { rows } = svc.queryRecords(db, { ...req.query, page: 1, pageSize: 200000, _export: true });
-    const header = ['充值时间', '范围', '公司/客户', '店铺', '快递', '总金额', '单价(快照)', '充值单号(快照)', '备注', '录入人', '创建时间'];
-    const aoa = [header].concat(rows.map((r) => [
-      r.recharge_time, r.scope === 'express' ? '快递充值' : '客户充值',
-      r.scope === 'express' ? r.company_name : r.customer_name,
-      r.scope === 'express' ? (r.customer_name || '未指定') : r.customer_name,
-      r.carrier, r.amount, r.unit_price, r.waybill_count, r.remark, r.created_by, r.created_at,
-    ]));
+    const batchTotals = new Map();
+    for (const r of rows) {
+      if (!batchTotals.has(r.batch_id)) batchTotals.set(r.batch_id, { amount: 0, count: 0 });
+      const t = batchTotals.get(r.batch_id);
+      t.amount += r.amount; t.count += r.waybill_count;
+    }
+    const header = ['充值时间', '范围', '公司/客户', '店铺', '快递', '总金额', '单价(快照)', '充值单号(快照)', '批次号', '批次小计金额', '批次小计单号', '备注', '录入人', '创建时间'];
+    const aoa = [header].concat(rows.map((r) => {
+      const t = batchTotals.get(r.batch_id) || { amount: r.amount, count: r.waybill_count };
+      return [
+        r.recharge_time, r.scope === 'express' ? '快递充值' : '客户充值',
+        r.scope === 'express' ? r.company_name : r.customer_name,
+        r.scope === 'express' ? (r.customer_name || '未指定') : r.customer_name,
+        r.carrier, r.amount, r.unit_price, r.waybill_count,
+        r.batch_id || '', svc.round2(t.amount), t.count,
+        r.remark, r.created_by, r.created_at,
+      ];
+    }));
     const ws = xlsx.utils.aoa_to_sheet(aoa);
     ws['!cols'] = header.map((h) => ({ wch: Math.max(10, String(h).length * 2) }));
     const wb = xlsx.utils.book_new();
@@ -275,10 +291,13 @@ router.post('/records/batch', upload.single('image'), (req, res) => {
       const e = new Error('请至少填写一行有效的充值单号'); e.code = 400; throw e;
     }
     db.exec('BEGIN IMMEDIATE');
+    // ★ 批次号在 BEGIN IMMEDIATE 事务内生成（user 拍板：生成逻辑必须在事务内完成），
+    //   批内所有行打同一标记 → 流水列表按批 GROUP BY 合并为一行汇总展示。
+    const batchId = 'batch_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
     const created = [];
     try {
       for (const row of rows) {
-        const r = svc.createRecord(db, { ...row, scope: 'express' }, req.file, req.user);
+        const r = svc.createRecord(db, { ...row, scope: 'express' }, req.file, req.user, batchId);
         created.push(r);
       }
       db.exec('COMMIT');
@@ -329,6 +348,37 @@ router.delete('/records/:id', (req, res) => {
       db.exec('COMMIT');
       writeLog(req, { table: svc.TABLE_RECORD, module: MODULE, action: 'delete', targetId: id, before: old });
       res.json({ ok: true });
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+  } catch (e) { return bizError(res, e); }
+});
+
+// ★ 整批软删（2026-11-29 批量合并流水）：汇总行「删除」= 删整批，批内全部行进回收站（逐条归档可恢复）。
+router.delete('/records/batch/:batchId', (req, res) => {
+  try {
+    const batchId = String(req.params.batchId || '');
+    db.exec('BEGIN');
+    try {
+      const olds = svc.markBatchDeleted(db, batchId);
+      const recycle = require('../services/recycleService');
+      for (const old of olds) {
+        recycle.archiveRows({
+          req, module: '充值记录', table: svc.TABLE_RECORD, recordId: old.record_id,
+          label: (old.scope === 'express' ? old.company_name : old.customer_name) + ' · ' + svc.round2(old.amount),
+          deleteMode: 'soft',
+          softUpdate: {
+            table: svc.TABLE_RECORD,
+            set: "is_deleted=0, deleted_at=NULL, updated_at=datetime('now','localtime')",
+            where: 'record_id=?', params: [old.record_id],
+          },
+          tables: [],
+          note: '整批删除（批次 ' + batchId + '，回收站可恢复）',
+        });
+      }
+      db.exec('COMMIT');
+      writeLog(req, { table: svc.TABLE_RECORD, module: MODULE, action: 'delete', targetId: batchId,
+        content: { batch: true, count: olds.length,
+          total_amount: svc.round2(olds.reduce((s, x) => s + x.amount, 0)) } });
+      res.json({ ok: true, count: olds.length });
     } catch (e) { db.exec('ROLLBACK'); throw e; }
   } catch (e) { return bizError(res, e); }
 });

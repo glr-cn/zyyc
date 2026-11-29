@@ -132,7 +132,9 @@ async function main() {
   const rbad = await raw('/api/recharge/records/batch', mp);
   assert.equal(rbad.status, 400, '坏行 → 400');
   const list1 = await get('/api/recharge/records?scope=express&page=1&pageSize=100');
-  assert.equal(list1.total, 2, '整批回滚：坏行后总数仍为 2（没有入一半）');
+  // ★ 2026-11-29 批次合并流水：GET /records 改按批次聚合，total = 批次数（非明细行数）。
+  //   批量 2 行共用 1 个 batch_id = 1 个汇总批次；回滚后仍 1 批（没有入一半）。
+  assert.equal(list1.total, 1, '整批回滚：坏行后批次总数仍为 1（没有入一半）');
   console.log('✔ 整批回滚：店铺失效 → 400，先前行也全部未落库');
 
   // ④ 店铺筛选（按 shop_id / none）
