@@ -294,10 +294,12 @@ router.post('/records/batch', upload.single('image'), (req, res) => {
     // ★ 批次号在 BEGIN IMMEDIATE 事务内生成（user 拍板：生成逻辑必须在事务内完成），
     //   批内所有行打同一标记 → 流水列表按批 GROUP BY 合并为一行汇总展示。
     const batchId = 'batch_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
+    // ★ m05461 scope 支持：express（店铺行，默认，兼容旧调用）/ customer（共享单号批量，行带 link_id）
+    const scope = req.body.scope === 'customer' ? 'customer' : 'express';
     const created = [];
     try {
       for (const row of rows) {
-        const r = svc.createRecord(db, { ...row, scope: 'express' }, req.file, req.user, batchId);
+        const r = svc.createRecord(db, { ...row, scope }, req.file, req.user, batchId);
         created.push(r);
       }
       db.exec('COMMIT');

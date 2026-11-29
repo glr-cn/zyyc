@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=247'; // 2026-11-29 → 明细弹窗排版修复（lgd-table 表头不换行/操作横排/加宽 860px）+ 新增配置不自动带价（客户专属价由财务填写）
+  const BUILD_VERSION = 'v=248'; // 2026-11-29 → 共享单号批量录入卡：选中客户按其全部快递展开多行（单号/单价解锁/行金额/×移除），Footer 汇总，跳过确认后一次性 /records/batch
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

@@ -1618,6 +1618,8 @@
     try {
       container.innerHTML = ''; // 先清空，防止重复展开叠加
       let linkId, linkName, linkPrice, isPool = false, customer = null;
+      let isSharedBatch = false; // ★ m05461 共享单号仓库：多行批量录入卡（对齐快递充值批量卡）
+      let sharedLinks = [];      // 该客户配置的全部快递（每行一条）
       if (scope === 'express') {
         // ★ 锁定主界面 active chip（与快递批量录入卡同一模式：不拉全量、不平铺）
         const pre = $(host, 'expQuickChips') && $(host, 'expQuickChips').querySelector('.rc-chip.active');
@@ -1631,16 +1633,17 @@
         if (!cusApi || !cusApi.wh || !cusApi.customer) { container.innerHTML = ''; return; }
         customer = cusApi.customer;
         if (cusApi.wh === '__shared') {
-          // 情况 B 共享单号：需选快递，先取该客户配置，默认取第一条
+          // 情况 B 共享单号：★ m05461 改为多行批量——拉该客户全部快递，每行按各自配置价录入
           const r = await API.get(BASE + '/links?customer_id=' + customer.customer_id);
-          const myLinks = (r.data || []);
-          if (!myLinks.length) {
+          sharedLinks = (r.data || []);
+          if (!sharedLinks.length) {
             container.innerHTML = emptyState('该客户暂无快递配置', '请先点击「⚙️ 客户快递配置」为该客户新增快递与单价');
             return;
           }
-          linkId = myLinks[0].link_id;
-          linkName = customer.company_name + ' · ' + myLinks[0].carrier;
-          linkPrice = myLinks[0].current_price;
+          isSharedBatch = true;
+          linkId = '';
+          linkName = customer.company_name;
+          linkPrice = '';
         } else {
           // 情况 A 常规仓：共享额度池，不选快递（后端按 customer_id 找/建「共享额度」虚拟行）
           isPool = true;
@@ -1655,53 +1658,125 @@
         + '<div class="rc-dz-main">点击选择文件，或将图片<b>拖拽至此</b>，或按 <b>Ctrl+V</b> 粘贴</div>'
         + '<div class="rc-dz-sub">支持 JPG / PNG / GIF / WEBP / BMP，≤ 5MB</div>'
         + '</div>';
-      // ★ 共享单号：卡内快递下拉（切换自动带价）；常规仓/快递充值无此行
-      const carrierFieldHtml = (!isPool && isCustomer)
+      // ★ 共享单号(旧单行)：卡内快递下拉（切换自动带价）；m05461 起共享单号走多行批量，此行不再出现
+      const carrierFieldHtml = (!isPool && !isSharedBatch && isCustomer)
         ? field('快递公司 *', '<select id="f_carrier"></select>'
           + '<div class="rc-price-hint" id="f_carrier_hint">切换快递自动带出对应单价，可解锁修改</div>')
         : '';
+      // ★ m05461 共享单号批量：明细行区 + Footer 汇总（复用快递批量卡 rc-batch-* 样式，id 用 c_* 防冲突）
+      const batchRowsHtml = isSharedBatch
+        ? '<div class="rc-batch-head"><span>快递公司</span><span>充值单号</span><span>单价（可解锁）</span><span>行金额</span><span></span></div>'
+          + '<div id="c_rows">' + sharedLinks.map(addLinkRowHtml).join('') + '</div>'
+          + '<div class="rc-batch-footer">'
+          + '<span>合计（共 <b id="c_nrows">' + sharedLinks.length + '</b> 行）</span>'
+          + '<span><b id="c_tcount">0</b></span>'
+          + '<span style="color:var(--muted)">—</span>'
+          + '<span>¥<b id="c_tamount">0.0</b></span>'
+          + '<span></span>'
+          + '</div>'
+        : '';
+      const singleFieldsHtml = isSharedBatch ? '' :
+        field('充值时间 *', '<input id="f_time" type="datetime-local" value="' + nowLocal() + '">')
+        + field('充值单号 *', '<input id="f_count" type="number" step="1" min="1" placeholder="请填写购买的面单号数量（正整数）">')
+        + field(isPool ? '统一单价 *（首次录入请填写）' : '单价（点击可解锁修改）',
+          '<input id="f_price" type="number" step="0.0001" min="0.0001"' + (isPool || linkPrice === '' ? '' : ' readonly') + ' placeholder="' + (isPool ? '请填写本笔充值的统一单价' : '自动填入当前价，点击解锁可改') + '">'
+          + '<div class="rc-price-hint" id="f_price_hint">' + (isPool ? '该客户所有快递共享此额度池；新价自动记入价格历史' : '🔒 只读 · 单击输入框解锁修改') + '</div>')
+        + '<div class="rc-calc full">总金额（单号 × 单价） = ¥<b id="f_calc">0.00</b></div>';
+      const sharedTimeHtml = isSharedBatch
+        ? field('充值时间 *', '<input id="f_time" type="datetime-local" value="' + nowLocal() + '">')
+        : '';
       container.innerHTML = '<div class="rc-inline-card">'
-        + '<div class="rc-card-title">📝 录入充值 · ' + scopeName
+        + '<div class="rc-card-title">📝 ' + (isSharedBatch ? '批量录入充值 · 共享单号' : '录入充值 · ' + scopeName)
         + '<span class="rc-entering">录入中...</span>'
         + '<span style="margin-left:auto;display:inline-flex;gap:8px;align-items:center">'
         + '<button class="ghost" type="button" id="f_cancel" style="margin:0">取消</button>'
         + '<button class="primary" type="button" id="f_save" style="margin:0">确认添加</button>'
         + '</span></div>'
-        + '<div class="rc-field"><span>当前录入' + (isCustomer ? (isPool ? '客户（共享额度）' : '客户 + 快递') : '快递公司') + '</span><div class="rc-price-hint" id="f_link_lock" style="font-weight:600;font-size:14px">'
+        + '<div class="rc-field"><span>当前录入' + (isSharedBatch ? '客户（共享单号 · 分快递）' : (isCustomer ? (isPool ? '客户（共享额度）' : '客户 + 快递') : '快递公司')) + '</span><div class="rc-price-hint" id="f_link_lock" style="font-weight:600;font-size:14px">'
         + (isPool ? '👤 ' : (isCustomer ? '👤 ' : '📦 ')) + esc(linkName)
-        + (isPool ? '（首次录入请填写统一单价，之后自动沿用）' : (linkPrice !== '' ? '（当前单价 ¥' + num(Number(linkPrice), 4) + '，可解锁修改）' : ''))
+        + (isSharedBatch ? '（共 ' + sharedLinks.length + ' 条快递，每行按该快递的配置价录入，单价可解锁修改）'
+          : (isPool ? '（首次录入请填写统一单价，之后自动沿用）' : (linkPrice !== '' ? '（当前单价 ¥' + num(Number(linkPrice), 4) + '，可解锁修改）' : '')))
         + '</div></div>'
         + carrierFieldHtml
-        + field('充值时间 *', '<input id="f_time" type="datetime-local" value="' + nowLocal() + '">')
-        + field('充值单号 *', '<input id="f_count" type="number" step="1" min="1" placeholder="请填写购买的面单号数量（正整数）">')
-        + field(isPool ? '统一单价 *（首次录入请填写）' : '单价（点击可解锁修改）',
-          '<input id="f_price" type="number" step="0.0001" min="0.0001"' + (isPool || linkPrice === '' ? '' : ' readonly') + ' placeholder="' + (isPool ? '请填写本笔充值的统一单价' : '自动填入当前价，点击解锁可改') + '">'
-          + '<div class="rc-price-hint" id="f_price_hint">' + (isPool ? '该客户所有快递共享此额度池；新价自动记入价格历史' : '🔒 只读 · 单击输入框解锁修改') + '</div>')
-        + '<div class="rc-calc full">总金额（单号 × 单价） = ¥<b id="f_calc">0.00</b></div>'
+        + sharedTimeHtml
+        + singleFieldsHtml
+        + batchRowsHtml
         + field('打款截图', '<input id="f_image" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" style="display:none">' + dropzoneHtml)
         + '<div class="rc-preview full" id="f_preview"></div>'
         + field('备注', '<textarea id="f_remark"></textarea>')
         + '<div class="err full" style="display:none"></div>'
         + '</div>';
 
+      // ★ m05461 共享单号批量行模板（函数声明提前，HTML 拼接时即可用）
+      function addLinkRowHtml(l) {
+        return '<div class="rc-batch-row" data-link-id="' + l.link_id + '" data-carrier="' + esc(l.carrier) + '" data-price="' + l.current_price + '">'
+          + '<div class="rc-bshop" title="' + esc(l.carrier) + '">' + esc(l.carrier) + '</div>'
+          + '<input class="rc-bcount" type="number" step="1" min="0" placeholder="单号数">'
+          + '<input class="rc-bprice" type="number" step="0.0001" min="0.0001" readonly value="' + l.current_price + '" title="🔒 单击解锁修改；Esc 恢复配置价">'
+          + '<div class="rc-bamount">¥0.0</div>'
+          + '<button type="button" class="rc-del" title="移除该行（今天不充这个快递）">✕</button>'
+          + '</div>';
+      }
+
       // 平滑滚动到表单，确保用户看得到刚展开的录入卡片
       container.scrollIntoView({ behavior: 'smooth', block: 'center' });
 
-      const countEl = container.querySelector('#f_count');
-      const priceEl = container.querySelector('#f_price');
-      const calcEl = container.querySelector('#f_calc');
+      const countEl = container.querySelector('#f_count');   // 批量卡无此元素
+      const priceEl = container.querySelector('#f_price');    // 批量卡无此元素
+      const calcEl = container.querySelector('#f_calc');      // 批量卡无此元素
       const preview = container.querySelector('#f_preview');
       const errEl = container.querySelector('.err');
       const imgInput = container.querySelector('#f_image');
       const dropzone = container.querySelector('#f_dropzone');
-      const carrierEl = container.querySelector('#f_carrier'); // 共享单号才有
-      let myLinks = [];
+      const carrierEl = container.querySelector('#f_carrier'); // 旧共享单号单行才有（m05461 起已不出现）
       let pickedFile = null; // 统一图片入口：选文件/粘贴/拖拽三路共用
 
-      // ---- 共享单号：填充快递下拉并绑定切换带价 ----
+      // ---- m05461 共享单号批量：行交互 + 实时汇总 ----
+      if (isSharedBatch) {
+        function recalcShared() {
+          const rows = Array.from(container.querySelectorAll('.rc-batch-row'));
+          let tc = 0, ta = 0;
+          rows.forEach((row) => {
+            const c = Number(row.querySelector('.rc-bcount').value);
+            const manual = row.querySelector('.rc-bprice').value.trim();
+            const p = manual ? Number(manual) : Number(row.dataset.price || 0);
+            const lineAmt = (c > 0 && p > 0) ? c * p : 0;
+            row.querySelector('.rc-bamount').textContent = lineAmt > 0 ? '¥' + amt(lineAmt) : '¥0.0';
+            tc += c > 0 ? c : 0;
+            ta += lineAmt;
+          });
+          container.querySelector('#c_nrows').textContent = rows.length;
+          container.querySelector('#c_tcount').textContent = tc;
+          container.querySelector('#c_tamount').textContent = amt(ta);
+        }
+        container.querySelector('#c_rows').addEventListener('input', (e) => {
+          if (e.target.classList.contains('rc-bcount') || e.target.classList.contains('rc-bprice')) recalcShared();
+        });
+        // 单价解锁：单击解锁修改；Esc 锁回该行配置价
+        container.querySelector('#c_rows').addEventListener('click', (e) => {
+          if (e.target.classList.contains('rc-bprice')) { e.target.removeAttribute('readonly'); e.target.focus(); e.target.select(); }
+        });
+        container.querySelector('#c_rows').addEventListener('keydown', (e) => {
+          if (e.key === 'Escape' && e.target.classList.contains('rc-bprice')) {
+            e.target.value = e.target.closest('.rc-batch-row').dataset.price;
+            e.target.setAttribute('readonly', '');
+            recalcShared();
+          }
+        });
+        // ✕ 移除该行（今天不充这个快递）→ 重新汇总
+        container.querySelector('#c_rows').addEventListener('click', (e) => {
+          if (e.target.classList.contains('rc-del')) {
+            e.target.closest('.rc-batch-row').remove();
+            recalcShared();
+          }
+        });
+        recalcShared();
+      }
+
+      // ---- 旧共享单号单行：填充快递下拉并绑定切换带价（m05461 起共享单号走批量，此段保留兜底）----
       if (carrierEl) {
         const lr = await API.get(BASE + '/links?customer_id=' + customer.customer_id);
-        myLinks = lr.data || [];
+        const myLinks = lr.data || [];
         carrierEl.innerHTML = myLinks.map((l) =>
           '<option value="' + l.link_id + '" data-price="' + l.current_price + '">' + esc(l.carrier) + '（¥' + num(l.current_price, 4) + '）</option>').join('');
         if (linkId) carrierEl.value = linkId;
@@ -1734,25 +1809,29 @@
       lockEl.dataset.id = linkId;
       lockEl.dataset.price = linkPrice;
       lockEl.dataset.name = linkName;
+      // ★ m05461：批量卡无单行 count/price/calc 元素——单行交互仅非批量卡执行
       function currentPrice() {
         if (priceEl && priceEl.value.trim()) return Number(priceEl.value);
         return Number(lockEl.dataset.price || 0);
       }
       function recalc() {
+        if (!countEl || !calcEl) return; // 批量卡无此元素
         const c = Number(countEl.value), p = currentPrice();
         calcEl.textContent = (c > 0 && p > 0) ? num(c * p) : '0.00';
       }
-      countEl.oninput = recalc;
-      priceEl.onclick = function () { this.removeAttribute('readonly'); this.focus(); this.select(); };
-      priceEl.oninput = recalc;
-      priceEl.onkeydown = function (e) {
-        if (e.key === 'Escape') { // 锁回当前配置默认价并重算
-          this.value = Number(lockEl.dataset.price || 0) || '';
-          this.setAttribute('readonly', '');
-          recalc();
-        }
-      };
-      recalc();
+      if (countEl && priceEl) {
+        countEl.oninput = recalc;
+        priceEl.onclick = function () { this.removeAttribute('readonly'); this.focus(); this.select(); };
+        priceEl.oninput = recalc;
+        priceEl.onkeydown = function (e) {
+          if (e.key === 'Escape') { // 锁回当前配置默认价并重算
+            this.value = Number(lockEl.dataset.price || 0) || '';
+            this.setAttribute('readonly', '');
+            recalc();
+          }
+        };
+        recalc();
+      }
 
       function handleImageFile(f) {
         if (!f) return;
@@ -1812,10 +1891,56 @@
       // ---- 确认添加（校验链与弹窗一致；客户/快递由锁定的只读提示行携带）----
       container.querySelector('#f_save').onclick = async () => {
         errEl.style.display = 'none';
+        const time = (container.querySelector('#f_time').value || '').replace('T', ' ');
+        const btn = container.querySelector('#f_save');
+
+        // ★ m05461 共享单号批量保存：过滤空/0 行 → 跳过确认 → 一次性 POST /records/batch
+        if (isSharedBatch) {
+          if (!time) { errEl.textContent = '请填写充值时间'; errEl.style.display = 'block'; return; }
+          const tErr = timeCalendarError(time);
+          if (tErr) { errEl.textContent = tErr; errEl.style.display = 'block'; container.querySelector('#f_time').classList.add('st-qty-invalid'); return; }
+          if (!customer || !customer.customer_id) { errEl.textContent = '录入卡未锁定客户，请重新搜索并点选客户'; errEl.style.display = 'block'; return; }
+          let skipped = 0;
+          const rows = [];
+          container.querySelectorAll('.rc-batch-row').forEach((row) => {
+            const c = Number(row.querySelector('.rc-bcount').value);
+            const manual = row.querySelector('.rc-bprice').value.trim();
+            if (!(Number.isInteger(c) && c > 0)) { skipped++; return; } // 单号空/0 → 跳过
+            const p = manual ? Number(manual) : Number(row.dataset.price || 0);
+            if (!(p > 0)) { errEl.textContent = '「' + row.dataset.carrier + '」的单价必须大于 0（可点击单价输入框解锁修改）'; errEl.style.display = 'block'; return; }
+            rows.push({ link_id: Number(row.dataset.linkId), waybill_count: c, unit_price: manual || undefined });
+          });
+          if (errEl.style.display === 'block') return; // 单价校验失败已提示
+          if (!rows.length) { errEl.textContent = '请至少填写一行有效的充值单号'; errEl.style.display = 'block'; return; }
+          if (skipped > 0) {
+            const ok = await confirmDialog('跳过未填写的快递行', '有 ' + skipped + ' 行未填写单号或填为 0，将被跳过且不会保存，是否继续？');
+            if (!ok) return;
+          }
+          const fd = new FormData();
+          fd.append('scope', 'customer');
+          fd.append('rows', JSON.stringify(rows));
+          fd.append('recharge_time', time);
+          fd.append('remark', container.querySelector('#f_remark').value.trim());
+          if (pickedFile) fd.append('image', pickedFile);
+          else if (imgInput.files && imgInput.files[0]) fd.append('image', imgInput.files[0]);
+          btn.disabled = true; btn.textContent = '保存中…';
+          try {
+            const r = await API.upload(BASE + '/records/batch', fd);
+            collapse();
+            loadRecordsFor('customer');
+            const d = r && r.data ? r.data : {};
+            toast('已保存 ' + rows.length + ' 行，共 ' + (d.total_count != null ? d.total_count : rows.reduce((s, x) => s + x.waybill_count, 0)) + ' 个单号'
+              + (d.total_amount != null ? '，总金额 ¥' + amt(d.total_amount) : ''));
+          } catch (e) {
+            errEl.textContent = e.message || '保存失败'; errEl.style.display = 'block';
+            btn.disabled = false; btn.textContent = '确认添加';
+          }
+          return;
+        }
+
         const countRaw = countEl.value.trim();
         const count = Number(countRaw);
         const price = currentPrice();
-        const time = (container.querySelector('#f_time').value || '').replace('T', ' ');
         // ★ 财务反馈：单号留空/0 常见于「点开看看又不想录」——弹确认后直接收起，不发请求
         if (!(Number.isInteger(count) && count > 0)) {
           const ok = await confirmDialog('跳过本次录入', '当前单号为空或为 0，确认跳过录入？');
@@ -1846,7 +1971,6 @@
         fd.append('remark', container.querySelector('#f_remark').value.trim());
         if (pickedFile) fd.append('image', pickedFile);
         else if (imgInput.files && imgInput.files[0]) fd.append('image', imgInput.files[0]);
-        const btn = container.querySelector('#f_save');
         btn.disabled = true; btn.textContent = '保存中…';
         try {
           const r = await API.upload(BASE + '/records', fd);

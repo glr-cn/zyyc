@@ -66,8 +66,8 @@ ok(/if \(ok\) collapse\(\);/.test(src), '客户单行：单号空/0 确认跳过
 //   （注意：b_dropzone 首次出现在模板前的 dropzoneHtml 变量里，比较须用模板内的锚点）
 ok(!src.includes('rc-batch-total'), '旧右对齐文本合计行（rc-batch-total）已移除');
 ok(src.includes('rc-batch-footer'), '汇总行 Footer（rc-batch-footer）存在');
-ok(src.indexOf('rc-batch-footer">') > src.indexOf('<div id="b_rows">')
-  && src.indexOf('rc-batch-footer">') < src.indexOf("field('打款截图（整批共用）'"), '汇总行位于明细行与打款截图之间');
+ok(src.indexOf('id="b_nrows"') > src.indexOf('<div id="b_rows">')
+  && src.indexOf('id="b_nrows"') < src.indexOf("field('打款截图（整批共用）'"), '汇总行位于明细行与打款截图之间（b_nrows 快递卡专属锚点，客户共享批量卡复用同类样式在前不干扰）');
 // CSS 规则被 JS 字符串拼接拆行（' + '），去掉拼接符号后验证
 const cssFooter = src.replace(/'\s*\+\s*'/g, '');
 ok(cssFooter.includes('.rc-batch-footer{display:grid;grid-template-columns:minmax(150px,1.6fr) minmax(110px,1fr) minmax(110px,1fr) minmax(120px,1fr) 34px;gap:8px;align-items:center;background:#f9f9f9;'), 'Footer 与表头同 grid 模板列对齐 + 浅灰底 #f9f9f9');

@@ -58,7 +58,7 @@ async function main() {
     const r = await fetch(base + url, { method: 'POST', headers: { 'X-ERP-Token': token }, body: fd });
     const j = await r.json().catch(() => ({})); return { ok: r.ok, status: r.status, j };
   };
-  const mkBatchFd = (rows) => { const fd = new FormData(); fd.append('rows', JSON.stringify(rows)); return fd; };
+  const mkBatchFd = (rows, scope) => { const fd = new FormData(); fd.append('rows', JSON.stringify(rows)); if (scope) fd.append('scope', scope); return fd; };
   const b1 = await postForm('/api/recharge/records/batch', mkBatchFd([
     { company_id: c1.company_id, waybill_count: 0, recharge_time: '2026-11-28 09:00' },
     { company_id: c1.company_id, waybill_count: 7, recharge_time: '2026-11-28 09:00' },
@@ -200,7 +200,30 @@ async function main() {
   assert.equal(er2.status, 200);
   assert.ok(er2.headers.get('content-type').includes('spreadsheetml'), '导出仍可用（明细展开模式）');
 
-  console.log('✅ E2E 全部通过：建档/录入/单价变更快照/新单价折算/客户充值/领用/库存/按月对账(客户+快递/快递流水/导出)/导出/图片BLOB/超额拦截/软删回收站/批次合并流水(汇总/多价/整批删/恢复)');
+  // 12. ★ 共享单号批量录入（m05461）：scope=customer 批量 → 1 行汇总（多价）+ 后端空行过滤
+  const l2 = await post('/api/recharge/links', { customer_id: 1, carrier: 'E2E中通', current_price: 0.5 });
+  const l3 = await post('/api/recharge/links', { customer_id: 1, carrier: 'E2E韵达', current_price: 0.8 });
+  const sb = await postForm('/api/recharge/records/batch', mkBatchFd([
+    { link_id: l2.link_id, waybill_count: 100, recharge_time: '2026-11-28 09:00' },
+    { link_id: l3.link_id, waybill_count: 50, recharge_time: '2026-11-28 09:00' },
+    { link_id: l3.link_id, waybill_count: 0, recharge_time: '2026-11-28 09:00' }, // 空行应被后端过滤
+  ], 'customer'));
+  assert.ok(sb.ok, '共享单号批量 scope=customer 成功');
+  assert.equal(sb.j.records.length, 2, '0 行被后端过滤，落 2 行');
+  assert.equal(sb.j.total_count, 150, '总单号 = 100 + 50');
+  assert.equal(sb.j.total_amount, 90, '总金额 = 100×0.5 + 50×0.8 = 90');
+  const grpC = await get('/api/recharge/records?scope=customer');
+  const sharedRow = grpC.data.find((x) => x.batch_id === sb.j.records[0].batch_id);
+  assert.ok(sharedRow, '客户流水按 batch_id 汇总出一行');
+  assert.equal(sharedRow.record_count, 2);
+  assert.equal(sharedRow.waybill_count, 150);
+  assert.equal(sharedRow.amount, 90);
+  assert.equal(sharedRow.unit_price, null, '0.5 vs 0.8 → 多价');
+  assert.equal(sharedRow.shop_count, 2, '快递数=2（carrier 去重）');
+  const byBatchC = await get('/api/recharge/records?scope=customer&batch_id=' + encodeURIComponent(sharedRow.batch_id));
+  assert.equal(byBatchC.total, 1, 'batch_id 精确筛选返回 1 个汇总行');
+
+  console.log('✅ E2E 全部通过：建档/录入/单价变更快照/新单价折算/客户充值/领用/库存/按月对账(客户+快递/快递流水/导出)/导出/图片BLOB/超额拦截/软删回收站/批次合并流水(汇总/多价/整批删/恢复)/共享单号批量');
   server.close(() => process.exit(0));
 }
 main().catch((e) => { console.error(e); process.exit(1); });
