@@ -115,6 +115,9 @@
       '.rc-dropzone .rc-dz-sub{font-size:12px;opacity:.8;margin-top:2px;}',
       // ★ 数据面板分隔线（查询筛选 ↑ / 数据列表 ↓ 合并在同一卡片内）
       '.rc-sep{border:none;border-top:1px solid var(--line);margin:12px 0;}',
+      // ★ 表格融入卡片外壳（2026-11-29 视觉双卡修复）：.grid 自带外框+圆角，
+      //   套在 rc-card 内形成"卡中卡"双线缝隙 —— 卡内一律去自身外框
+      '.rc-card .grid{border:none;border-radius:0;background:transparent;}',
       // ★ 数据面板内的列表标题去掉卡片默认下边距（压缩标题与表格间距）
       '.rc-card .rc-card-title{margin-bottom:12px;}',
       // ★ 批量录入（快递充值按店铺拆分）：行网格 + 行头 + 合计区
@@ -447,8 +450,10 @@
             + '<div data-rc-pager="exp"></div>';
         }
         box.innerHTML = html;
-        // 2026-11-29 分页标准化：统一公共分页组件
-        ERP.renderPagination(box, {
+        // 2026-11-29 分页标准化：统一公共分页组件（渲染进表格 html 内的专用 pager 容器，
+        // 与客户侧 cus/iss 一致；直接传 box 会被 pagination innerHTML 覆盖表格）
+        const expPager = box.querySelector('[data-rc-pager="exp"]');
+        if (expPager) ERP.renderPagination(expPager, {
           page: st.page, pages, total: st.total, pageSize: st.pageSize,
           onChange: (p, size) => {
             st.page = p;
