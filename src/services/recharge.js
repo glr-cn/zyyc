@@ -23,6 +23,8 @@ const TABLE_LINK = 'rc_customer_carriers';
 const TABLE_CUST_PH = 'rc_customer_price_history';
 const TABLE_RECORD = 'rc_recharge_records';
 const TABLE_ISSUE = 'rc_label_issues';
+const TABLE_PLATFORMS = 'rc_platforms';
+const TABLE_SHOPS = 'rc_shops';
 
 // ---------- 工具（纯函数） ----------
 function clean(v) { return v == null ? '' : String(v).trim(); }
@@ -82,31 +84,29 @@ function extractImage(file) {
 }
 
 // ---------- 主体解析（单价来源） ----------
-function shopNameOf(shop) {
-  return clean(shop.ecommerce_platform) ? clean(shop.ecommerce_platform) + '-' + shop.company_name : shop.company_name;
-}
 function resolveScopeRefs(db, body, scope) {
   if (scope === 'express') {
     const companyId = Number(body.company_id);
     const company = db.prepare(`SELECT * FROM ${TABLE_COMPANY} WHERE company_id=? AND is_deleted=0`).get(companyId);
     if (!company) throw new Error('快递公司不存在或已停用');
-    // ★ 店铺（客户）维度（2026-11-29 财务按店铺核算成本）：快递充值可绑定店铺，
-    //   仅作财务核算归属；link_id 恒为 NULL，库存统计/超额拦截聚合
-    //   （WHERE scope='customer' AND link_id=…）天然排除本 scope，两边账目绝不打架。
-    //   customer_name 取快照防客户改名回溯；历史旧记录 customer_id 为 NULL → 展示「未指定」。
+    // ★ 店铺维度（2026-11-29 重构为独立 rc_shops，与系统客户资料彻底解耦）：
+    //   body.shop_id 必须存在且已绑定到该公司；customer_name 列存「平台-店铺名」快照防改名回溯。
+    //   link_id 恒为 NULL，库存聚合（WHERE scope='customer' AND link_id=…）天然排除本 scope。
     let shopId = null, shopName = '';
-    const rawShop = clean(body.customer_id);
+    const rawShop = clean(body.shop_id);
     if (rawShop !== '') {
       shopId = Number(rawShop);
-      const shop = db.prepare('SELECT customer_id,company_name,short_name,ecommerce_platform FROM customers WHERE customer_id=? AND is_deleted=0').get(shopId);
-      if (!shop) throw new Error('店铺（客户）不存在或已删除');
-      // ★ 绑定硬校验（2026-11-29）：只有已绑定到该快递公司的店铺才能录入（防绕过前端脏写）
-      const bound = db.prepare('SELECT 1 FROM rc_company_shops WHERE company_id=? AND customer_id=?').get(companyId, shopId);
-      if (!bound) throw new Error('店铺「' + shopNameOf(shop) + '」未绑定到快递公司「' + company.company_name + '」，请先在快递公司维护中绑定');
-      shopName = shopNameOf(shop);
+      const shop = db.prepare(`SELECT s.shop_id, s.shop_name, p.platform_name
+        FROM ${TABLE_SHOPS} s JOIN ${TABLE_PLATFORMS} p ON p.platform_id = s.platform_id
+        WHERE s.shop_id=? AND s.is_deleted=0 AND p.is_deleted=0`).get(shopId);
+      if (!shop) throw new Error('店铺不存在或已删除');
+      // ★ 绑定硬校验：只有已绑定到该快递公司的店铺才能录入（防绕过前端脏写）
+      const bound = db.prepare('SELECT 1 FROM rc_company_shops WHERE company_id=? AND shop_id=?').get(companyId, shopId);
+      if (!bound) throw new Error('店铺「' + shop.platform_name + '-' + shop.shop_name + '」未绑定到快递公司「' + company.company_name + '」，请先在快递公司维护中绑定');
+      shopName = shop.platform_name + '-' + shop.shop_name;
     }
     return {
-      company_id: companyId, customer_id: shopId, link_id: null,
+      company_id: companyId, shop_id: shopId, customer_id: null, link_id: null,
       carrier: company.company_name, company_name: company.company_name, customer_name: shopName,
       price: company.current_price,
     };
@@ -133,10 +133,10 @@ function listCompanies(db, query) {
   const rows = db.prepare(`SELECT * FROM ${TABLE_COMPANY} ${sql} ORDER BY company_id DESC`).all(...params);
   const cH = db.prepare(`SELECT COUNT(*) c FROM ${TABLE_EXP_PH} WHERE company_id=?`);
   // ★ 绑定店铺（2026-11-29）：每公司附 shop_ids 数组 + shop_count（维护弹窗与录入卡共用）
-  const cS = db.prepare(`SELECT customer_id FROM rc_company_shops WHERE company_id=? ORDER BY customer_id`);
+  const cS = db.prepare(`SELECT shop_id FROM rc_company_shops WHERE company_id=? ORDER BY shop_id`);
   return {
     data: rows.map((r) => {
-      const shopIds = cS.all(r.company_id).map((x) => x.customer_id);
+      const shopIds = cS.all(r.company_id).map((x) => x.shop_id);
       return { ...r, shop_ids: shopIds, shop_count: shopIds.length, price_history_count: cH.get(r.company_id).c };
     }),
     total: rows.length,
@@ -148,19 +148,19 @@ function sanitizeShopIds(db, rawIds) {
   const ids = Array.from(new Set((Array.isArray(rawIds) ? rawIds : [])
     .map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0)));
   if (!ids.length) return [];
-  const chk = db.prepare('SELECT customer_id FROM customers WHERE customer_id=? AND is_deleted=0');
+  const chk = db.prepare(`SELECT 1 FROM ${TABLE_SHOPS} WHERE shop_id=? AND is_deleted=0`);
   for (const id of ids) {
-    if (!chk.get(id)) throw new Error('店铺（客户）ID ' + id + ' 不存在或已删除，无法绑定');
+    if (!chk.get(id)) throw new Error('店铺 ID ' + id + ' 不存在或已删除，无法绑定');
   }
   return ids;
 }
 
 // ★ 全量替换某快递公司的绑定店铺（调用方需处于事务内）
 function replaceCompanyShops(db, companyId, shopIds) {
-  const del = db.prepare('DELETE FROM rc_company_shops WHERE company_id=? AND customer_id NOT IN (' +
+  const del = db.prepare('DELETE FROM rc_company_shops WHERE company_id=? AND shop_id NOT IN (' +
     (shopIds.length ? shopIds.map(() => '?').join(',') : 'NULL') + ')');
   del.run(companyId, ...shopIds);
-  const ins = db.prepare('INSERT OR IGNORE INTO rc_company_shops (company_id, customer_id) VALUES (?,?)');
+  const ins = db.prepare('INSERT OR IGNORE INTO rc_company_shops (company_id, shop_id) VALUES (?,?)');
   for (const sid of shopIds) ins.run(companyId, sid);
 }
 
@@ -168,11 +168,14 @@ function replaceCompanyShops(db, companyId, shopIds) {
 function listCompanyShops(db, id) {
   const company = db.prepare(`SELECT company_id, company_name FROM ${TABLE_COMPANY} WHERE company_id=? AND is_deleted=0`).get(Number(id));
   if (!company) { const e = new Error('快递公司不存在'); e.code = 404; throw e; }
-  const rows = db.prepare(`SELECT s.customer_id, c.company_name, c.ecommerce_platform, s.created_at
-    FROM rc_company_shops s JOIN customers c ON c.customer_id = s.customer_id AND c.is_deleted = 0
-    WHERE s.company_id = ? ORDER BY c.company_name`).all(Number(id));
+  const rows = db.prepare(`SELECT s.shop_id, p.platform_name, s.shop_name, s.created_at
+    FROM rc_company_shops cs
+    JOIN ${TABLE_SHOPS} s ON s.shop_id = cs.shop_id AND s.is_deleted = 0
+    JOIN ${TABLE_PLATFORMS} p ON p.platform_id = s.platform_id AND p.is_deleted = 0
+    WHERE cs.company_id = ?
+    ORDER BY p.sort, p.platform_name, s.shop_name`).all(Number(id));
   return { ok: true, company_id: company.company_id, company_name: company.company_name,
-    data: rows.map((r) => ({ ...r, display_name: clean(r.ecommerce_platform) ? clean(r.ecommerce_platform) + '-' + r.company_name : r.company_name })) };
+    data: rows.map((r) => ({ ...r, display_name: r.platform_name + '-' + r.shop_name })) };
 }
 function createCompany(db, body, operator) {
   const name = clean(body.company_name);
@@ -198,7 +201,7 @@ function updateCompany(db, id, body, operator) {
     throw new Error('快递公司名称已存在');
   }
   const p = round4(parsePositive(body.current_price, '当前充值单价'));
-  const shopsBefore = db.prepare('SELECT customer_id FROM rc_company_shops WHERE company_id=? ORDER BY customer_id').all(id).map((x) => x.customer_id);
+  const shopsBefore = db.prepare('SELECT shop_id FROM rc_company_shops WHERE company_id=? ORDER BY shop_id').all(id).map((x) => x.shop_id);
   const shopIds = Array.isArray(body.shop_ids) ? sanitizeShopIds(db, body.shop_ids) : shopsBefore;
   db.exec('BEGIN');
   try {
@@ -317,12 +320,12 @@ function queryRecords(db, query) {
   if (scope === 'express') {
     const cid = clean(q.company_id);
     if (cid) { where.push('company_id=?'); params.push(cid); }
-    // ★ 店铺（客户）筛选：按绑定客户过滤（历史旧记录 customer_id=NULL 归入「未指定」档，
-    //   前端下拉的 value='none' 映射为 customer_id IS NULL）
-    if (q.shop_id === 'none') { where.push('customer_id IS NULL'); }
+    // ★ 店铺筛选（shop_id）：历史旧记录 shop_id=NULL 归入「未指定」档，
+    //   前端下拉的 value='none' 映射为 shop_id IS NULL
+    if (q.shop_id === 'none') { where.push('shop_id IS NULL'); }
     else {
       const sid = clean(q.shop_id);
-      if (sid) { where.push('customer_id=?'); params.push(sid); }
+      if (sid) { where.push('shop_id=?'); params.push(sid); }
     }
   } else {
     const cid = clean(q.customer_id);
@@ -344,7 +347,7 @@ function queryRecords(db, query) {
   const whereSql = 'WHERE ' + where.join(' AND ');
   const { page, pageSize, offset } = parsePagination(q, q._export ? { maxPageSize: 200000 } : undefined);
   const total = db.prepare(`SELECT COUNT(*) c FROM ${TABLE_RECORD} ${whereSql}`).get(...params).c;
-  const rows = db.prepare(`SELECT record_id,scope,company_id,customer_id,link_id,carrier,company_name,customer_name,
+  const rows = db.prepare(`SELECT record_id,scope,company_id,customer_id,shop_id,link_id,carrier,company_name,customer_name,
     amount,unit_price,waybill_count,recharge_time,image_mime,image_name,remark,created_by,created_at,updated_at
     FROM ${TABLE_RECORD} ${whereSql} ORDER BY recharge_time DESC, record_id DESC LIMIT ? OFFSET ?`)
     .all(...params, pageSize, offset);
@@ -372,10 +375,10 @@ function createRecord(db, body, file, user) {
   const t = parseTime(body.recharge_time);
   const img = extractImage(file);
   const info = db.prepare(`INSERT INTO ${TABLE_RECORD}
-    (scope,company_id,customer_id,link_id,carrier,company_name,customer_name,amount,unit_price,waybill_count,
+    (scope,company_id,customer_id,shop_id,link_id,carrier,company_name,customer_name,amount,unit_price,waybill_count,
      recharge_time,image_blob,image_mime,image_name,remark,created_by,created_by_id)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(scope, refs.company_id, refs.customer_id, refs.link_id, refs.carrier, refs.company_name, refs.customer_name,
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(scope, refs.company_id, refs.customer_id, refs.shop_id, refs.link_id, refs.carrier, refs.company_name, refs.customer_name,
       amount, round4(price), count, t, img.blob, img.mime, img.name, clean(body.remark), operatorName({ user }), user.user_id);
   return { record_id: Number(info.lastInsertRowid), waybill_count: count, amount, scope };
 }
@@ -626,31 +629,135 @@ function monthlyExpressRows(db, query) {
 }
 
 /**
- * ★ 公司×店铺成本拆分月报（2026-11-29 财务按店铺核算成本）：
- * 快递充值（scope='express'）按「快递公司 × 店铺(customer_id)」分组聚合，
+ * ★ 公司×店铺成本拆分月报（2026-11-29 重构为独立 rc_shops）：
+ * 快递充值（scope='express'）按「快递公司 × 平台 × 店铺(shop_id)」分组聚合，
  * 未绑店铺的历史记录归入「（未指定）」行。纯只读聚合，零表结构改动。
  */
 function monthlyShopRows(db, query) {
   const { start, next, label } = monthRange(query);
   const rows = db.prepare(`SELECT co.company_name,
-      COALESCE(NULLIF(r.customer_name, ''), '（未指定）') AS shop_name,
+      COALESCE(NULLIF(p.platform_name || '-' || s.shop_name, '-'), '（未指定）') AS shop_name,
       SUM(CASE WHEN r.recharge_time >= ? AND r.recharge_time < ? THEN r.waybill_count ELSE 0 END) AS month_recharge,
       SUM(CASE WHEN r.recharge_time >= ? AND r.recharge_time < ? THEN r.amount ELSE 0 END) AS month_amount
     FROM ${TABLE_RECORD} r
     JOIN ${TABLE_COMPANY} co ON co.company_id=r.company_id
+    LEFT JOIN ${TABLE_SHOPS} s ON s.shop_id = r.shop_id
+    LEFT JOIN ${TABLE_PLATFORMS} p ON p.platform_id = s.platform_id
     WHERE r.is_deleted=0 AND r.scope='express' AND r.company_id IS NOT NULL
-    GROUP BY co.company_id, co.company_name, r.customer_id, r.customer_name
+    GROUP BY co.company_id, co.company_name, r.shop_id
     HAVING month_recharge > 0 OR month_amount > 0
     ORDER BY co.company_name, shop_name`).all(start, next, start, next);
   return { start, next, label, rows };
 }
 
+// ---------- 平台与店铺（独立账本，与系统客户资料彻底解耦） ----------
+function listPlatforms(db, query) {
+  const q = clean(query && query.q);
+  const includeDeleted = query && query.includeDeleted === '1';
+  const where = [];
+  const params = [];
+  if (!includeDeleted) where.push('is_deleted=0');
+  if (q) { where.push('platform_name LIKE ? ESCAPE char(92)'); params.push('%' + escLike(q) + '%'); }
+  const sql = where.length ? 'WHERE ' + where.join(' AND ') : '';
+  const rows = db.prepare(`SELECT p.*, (SELECT COUNT(*) FROM ${TABLE_SHOPS} s WHERE s.platform_id=p.platform_id AND s.is_deleted=0) AS shop_count
+    FROM ${TABLE_PLATFORMS} p ${sql} ORDER BY p.sort, p.platform_id DESC`).all(...params);
+  return { data: rows, total: rows.length };
+}
+function createPlatform(db, body) {
+  const name = clean(body.platform_name);
+  if (!name) throw new Error('平台名称必填');
+  if (db.prepare(`SELECT 1 FROM ${TABLE_PLATFORMS} WHERE platform_name=? AND is_deleted=0`).get(name)) {
+    throw new Error('平台名称已存在');
+  }
+  const sort = Number(body.sort);
+  const info = db.prepare(`INSERT INTO ${TABLE_PLATFORMS} (platform_name,sort) VALUES (?,?)`)
+    .run(name, Number.isInteger(sort) ? sort : 0);
+  return Number(info.lastInsertRowid);
+}
+function updatePlatform(db, id, body) {
+  const old = db.prepare(`SELECT * FROM ${TABLE_PLATFORMS} WHERE platform_id=? AND is_deleted=0`).get(Number(id));
+  if (!old) { const e = new Error('平台不存在'); e.code = 404; throw e; }
+  const name = clean(body.platform_name) || old.platform_name;
+  if (db.prepare(`SELECT 1 FROM ${TABLE_PLATFORMS} WHERE platform_name=? AND is_deleted=0 AND platform_id<>?`).get(name, id)) {
+    throw new Error('平台名称已存在');
+  }
+  const sort = Number(body.sort);
+  db.prepare(`UPDATE ${TABLE_PLATFORMS} SET platform_name=?, sort=? WHERE platform_id=?`)
+    .run(name, Number.isInteger(sort) ? sort : old.sort, Number(id));
+  return Number(id);
+}
+function deletePlatform(db, id) {
+  const old = db.prepare(`SELECT * FROM ${TABLE_PLATFORMS} WHERE platform_id=? AND is_deleted=0`).get(Number(id));
+  if (!old) { const e = new Error('平台不存在'); e.code = 404; throw e; }
+  const n = db.prepare(`SELECT COUNT(*) n FROM ${TABLE_SHOPS} WHERE platform_id=? AND is_deleted=0`).get(Number(id)).n;
+  if (n > 0) { const e = new Error('该平台下还有 ' + n + ' 家店铺，请先删除或转移店铺'); e.code = 400; throw e; }
+  db.prepare(`UPDATE ${TABLE_PLATFORMS} SET is_deleted=1 WHERE platform_id=?`).run(Number(id));
+  return Number(id);
+}
+function listShops(db, query) {
+  const q = clean(query && query.q);
+  const platformId = Number(query && query.platform_id);
+  const includeDeleted = query && query.includeDeleted === '1';
+  const where = ['1=1'];
+  const params = [];
+  if (!includeDeleted) where.push('s.is_deleted=0 AND p.is_deleted=0');
+  if (Number.isInteger(platformId) && platformId > 0) { where.push('s.platform_id=?'); params.push(platformId); }
+  if (q) {
+    where.push('(s.shop_name LIKE ? ESCAPE char(92) OR p.platform_name LIKE ? ESCAPE char(92))');
+    const like = '%' + escLike(q) + '%';
+    params.push(like, like);
+  }
+  const rows = db.prepare(`SELECT s.shop_id, s.platform_id, s.shop_name, p.platform_name,
+      p.platform_name || '-' || s.shop_name AS display_name
+    FROM ${TABLE_SHOPS} s JOIN ${TABLE_PLATFORMS} p ON p.platform_id = s.platform_id
+    WHERE ${where.join(' AND ')}
+    ORDER BY p.sort, p.platform_name, s.shop_name`).all(...params);
+  return { data: rows, total: rows.length };
+}
+function createShop(db, body) {
+  const name = clean(body.shop_name);
+  if (!name) throw new Error('店铺名称必填');
+  const platformId = Number(body.platform_id);
+  const p = db.prepare(`SELECT 1 FROM ${TABLE_PLATFORMS} WHERE platform_id=? AND is_deleted=0`).get(platformId);
+  if (!p) throw new Error('所属平台不存在或已删除');
+  if (db.prepare(`SELECT 1 FROM ${TABLE_SHOPS} WHERE platform_id=? AND shop_name=? AND is_deleted=0`).get(platformId, name)) {
+    throw new Error('该平台下店铺名称已存在');
+  }
+  const info = db.prepare(`INSERT INTO ${TABLE_SHOPS} (platform_id,shop_name) VALUES (?,?)`).run(platformId, name);
+  return Number(info.lastInsertRowid);
+}
+function updateShop(db, id, body) {
+  const old = db.prepare(`SELECT * FROM ${TABLE_SHOPS} WHERE shop_id=? AND is_deleted=0`).get(Number(id));
+  if (!old) { const e = new Error('店铺不存在'); e.code = 404; throw e; }
+  const name = clean(body.shop_name) || old.shop_name;
+  const platformId = Number(body.platform_id) || old.platform_id;
+  const p = db.prepare(`SELECT 1 FROM ${TABLE_PLATFORMS} WHERE platform_id=? AND is_deleted=0`).get(platformId);
+  if (!p) throw new Error('所属平台不存在或已删除');
+  if (db.prepare(`SELECT 1 FROM ${TABLE_SHOPS} WHERE platform_id=? AND shop_name=? AND is_deleted=0 AND shop_id<>?`).get(platformId, name, id)) {
+    throw new Error('该平台下店铺名称已存在');
+  }
+  db.prepare(`UPDATE ${TABLE_SHOPS} SET platform_id=?, shop_name=? WHERE shop_id=?`).run(platformId, name, Number(id));
+  return Number(id);
+}
+function deleteShop(db, id) {
+  const old = db.prepare(`SELECT * FROM ${TABLE_SHOPS} WHERE shop_id=? AND is_deleted=0`).get(Number(id));
+  if (!old) { const e = new Error('店铺不存在'); e.code = 404; throw e; }
+  const n = db.prepare(`SELECT COUNT(*) n FROM ${TABLE_RECORD} WHERE scope='express' AND shop_id=? AND is_deleted=0`).get(Number(id)).n;
+  if (n > 0) { const e = new Error('该店铺已有 ' + n + ' 条充值记录，不能删除（历史账目不可变）'); e.code = 400; throw e; }
+  db.prepare(`DELETE FROM rc_company_shops WHERE shop_id=?`).run(Number(id));
+  db.prepare(`UPDATE ${TABLE_SHOPS} SET is_deleted=1 WHERE shop_id=?`).run(Number(id));
+  return Number(id);
+}
+
 module.exports = {
   TABLE_COMPANY, TABLE_EXP_PH, TABLE_LINK, TABLE_CUST_PH, TABLE_RECORD, TABLE_ISSUE,
+  TABLE_PLATFORMS, TABLE_SHOPS,
   clean, operatorName, round4, round2, parsePositive, parseAmount, parseTime, floorCount,
   validImage, parsePagination, extractImage, resolveScopeRefs,
+  listPlatforms, createPlatform, updatePlatform, deletePlatform,
+  listShops, createShop, updateShop, deleteShop,
   listCompanies, createCompany, updateCompany, deleteCompany, companyHistory,
-  sanitizeShopIds, replaceCompanyShops, listCompanyShops, shopNameOf,
+  sanitizeShopIds, replaceCompanyShops, listCompanyShops,
   listCustomers, listLinks, createLink, updateLink, deleteLink, linkHistory,
   queryRecords, getRecord, readImage, createRecord, updateRecord, markRecordDeleted,
   queryIssues, getIssue, getRemaining, createIssue, updateIssue, markIssueDeleted,

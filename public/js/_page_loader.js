@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=226'; // 2026-11-29 → recharge-records 修复快捷chips无点击事件：容器委托绑定点击选中高亮（express/customer 两处）
+  const BUILD_VERSION = 'v=227'; // 2026-11-29 → 充值记录店铺独立化：rc_platforms/rc_shops 新表+平台店铺维护弹窗+绑定/录入/月报全切 shop_id
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

@@ -557,7 +557,8 @@ CREATE TABLE IF NOT EXISTS rc_recharge_records (
   record_id     INTEGER PRIMARY KEY AUTOINCREMENT,
   scope         TEXT NOT NULL CHECK(scope IN ('express','customer')),
   company_id    INTEGER,                              -- scope=express：快递公司档案 id
-  customer_id   INTEGER,                              -- scope=customer：客户资料 id
+  customer_id   INTEGER,                              -- scope=customer：客户资料 id（express 旧数据兼容，新数据恒 NULL）
+  shop_id       INTEGER,                              -- scope=express：店铺 id（rc_shops；旧数据回填历史迁移店铺）
   link_id       INTEGER,                              -- scope=customer：客户+快递关系 id
   carrier       TEXT NOT NULL DEFAULT '',              -- 快递名称快照（两个 scope 都存，便于筛选）
   company_name  TEXT NOT NULL DEFAULT '',              -- 快递公司/客户名称快照（展示用）
@@ -581,6 +582,7 @@ CREATE INDEX IF NOT EXISTS idx_rc_rec_scope_time ON rc_recharge_records(scope, r
 CREATE INDEX IF NOT EXISTS idx_rc_rec_company ON rc_recharge_records(company_id);
 CREATE INDEX IF NOT EXISTS idx_rc_rec_link ON rc_recharge_records(link_id);
 CREATE INDEX IF NOT EXISTS idx_rc_rec_customer ON rc_recharge_records(customer_id);
+CREATE INDEX IF NOT EXISTS idx_rc_rec_shop ON rc_recharge_records(shop_id);
 
 -- 面单领用记录（客户+快递维度；记录一经录入不可改单价，领用数量为事实快照）
 CREATE TABLE IF NOT EXISTS rc_label_issues (
@@ -605,14 +607,31 @@ CREATE INDEX IF NOT EXISTS idx_rc_issue_time ON rc_label_issues(issue_time);
 CREATE INDEX IF NOT EXISTS idx_rc_rec_link_time ON rc_recharge_records(link_id, recharge_time);
 CREATE INDEX IF NOT EXISTS idx_rc_issue_link_time ON rc_label_issues(link_id, issue_time);
 
--- ★ 快递公司×店铺绑定关系（2026-11-29）：只有绑定过的店铺才能在快递充值录入时选择
+-- ★ 平台表 / 店铺表（2026-11-29 重构）：充值记录独立账本，与系统客户资料彻底解耦
+CREATE TABLE IF NOT EXISTS rc_platforms (
+  platform_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+  platform_name TEXT NOT NULL,
+  sort          INTEGER NOT NULL DEFAULT 0,
+  is_deleted    INTEGER NOT NULL DEFAULT 0,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE TABLE IF NOT EXISTS rc_shops (
+  shop_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+  platform_id INTEGER NOT NULL REFERENCES rc_platforms(platform_id),
+  shop_name   TEXT NOT NULL,
+  is_deleted  INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_rc_shops_platform ON rc_shops(platform_id);
+
+-- ★ 快递公司×店铺绑定关系（2026-11-29 重构为 shop_id）：只有绑定过的店铺才能在快递充值录入时选择
 CREATE TABLE IF NOT EXISTS rc_company_shops (
   company_id INTEGER NOT NULL REFERENCES rc_express_companies(company_id),
-  customer_id INTEGER NOT NULL REFERENCES customers(customer_id),
+  shop_id    INTEGER NOT NULL REFERENCES rc_shops(shop_id),
   created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-  PRIMARY KEY (company_id, customer_id)
+  PRIMARY KEY (company_id, shop_id)
 );
-CREATE INDEX IF NOT EXISTS idx_rc_cs_customer ON rc_company_shops(customer_id);
+CREATE INDEX IF NOT EXISTS idx_rc_cs_shop ON rc_company_shops(shop_id);
 
 -- ★ 2026-11-28 第二批性能优化索引（幂等；schema.sql 启动时同步执行，老库自动生效）
 -- 订单导入查重按 order_no 分批 IN 查询；地区级联下拉 DISTINCT 走 (to_province,to_city,to_district) 有序扫描

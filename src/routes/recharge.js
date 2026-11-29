@@ -66,7 +66,7 @@ router.put('/companies/:id', (req, res) => {
     const r = svc.updateCompany(db, id, req.body, svc.operatorName(req));
     writeLog(req, { table: svc.TABLE_COMPANY, module: MODULE, action: 'update', targetId: id,
       before: r.before, after: db.prepare(`SELECT * FROM ${svc.TABLE_COMPANY} WHERE company_id=?`).get(id),
-      content: r.shops_changed ? { note: '绑定店铺变更', shop_ids: db.prepare('SELECT customer_id FROM rc_company_shops WHERE company_id=? ORDER BY customer_id').all(id).map((x) => x.customer_id) } : undefined });
+      content: r.shops_changed ? { note: '绑定店铺变更', shop_ids: db.prepare('SELECT shop_id FROM rc_company_shops WHERE company_id=? ORDER BY shop_id').all(id).map((x) => x.shop_id) } : undefined });
     res.json({ ok: true, price_changed: r.price_changed });
   } catch (e) { return bizError(res, e); }
 });
@@ -88,6 +88,69 @@ router.get('/companies/:id/history', (req, res) => {
 router.get('/companies/:id/shops', (req, res) => {
   try { res.json(svc.listCompanyShops(db, Number(req.params.id))); }
   catch (e) { return bizError(res, e); }
+});
+
+// ========== 平台与店铺（独立账本，与系统客户资料彻底解耦） ==========
+router.get('/platforms', (req, res) => {
+  try { res.json(svc.listPlatforms(db, req.query)); }
+  catch (e) { return sendServerError(res, e); }
+});
+
+router.post('/platforms', (req, res) => {
+  try {
+    const id = svc.createPlatform(db, req.body);
+    writeLog(req, { table: svc.TABLE_PLATFORMS, module: MODULE, action: 'create', targetId: id,
+      after: { platform_name: svc.clean(req.body.platform_name) } });
+    res.status(201).json({ ok: true, platform_id: id });
+  } catch (e) { return bizError(res, e); }
+});
+
+router.put('/platforms/:id', (req, res) => {
+  try {
+    const id = svc.updatePlatform(db, Number(req.params.id), req.body);
+    writeLog(req, { table: svc.TABLE_PLATFORMS, module: MODULE, action: 'update', targetId: req.params.id,
+      after: { platform_name: svc.clean(req.body.platform_name) } });
+    res.json({ ok: true });
+  } catch (e) { return bizError(res, e); }
+});
+
+router.delete('/platforms/:id', (req, res) => {
+  try {
+    svc.deletePlatform(db, Number(req.params.id));
+    writeLog(req, { table: svc.TABLE_PLATFORMS, module: MODULE, action: 'delete', targetId: req.params.id });
+    res.json({ ok: true });
+  } catch (e) { return bizError(res, e); }
+});
+
+router.get('/shops', (req, res) => {
+  try { res.json(svc.listShops(db, req.query)); }
+  catch (e) { return sendServerError(res, e); }
+});
+
+router.post('/shops', (req, res) => {
+  try {
+    const id = svc.createShop(db, req.body);
+    writeLog(req, { table: svc.TABLE_SHOPS, module: MODULE, action: 'create', targetId: id,
+      after: { platform_id: svc.clean(req.body.platform_id), shop_name: svc.clean(req.body.shop_name) } });
+    res.status(201).json({ ok: true, shop_id: id });
+  } catch (e) { return bizError(res, e); }
+});
+
+router.put('/shops/:id', (req, res) => {
+  try {
+    svc.updateShop(db, Number(req.params.id), req.body);
+    writeLog(req, { table: svc.TABLE_SHOPS, module: MODULE, action: 'update', targetId: req.params.id,
+      after: { platform_id: svc.clean(req.body.platform_id), shop_name: svc.clean(req.body.shop_name) } });
+    res.json({ ok: true });
+  } catch (e) { return bizError(res, e); }
+});
+
+router.delete('/shops/:id', (req, res) => {
+  try {
+    svc.deleteShop(db, Number(req.params.id));
+    writeLog(req, { table: svc.TABLE_SHOPS, module: MODULE, action: 'delete', targetId: req.params.id });
+    res.json({ ok: true });
+  } catch (e) { return bizError(res, e); }
 });
 
 // ========== 客户-快递关系（复用 customers 表） ==========

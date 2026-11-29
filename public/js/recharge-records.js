@@ -143,6 +143,7 @@
         + '<div class="rc-card"><div class="rc-card-title">📦 快递充值 <span class="hint">我们向快递公司购买/充值的记录 · 单价变更实时生效，历史不重算</span></div>'
         + '<div class="toolbar">'
         + '<span class="toolbar-spacer"></span>'
+        + '<button id="expAddPlatform" class="ghost">🏪 平台与店铺维护</button>'
         + '<button id="expAddCompany" class="ghost">⚙️ 快递公司维护</button>'
         + '<button id="expExport" class="ghost">导出 Excel</button>'
         + '</div></div>'
@@ -169,6 +170,7 @@
     }
 
     function bind() {
+      $(hostEl, 'expAddPlatform').onclick = () => platformManager();
       $(hostEl, 'expAddCompany').onclick = () => companyManager();
       // ★ 快捷选择 chips：事件委托绑在容器上（loadCompanies 重绘 innerHTML 只换子节点，容器监听不丢）
       const expQuick = $(hostEl, 'expQuickChips');
@@ -221,20 +223,122 @@
       } catch (e) { toast(e.message || '加载快递公司失败', 'error'); }
     }
 
-    // 店铺（客户）下拉数据：筛选 + 批量录入共用；display_name=平台-客户名
+    // 店铺下拉数据（独立 rc_shops）：筛选 + 批量录入共用；display_name=平台-店铺名
     async function loadShops() {
       try {
-        const r = await API.get(BASE + '/customers');
+        const r = await API.get(BASE + '/shops');
         st.shops = r.data || [];
         const sel = $(hostEl, 'expFShop');
         if (sel) {
           const cur = sel.value;
           sel.innerHTML = '<option value="">全部</option><option value="none">未指定</option>'
-            + st.shops.map((c) => '<option value="' + c.customer_id + '">' + esc(c.display_name || c.company_name) + '</option>').join('');
+            + st.shops.map((c) => '<option value="' + c.shop_id + '">' + esc(c.display_name) + '</option>').join('');
           sel.value = cur;
         }
         window.__rcShopsReload && window.__rcShopsReload();
       } catch (e) { /* 店铺加载失败不阻塞主流程 */ }
+    }
+
+    // ⚙️ 平台与店铺维护弹窗（独立账本：左平台列表 / 右该平台下店铺）
+    function platformManager() {
+      const el = document.createElement('div');
+      el.className = 'modal-overlay';
+      el.innerHTML = '<div class="modal wide" style="display:block">'
+        + '<div class="modal-head"><span>🏪 平台与店铺维护</span><button class="modal-x">×</button></div>'
+        + '<div class="modal-body" style="display:flex;gap:14px;align-items:stretch">'
+        + '  <div style="flex:1;min-width:0">'
+        + '    <div class="mg-toolbar"><input id="pfQ" class="input" placeholder="搜索平台" style="flex:1">'
+        + '      <button id="pfAdd" class="primary">+ 新增平台</button></div>'
+        + '    <div id="pfList" style="max-height:380px;overflow:auto"></div>'
+        + '  </div>'
+        + '  <div style="flex:1.2;min-width:0;border-left:1px solid #e5eaf0;padding-left:14px">'
+        + '    <div class="mg-toolbar"><span id="pfShopTitle" style="font-weight:600">未选择平台</span>'
+        + '      <button id="pfAddShop" class="primary" disabled>+ 新增店铺</button></div>'
+        + '    <div id="pfShopList" style="max-height:380px;overflow:auto">' + emptyState('请先选择左侧平台') + '</div>'
+        + '  </div>'
+        + '</div>'
+        + '</div>';
+      document.body.appendChild(el);
+      let curPlatform = null;
+      const close = () => { el.remove(); document.removeEventListener('keydown', escClose); loadShops(); loadShopsForCompany(); };
+      function escClose(ev) { if (ev.key === 'Escape') close(); }
+      el.querySelector('.modal-x').onclick = close;
+      document.addEventListener('keydown', escClose);
+      el.addEventListener('click', (ev) => { if (ev.target === el) close(); });
+
+      async function renderPlatforms() {
+        const q = el.querySelector('#pfQ').value.trim();
+        const r = await API.get(BASE + '/platforms?q=' + encodeURIComponent(q));
+        const box = el.querySelector('#pfList');
+        if (!(r.data || []).length) { box.innerHTML = emptyState('暂无平台，点击右上角新增'); return; }
+        box.innerHTML = r.data.map((p) => '<div class="card" data-id="' + p.platform_id + '" data-name="' + esc(p.platform_name)
+          + '" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;margin-bottom:8px;cursor:pointer;'
+          + (curPlatform === p.platform_id ? 'border-color:#3b82f6;background:#f0f7ff;' : '')
+          + '"><div><b>' + esc(p.platform_name) + '</b> <span style="color:#94a3b8;font-size:12px">共 ' + p.shop_count + ' 家店铺</span></div>'
+          + '<div><button class="ghost" data-act="ren">改名</button> <button class="ghost" data-act="del">删除</button></div></div>').join('');
+        box.querySelectorAll('.card').forEach((c) => {
+          c.onclick = (ev) => {
+            const act = ev.target.dataset && ev.target.dataset.act;
+            const id = Number(c.dataset.id);
+            if (act === 'ren') return platformForm({ platform_id: id, platform_name: c.dataset.name });
+            if (act === 'del') {
+              confirmDialog('删除平台「' + c.dataset.name + '」？（需先删除其下所有店铺）').then(async (ok) => {
+                if (!ok) return;
+                try { await API.del(BASE + '/platforms/' + id); toast('已删除'); renderPlatforms(); }
+                catch (e) { toast(e.message, 'error'); }
+              });
+              return;
+            }
+            curPlatform = id;
+            el.querySelector('#pfShopTitle').textContent = '📦 ' + c.dataset.name;
+            el.querySelector('#pfAddShop').disabled = false;
+            renderShops();
+            renderPlatforms();
+          };
+        });
+      }
+      async function renderShops() {
+        const box = el.querySelector('#pfShopList');
+        if (!curPlatform) return;
+        const r = await API.get(BASE + '/shops?platform_id=' + curPlatform);
+        if (!(r.data || []).length) { box.innerHTML = emptyState('该平台下暂无店铺'); return; }
+        box.innerHTML = r.data.map((s) => '<div class="card" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;margin-bottom:8px">'
+          + '<div>' + esc(s.shop_name) + '</div>'
+          + '<div><button class="ghost" data-id="' + s.shop_id + '" data-name="' + esc(s.shop_name) + '" data-act="ren">改名</button> '
+          + '<button class="ghost" data-id="' + s.shop_id + '" data-name="' + esc(s.shop_name) + '" data-act="del">删除</button></div></div>').join('');
+        box.querySelectorAll('button').forEach((b) => {
+          b.onclick = async () => {
+            if (b.dataset.act === 'ren') return shopForm({ shop_id: Number(b.dataset.id), shop_name: b.dataset.name, platform_id: curPlatform });
+            confirmDialog('删除店铺「' + b.dataset.name + '」？').then(async (ok) => {
+              if (!ok) return;
+              try { await API.del(BASE + '/shops/' + b.dataset.id); toast('已删除'); renderShops(); renderPlatforms(); }
+              catch (e) { toast(e.message, 'error'); }
+            });
+          };
+        });
+      }
+      function platformForm(p) {
+        const name = prompt(p ? '修改平台名称' : '新增平台', p ? p.platform_name : '');
+        if (name === null) return;
+        const v = name.trim();
+        if (!v) return toast('平台名称必填', 'error');
+        const req = p ? API.put(BASE + '/platforms/' + p.platform_id, { platform_name: v })
+          : API.post(BASE + '/platforms', { platform_name: v });
+        req.then(() => { toast('已保存'); renderPlatforms(); }).catch((e) => toast(e.message, 'error'));
+      }
+      function shopForm(s) {
+        const name = prompt(s && s.shop_id ? '修改店铺名称' : '新增店铺', s ? s.shop_name : '');
+        if (name === null) return;
+        const v = name.trim();
+        if (!v) return toast('店铺名称必填', 'error');
+        const req = s && s.shop_id ? API.put(BASE + '/shops/' + s.shop_id, { shop_name: v, platform_id: s.platform_id })
+          : API.post(BASE + '/shops', { shop_name: v, platform_id: curPlatform });
+        req.then(() => { toast('已保存'); renderShops(); renderPlatforms(); }).catch((e) => toast(e.message, 'error'));
+      }
+      el.querySelector('#pfAdd').onclick = () => platformForm(null);
+      el.querySelector('#pfAddShop').onclick = () => { if (curPlatform) shopForm(null); };
+      el.querySelector('#pfQ').oninput = renderPlatforms;
+      renderPlatforms();
     }
 
     // ⚙️ 快递公司维护弹窗（基础配置移出主界面，主界面专注流水）
@@ -778,15 +882,15 @@
   function val(el, id) { const e = el.querySelector('#' + id); return e ? e.value.trim() : ''; }
 
   async function companyForm(c) {
-    // ★ 绑定店铺（2026-11-29）：搜索 + checkbox 多选，全量客户为数据源
-    let allShops = window.__rcCustomers || [];
+    // ★ 绑定店铺（2026-11-29 重构）：搜索 + checkbox 多选，数据源为独立 rc_shops（平台-店铺名）
+    let allShops = window.__rcShopList || [];
     if (!allShops.length) {
-      try { allShops = (await API.get(BASE + '/customers')).data || []; window.__rcCustomers = allShops; }
+      try { allShops = (await API.get(BASE + '/shops')).data || []; window.__rcShopList = allShops; }
       catch (e) { allShops = []; }
     }
     const bound = new Set((c && Array.isArray(c.shop_ids)) ? c.shop_ids.map(Number) : []);
-    const shopRow = (s) => '<label class="rc-shop-pick"><input type="checkbox" data-sid="' + s.customer_id + '"' + (bound.has(Number(s.customer_id)) ? ' checked' : '') + '>'
-      + '<span>' + esc(s.display_name || s.company_name) + '</span></label>';
+    const shopRow = (s) => '<label class="rc-shop-pick"><input type="checkbox" data-sid="' + s.shop_id + '"' + (bound.has(Number(s.shop_id)) ? ' checked' : '') + '>'
+      + '<span>' + esc(s.display_name) + '</span></label>';
     modal(c ? '编辑快递公司' : '新增快递公司',
       field('公司名称 *', '<input id="f_name" value="' + esc(c ? c.company_name : '') + '">')
       + field('当前充值单价 *', '<input id="f_price" type="number" step="0.0001" min="0.0001" value="' + (c ? c.current_price : '') + '" placeholder="如 0.85">')
@@ -1431,8 +1535,8 @@
             saveBtn.disabled = true;
             return;
           }
-          shopBox.innerHTML = shops.map((s) => '<button type="button" class="rc-chip multi" data-id="' + s.customer_id + '" data-name="' + esc(s.display_name || s.company_name) + '">'
-            + esc(s.display_name || s.company_name) + '</button>').join('');
+          shopBox.innerHTML = shops.map((s) => '<button type="button" class="rc-chip multi" data-id="' + s.shop_id + '" data-name="' + esc(s.display_name) + '">'
+            + esc(s.display_name) + '</button>').join('');
           hint.textContent = '💡 勾选店铺后逐行填「充值单号」，单价默认取快递公司当前价，点击行内单价可解锁修改（按 Esc 锁回）';
           saveBtn.disabled = false;
         } catch (e) {
@@ -1558,7 +1662,7 @@
           }
           payload.push({
             company_id: Number(company.dataset.id),
-            customer_id: Number(row.dataset.shopId),
+            shop_id: Number(row.dataset.shopId),
             waybill_count: count,
             unit_price: pEl.value.trim() ? pEl.value.trim() : '', // 空串=后端取当前价
             recharge_time: time,

@@ -29,7 +29,13 @@ test('迁移：六表幂等建表，重复执行无副作用，绝不 DROP', () 
     assert.ok(cols.length > 0, '表缺列 ' + t);
   }
   const codeOnly = MIGRATE_SRC.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
-  assert.ok(!/DROP\s+TABLE/i.test(codeOnly), '迁移代码不得含 DROP TABLE');
+  // ★ DROP TABLE 白名单：唯一允许的是 rc_company_shops 结构重建（customer_id→shop_id），
+  //   该路径是"建新表→搬数据→删旧空壳→改名"，业务数据全部搬走，不违反数据安全铁律。
+  //   除此之外不得出现任何 DROP TABLE。
+  const drops = codeOnly.match(/DROP\s+TABLE[^\n;]*/gi) || [];
+  for (const dLine of drops) assert.ok(/rc_company_shops_new|rc_company_shops/i.test(dLine),
+    '出现白名单外的 DROP TABLE: ' + dLine);
+  assert.ok(drops.every((x) => /rc_company_shops/i.test(x)), 'DROP 仅限绑定表结构重建');
   d.close();
 });
 
@@ -284,5 +290,55 @@ test('超额领用拦截 + 软删记录不计入库存（service 层）', () => 
   const stock = svc.stockRows(d, {});
   assert.equal(stock[0].total_recharge, 0, '库存统计排除软删充值');
   assert.equal(stock[0].total_issued, 40, '库存统计保留有效领用');
+  d.close();
+});
+
+test('平台店铺独立化：CRUD + 快递充值按 shop_id 绑定校验（与 customers 彻底解耦）', () => {
+  const d = freshDb();
+  require('../src/db/migrateRecharge').run(d);
+  const svc = require('../src/services/recharge');
+  const user = { user_id: 1, display_name: 'admin' };
+  // 平台/店铺 CRUD
+  const p = { platform_id: svc.createPlatform(d, { platform_name: '拼多多' }) };
+  const p2 = { platform_id: svc.createPlatform(d, { platform_name: '菜鸟' }) };
+  assert.throws(() => svc.createPlatform(d, { platform_name: '拼多多' }), /已存在/, '平台重名拦截');
+  const s1 = { shop_id: svc.createShop(d, { platform_id: p.platform_id, shop_name: '临沂富丰粮油' }) };
+  const s2 = { shop_id: svc.createShop(d, { platform_id: p.platform_id, shop_name: '分店二号' }) };
+  assert.throws(() => svc.createShop(d, { platform_id: p.platform_id, shop_name: '临沂富丰粮油' }), /已存在/, '同平台店铺重名拦截');
+  assert.throws(() => svc.createShop(d, { platform_id: 999, shop_name: '孤儿店' }), /平台不存在/, '平台必须先存在');
+  const shops = svc.listShops(d, {});
+  assert.equal(shops.data.length, 2);
+  assert.equal(shops.data[0].display_name, '拼多多-临沂富丰粮油', 'display_name = 平台-店铺名');
+  // 快递公司绑定店铺（shop_ids）：createCompany 返回 id
+  const companyId = svc.createCompany(d, { company_name: '中通', current_price: 1, shop_ids: [s1.shop_id, s2.shop_id] }, 'admin');
+  const c = { company_id: companyId, shop_ids: svc.listCompanies(d, {}).data.find((x) => x.company_id === companyId).shop_ids };
+  assert.deepEqual(c.shop_ids, [s1.shop_id, s2.shop_id]);
+  assert.throws(() => svc.updateCompany(d, companyId, { current_price: 1, shop_ids: [999] }, 'admin'), /店铺.*不存在|不存在或已删除/, '绑定不存在的店铺被拦截');
+  // 录入走 shop_id：绑定校验 + 快照列落 平台-店铺名
+  assert.throws(() => svc.createRecord(d, { scope: 'express', company_id: c.company_id, shop_id: 999,
+    waybill_count: 10, recharge_time: '2026-11-28 09:00' }, null, user), /不存在/, '未绑定/不存在的店铺被拦截');
+  const rec = svc.createRecord(d, { scope: 'express', company_id: c.company_id, shop_id: s1.shop_id,
+    waybill_count: 10, recharge_time: '2026-11-28 09:00' }, null, user);
+  const recRow = d.prepare('SELECT customer_name,shop_id FROM rc_recharge_records WHERE record_id=?').get(rec.record_id);
+  assert.equal(recRow.customer_name, '拼多多-临沂富丰粮油', 'customer_name 快照列 = 平台-店铺名');
+  assert.equal(recRow.shop_id, s1.shop_id);
+  // 未绑定的合法店铺也不能录入
+  const s3 = { shop_id: svc.createShop(d, { platform_id: p2.platform_id, shop_name: '未绑定店' }) };
+  assert.throws(() => svc.createRecord(d, { scope: 'express', company_id: c.company_id, shop_id: s3.shop_id,
+    waybill_count: 10, recharge_time: '2026-11-28 09:10' }, null, user), /未绑定/, '合法但未绑定的店铺被拦截');
+  // 流水按 shop_id 筛选（含 none）
+  assert.equal(svc.queryRecords(d, { scope: 'express', shop_id: String(s1.shop_id) }).total, 1);
+  // 月报店铺拆分：按平台-店铺名分组
+  const mo = svc.monthlyShopRows(d, { month: '2026-11' });
+  assert.equal(mo.rows.length, 1);
+  assert.equal(mo.rows[0].shop_name, '拼多多-临沂富丰粮油');
+  assert.equal(mo.rows[0].month_amount, 10);
+  // 删除保护：有充值记录的店铺禁删；有店铺的平台禁删
+  assert.throws(() => svc.deleteShop(d, s1.shop_id), /已有.*充值记录|不能删除/, '有流水的店铺禁删');
+  assert.throws(() => svc.deletePlatform(d, p.platform_id), /店铺/, '有店铺的平台禁删');
+  // 绑定全量替换：updateCompany shop_ids=[s3] 后 s1 不再绑定
+  svc.updateCompany(d, c.company_id, { current_price: 1, shop_ids: [s3.shop_id] }, 'admin');
+  assert.throws(() => svc.createRecord(d, { scope: 'express', company_id: c.company_id, shop_id: s1.shop_id,
+    waybill_count: 1, recharge_time: '2026-11-28 09:20' }, null, user), /未绑定/, '解绑后录入被拦截');
   d.close();
 });
