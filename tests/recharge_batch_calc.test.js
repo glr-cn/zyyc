@@ -22,11 +22,19 @@ ok(/countEl\.oninput = \(\) => \{ amtEl\.textContent[\s\S]{0,40}recalcAll\(\); \
 ok(/pEl\.oninput = \(\) => \{ amtEl\.textContent[\s\S]{0,40}recalcAll\(\); \};/.test(src), '单价 oninput → 行金额+合计实时重算');
 // ④ Esc 锁回：恢复默认价 + 行金额 + recalcAll
 ok(/if \(e\.key === 'Escape'\)[\s\S]{0,200}recalcAll\(\);/.test(src), 'Esc 锁回默认价并重算');
-// ⑤ 删行：chip 恢复未选中（不再要求 chip 处于 active 才清）+ recalcAll
-ok(/const chip = Array\.from\(container\.querySelectorAll\('#b_shops \.rc-chip'\)\)\.find\(\(c\) => c\.dataset\.id === row\.dataset\.shopId\);[\s\S]{0,80}recalcAll\(\);/.test(src), '× 删行 → chip 恢复未选中 + 合计扣减');
-// ⑥ 取消勾选也立即扣减合计
-ok(/chip\.classList\.remove\('active'\);[\s\S]{0,160}if \(row\) row\.remove\(\);[\s\S]{0,40}recalcAll\(\); \/\/ 取消勾选立即扣减合计/.test(src), '取消勾选 chip → 立即扣减合计');
-// ⑦ 汇总逻辑监听行变化：recalcAll 遍历全部 .rc-batch-row
+// ⑤ 删行：行直接移除 + recalcAll 扣减合计（即点即录模式：店铺行自动生成，无勾选 chips）
+ok(/\.rc-del'\)\.onclick = \(\) => \{\s*row\.remove\(\);\s*recalcAll\(\);/.test(src), '× 删行 → 行移除 + 合计扣减');
+// ⑥ 即点即录：点快递公司 chip 直接展开录入卡（无 +新增充值 按钮）
+ok(!src.includes('expAddRecord'), '+ 新增充值按钮已移除（即点即录）');
+ok(/inlineCompanyId === id[\s\S]{0,400}recordInlineBatch\(\)/.test(src), '点公司 chip → recordInlineBatch（再点收起）');
+// ⑦ 录入卡自动列绑定店铺行（loadBoundShops 直接 addRow，不经勾选）
+ok(/shops\.forEach\(\(s\) => addRow\(s\)\)/.test(src), 'loadBoundShops 自动为每个绑定店铺生成行');
+// ⑧ 金额统一 1 位小数（amt）用于行金额/合计/toast/流水金额列
+ok(/function amt\(x\) \{[\s\S]{0,80}toFixed\(1\)/.test(src), 'amt() 金额统一 1 位小数');
+ok(/amt\(rowAmount\(row\)\)/.test(src), '行金额走 amt()');
+ok(/#b_tamount'\)\.textContent = amt\(ta\)/.test(src), '底部合计走 amt()');
+ok(!/textContent = num\(ta\)/.test(src), '合计不再用 2 位小数 num()');
+// ⑨ 汇总逻辑监听行变化：recalcAll 遍历全部 .rc-batch-row
 ok(/function recalcAll\(\) \{[\s\S]{0,120}querySelectorAll\('\.rc-batch-row'\)[\s\S]{0,400}#b_nrows[\s\S]{0,200}#b_tcount[\s\S]{0,200}#b_tamount/.test(src), 'recalcAll 汇总行数/总单号/总金额');
 
 // ⑧ 数值公式行为验证（与页面 JS 同构）
