@@ -156,8 +156,14 @@
       '.rc-batch-row .rc-bamount{font-size:13px;color:#2f6edb;font-weight:600;}',
       '.rc-batch-row .rc-del{border:1px solid var(--line);background:#fff;border-radius:6px;cursor:pointer;color:#e05353;height:32px;font-size:15px;line-height:1;}',
       '.rc-batch-row .rc-del:hover{border-color:#e05353;color:#e05353;}',
-      '.rc-batch-total{display:flex;justify-content:flex-end;gap:18px;padding:9px 11px;background:#f0f6ff;border-radius:6px;color:#2f6edb;font-size:13px;margin-bottom:11px;}',
-      '.rc-batch-total b{font-size:15px;}',
+      // ★ 汇总行 Footer（2026-11-29）：与表头 .rc-batch-head 同 grid 模板严格列对齐，浅灰底加粗
+      '.rc-batch-footer{display:grid;grid-template-columns:minmax(150px,1.6fr) minmax(110px,1fr) minmax(110px,1fr) minmax(120px,1fr) 34px;gap:8px;align-items:center;'
+        + 'background:#f9f9f9;border:1px solid var(--line);border-radius:8px;padding:7px 8px;margin-top:2px;font-weight:600;font-size:13px;color:#333;}',
+      '.rc-batch-footer b{font-size:14px;}',
+      // ★ 汇总行 Footer（2026-11-29）：与表头 .rc-batch-head 同 grid 模板严格列对齐，浅灰底加粗
+      '.rc-batch-footer{display:grid;grid-template-columns:minmax(150px,1.6fr) minmax(110px,1fr) minmax(110px,1fr) minmax(120px,1fr) 34px;gap:8px;align-items:center;'
+        + 'background:#f9f9f9;border:1px solid var(--line);border-radius:8px;padding:7px 8px;margin-top:2px;font-weight:600;font-size:13px;color:#333;}',
+      '.rc-batch-footer b{font-size:14px;}',
       '.rc-chip.multi{position:relative;}',
       '.rc-chip.multi.active::after{content:"✓";position:absolute;top:-6px;right:-4px;background:#2f6edb;color:#fff;border-radius:50%;width:16px;height:16px;font-size:11px;line-height:16px;text-align:center;}',
       // ★ 绑定店铺多选（快递公司维护弹窗）
@@ -1521,8 +1527,14 @@
         + '<div class="rc-field"><span>分行明细 *（已自动列出该公司绑定的店铺，填「充值单号」即可；行可点 ✕ 移除；没充值的店铺留空即可，保存时自动跳过）</span>'
         + '<div class="rc-batch-head"><span>店铺</span><span>充值单号</span><span>单价（可解锁）</span><span>行金额</span><span></span></div>'
         + '<div id="b_rows"><div class="rc-price-hint" style="padding:8px 0">正在加载绑定店铺…</div></div>'
-        // ★ 合计紧贴明细表下方（用户 2026-11-29：填完最后一行往下一扫即见合计），其下才是截图/备注
-        + '<div class="rc-batch-total full">共 <b id="b_nrows">0</b> 行 · 总单号 <b id="b_tcount">0</b> · 总金额 ¥<b id="b_tamount">0.0</b></div>'
+        // ★ 汇总行（2026-11-29 用户要求）：与表头/输入框同 grid 列宽严格对齐的表格 Footer，
+        //   第1列「合计（共X行）」第2列总单号 第3列「-」第4列总金额；浅灰底加粗，实时联动
+        + '<div class="rc-batch-footer">'
+        + '<span>合计（共 <b id="b_nrows">0</b> 行）</span>'
+        + '<span><b id="b_tcount">0</b></span>'
+        + '<span style="color:var(--muted)">—</span>'
+        + '<span>¥<b id="b_tamount">0.0</b></span>'
+        + '<span></span></div>'
         + '<div class="rc-price-hint" id="b_shops_hint"></div></div>'
         + field('打款截图（整批共用）', '<input id="b_image" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" style="display:none">' + dropzoneHtml)
         + '<div class="rc-preview full" id="b_preview"></div>'

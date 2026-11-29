@@ -62,10 +62,16 @@ ok(/skipped\+\+; continue;/ .test(src), '批量保存：单号空/0 的行跳过
 ok(/请至少填写一行有效的充值单号/.test(src), '全部为空/0 时前端提示「请至少填写一行有效的充值单号」');
 ok(/有 ' \+ skipped \+ ' 行未填写或填为 0，将被跳过且不会保存，是否继续？/.test(src), '部分行被跳过时二次确认文案');
 ok(/if \(ok\) collapse\(\);/.test(src), '客户单行：单号空/0 确认跳过后直接收起表单（不发请求）');
-// ⑪ 合计位置：紧贴明细行（#b_rows）下方，截图/备注在其后
+// ⑪ 合计位置：紧贴明细行（#b_rows）下方，截图/备注在其后（2026-11-29 升级为 grid 汇总行 Footer）
 //   （注意：b_dropzone 首次出现在模板前的 dropzoneHtml 变量里，比较须用模板内的锚点）
-ok(src.indexOf('rc-batch-total full') > src.indexOf('<div id="b_rows">')
-  && src.indexOf('rc-batch-total full') < src.indexOf("field('打款截图（整批共用）'"), '合计条位于明细行与打款截图之间');
+ok(!src.includes('rc-batch-total'), '旧右对齐文本合计行（rc-batch-total）已移除');
+ok(src.includes('rc-batch-footer'), '汇总行 Footer（rc-batch-footer）存在');
+ok(src.indexOf('rc-batch-footer">') > src.indexOf('<div id="b_rows">')
+  && src.indexOf('rc-batch-footer">') < src.indexOf("field('打款截图（整批共用）'"), '汇总行位于明细行与打款截图之间');
+// CSS 规则被 JS 字符串拼接拆行（' + '），去掉拼接符号后验证
+const cssFooter = src.replace(/'\s*\+\s*'/g, '');
+ok(cssFooter.includes('.rc-batch-footer{display:grid;grid-template-columns:minmax(150px,1.6fr) minmax(110px,1fr) minmax(110px,1fr) minmax(120px,1fr) 34px;gap:8px;align-items:center;background:#f9f9f9;'), 'Footer 与表头同 grid 模板列对齐 + 浅灰底 #f9f9f9');
+ok(/合计（共 <b id="b_nrows">0<\/b> 行）/.test(src) && /<span>¥<b id="b_tamount">/.test(src) && /<span style="color:var\(--muted\)">—<\/span>/.test(src), 'Footer 四列：合计（共X行）/总单号/—/¥总金额');
 
 // ⑧ 数值公式行为验证（与页面 JS 同构）
 function rowAmount(cRaw, pRaw, dPrice) {
