@@ -26,6 +26,10 @@ ok(/if \(e\.key === 'Escape'\)[\s\S]{0,300}recalcAll\(\);/.test(src), 'Esc 锁�
 ok(/function normalizeTime\(t\) \{[\s\S]{0,150}replace\(\/\[\/T\]\/g[\s\S]{0,100}\}/.test(src), 'normalizeTime 用 /[/T]/g regex 全局替换（不依赖 ES2021 replaceAll）');
 ok((src.match(/bindTimeBlur\(/g) || []).length >= 5, 'bindTimeBlur 定义 + 四个时间框接线（编辑弹窗/单行/共享批量/快递批量/领用）');
 ok(/addEventListener\('blur'[\s\S]{0,120}normalizeTime\(/.test(src), '时间框 onblur 失焦归一（光标离开当场纠正斜杠）');
+// ⑬ m05686 暴力清洗：共享批量提交两段式直写（不依赖任何 helper）+ console.log 打印最终值
+ok(src.includes("const rawTime = container.querySelector('#f_time').value;")
+  && src.includes("replace(/\\//g, '-')"), '共享批量提交暴力清洗 replace(/\\//g,\'-\') 两段式直写');
+ok(src.includes('[recharge] 提交 recharge_time ='), 'console.log 打印最终 payload.recharge_time（F12 可核查）');
 // ⑤ 删行：行直接移除 + recalcAll 扣减合计（即点即录模式：店铺行自动生成，无勾选 chips）
 ok(/\.rc-del'\)\.onclick = \(\) => \{\s*row\.remove\(\);\s*recalcAll\(\);/.test(src), '× 删行 → 行移除 + 合计扣减');
 // ⑥ 即点即录：点快递公司 chip 直接展开录入卡（无 +新增充值 按钮）

@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=249'; // 2026-11-29 → 时间值归一 normalizeTime（T→空格+斜杠→连字符）：修复 datetime-local 本地化斜杠值被后端校验拦截（共享批量/单行/快递批量/领用四处提交点）
+  const BUILD_VERSION = 'v=251'; // 2026-11-29 → 共享批量提交暴力清洗（replace(/\//g,'-') 两段式直写）+ console.log 打印最终 recharge_time 供 F12 核查
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

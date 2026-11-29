@@ -1910,7 +1910,11 @@
       // ---- 确认添加（校验链与弹窗一致；客户/快递由锁定的只读提示行携带）----
       container.querySelector('#f_save').onclick = async () => {
         errEl.style.display = 'none';
-        const time = normalizeTime(container.querySelector('#f_time').value);
+        // ★ m05686 暴力清洗（两段式直写，不依赖任何 helper）：斜杠→连字符 + T→空格
+        const rawTime = container.querySelector('#f_time').value;
+        const cleanTime = String(rawTime).replace(/\//g, '-').replace('T', ' ').trim();
+        console.log('[recharge] 提交 recharge_time =', cleanTime); // F12 Console 可见最终值
+        const time = cleanTime;
         const btn = container.querySelector('#f_save');
 
         // ★ m05461 共享单号批量保存：过滤空/0 行 → 跳过确认 → 一次性 POST /records/batch
