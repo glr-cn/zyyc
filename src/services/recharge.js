@@ -50,8 +50,9 @@ function parseAmount(v) {
   return round2(n);
 }
 function parseTime(v) {
-  const s = clean(v);
-  if (!/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/.test(s)) throw new Error('时间格式应为 YYYY-MM-DD HH:mm');
+  // ★ m05748 终极兜底：后端统一归一化 —— 斜杠→连字符、T→空格（防范旧客户端/兼容性脏值）
+  const s = clean(v).replace(/\//g, '-').replace('T', ' ').trim();
+  if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(s)) throw new Error('时间格式应为 YYYY-MM-DD HH:mm');
   if (!isValidYMD(s.slice(0, 10))) throw new Error('时间格式应为 YYYY-MM-DD HH:mm');
   const hh = Number(s.slice(11, 13));
   const mm = Number(s.slice(14, 16));

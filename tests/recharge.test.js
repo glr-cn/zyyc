@@ -343,6 +343,30 @@ test('平台店铺独立化：CRUD + 快递充值按 shop_id 绑定校验（与 
   d.close();
 });
 
+test('parseTime 后端终极兜底（m05748）：斜杠 YYYY/MM/DD HH:mm 与 T 分隔自动归一化', () => {
+  const d = freshDb();
+  require('../src/db/migrateRecharge').run(d);
+  const svc = require('../src/services/recharge');
+  const user = { user_id: 1, display_name: 'admin' };
+  const companyId = svc.createCompany(d, { company_name: '斜杠兼容', current_price: 1 }, 'admin');
+  // 斜杠 + T 双脏值都能被 parseTime 归一化
+  const rec = svc.createRecord(d, { scope: 'express', company_id: companyId, waybill_count: 10,
+    recharge_time: '2026/11/28T09:00' }, null, user);
+  const row = d.prepare('SELECT recharge_time FROM rc_recharge_records WHERE record_id=?').get(rec.record_id);
+  assert.equal(row.recharge_time, '2026-11-28 09:00', '斜杠+T 落库归一为 YYYY-MM-DD HH:mm');
+  // 纯斜杠空格
+  const rec2 = svc.createRecord(d, { scope: 'express', company_id: companyId, waybill_count: 5,
+    recharge_time: '2026/11/28 10:30' }, null, user);
+  const row2 = d.prepare('SELECT recharge_time FROM rc_recharge_records WHERE record_id=?').get(rec2.record_id);
+  assert.equal(row2.recharge_time, '2026-11-28 10:30');
+  // 垃圾值仍被拦截
+  assert.throws(() => svc.createRecord(d, { scope: 'express', company_id: companyId, waybill_count: 1,
+    recharge_time: '不是时间' }, null, user), /时间格式应为/, '非法字符串仍拒绝');
+  assert.throws(() => svc.createRecord(d, { scope: 'express', company_id: companyId, waybill_count: 1,
+    recharge_time: '2026-13-40 25:70' }, null, user), /时间格式应为/, '超范围日期/时分仍拒绝');
+  d.close();
+});
+
 test('常规仓共享额度池（pool）：懒创建虚拟行 + 手填价回写留痕 + warehouse/customer_type 过滤', () => {
   const d = freshDb();
   require('../src/db/migrateRecharge').run(d);
