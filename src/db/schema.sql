@@ -582,7 +582,8 @@ CREATE INDEX IF NOT EXISTS idx_rc_rec_scope_time ON rc_recharge_records(scope, r
 CREATE INDEX IF NOT EXISTS idx_rc_rec_company ON rc_recharge_records(company_id);
 CREATE INDEX IF NOT EXISTS idx_rc_rec_link ON rc_recharge_records(link_id);
 CREATE INDEX IF NOT EXISTS idx_rc_rec_customer ON rc_recharge_records(customer_id);
-CREATE INDEX IF NOT EXISTS idx_rc_rec_shop ON rc_recharge_records(shop_id);
+-- ★ idx_rc_rec_shop 不写在本文件：老库 rc_recharge_records 无 shop_id 列，顶层 exec 会崩进程（2026-11-29 发布事故）；
+--   该索引由 migrateRecharge.js 在补列后守卫创建。
 
 -- 面单领用记录（客户+快递维度；记录一经录入不可改单价，领用数量为事实快照）
 CREATE TABLE IF NOT EXISTS rc_label_issues (
@@ -631,7 +632,8 @@ CREATE TABLE IF NOT EXISTS rc_company_shops (
   created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   PRIMARY KEY (company_id, shop_id)
 );
-CREATE INDEX IF NOT EXISTS idx_rc_cs_shop ON rc_company_shops(shop_id);
+-- ★ idx_rc_cs_shop 不写在本文件：老库 rc_company_shops 是 customer_id 旧结构，无 shop_id 列
+--   （2026-11-29 发布事故根因）；由 migrateRecharge.js 重建分支守卫创建。
 
 -- ★ 2026-11-28 第二批性能优化索引（幂等；schema.sql 启动时同步执行，老库自动生效）
 -- 订单导入查重按 order_no 分批 IN 查询；地区级联下拉 DISTINCT 走 (to_province,to_city,to_district) 有序扫描
