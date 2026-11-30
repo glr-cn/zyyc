@@ -262,7 +262,7 @@ const API = {
     return res.json();
   },
   // 带 token 的二进制下载（模板/导出）
-  async download(u, filename) {
+  async download(u, filename, skipStamp) {
     const res = await fetch(this._url(u), { headers: this.headers() });
     if (res.status === 401) this._handle401();
     if (!res.ok) {
@@ -282,7 +282,8 @@ const API = {
     // ★ 2026-11-24：所有导出文件名统一加时间戳后缀 YYMMDDHHMMSS（12位，精确到秒）。
     //   在此处集中处理，覆盖「前端传名」与「后端 Content-Disposition 兜底」两种来源，
     //   各导出页面无需各自改动；stampedName 幂等，已带 12 位时间戳的不会重复添加。
-    if (typeof window !== 'undefined' && window.ERP && typeof window.ERP.stampedName === 'function') {
+    // ★ skipStamp：调用方传入已含时间戳的规范文件名时跳过自动加戳（如蟹卡导出）
+    if (!skipStamp && typeof window !== 'undefined' && window.ERP && typeof window.ERP.stampedName === 'function') {
       name = window.ERP.stampedName(name);
     }
     const url = URL.createObjectURL(await res.blob());

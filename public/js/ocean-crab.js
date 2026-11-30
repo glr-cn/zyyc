@@ -1094,9 +1094,9 @@
               '<td>' + esc(a.operator) + '</td>' +
               '<td style="font-size:12px;color:#888;">' + esc(a.created_at) + '</td>' +
               '<td style="text-align:center;">' +
-                '<button class="st-btn small ghost" data-act="wms" data-id="' + a.id + '">WMS</button> ' +
+                '<button class="st-btn small ghost" data-act="wms" data-id="' + a.id + '">下载WMS</button> ' +
                 '<button class="st-btn small ghost" data-act="detail" data-id="' + a.id + '">详情</button> ' +
-                '<button class="st-btn small ghost" data-act="del" data-id="' + a.id + '" style="color:#f56c6c;">删</button>' +
+                '<button class="st-btn small ghost" data-act="del" data-id="' + a.id + '" style="color:#f56c6c;">删除</button>' +
               '</td>' +
             '</tr>'
           ).join('') +
@@ -1189,8 +1189,13 @@
         }
         // 后端 export-return-data 支持 startDate/endDate 或 date；这里传范围
         const url = '/ocean-crab/archives/export-return-data' + (p.toString() ? '?' + p.toString() : '');
+        // ★ 文件名规范（2026-11-30）：YYYYMMDD-蟹卡.xlsx，日期取当前选中日期（全部时取今天）
+        const datePart = (!isAll && curRange.startDate)
+          ? String(curRange.startDate).replace(/-/g, '')
+          : todayStr().replace(/-/g, '');
+        const name = datePart + '-蟹卡.xlsx';
         toast('⏳ 正在导出回传数据...', 'info');
-        await window.API.download(url);
+        await window.API.download(url, name, true);
         toast('✅ 导出完成', 'success');
       } catch (e) { toast('导出失败：' + (e.message || e), 'error'); }
     };
@@ -1200,13 +1205,20 @@
     };
   }
 
+  // YYYYMMDDHHmm 格式化（当前本地时间，精确到分钟）
+  function stampMinute() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return String(d.getFullYear()) + p(d.getMonth() + 1) + p(d.getDate()) + p(d.getHours()) + p(d.getMinutes());
+  }
   async function downloadWms(id) {
-    // ★ 修复：window.open 无法携带 X-ERP-Token 请求头（?token= 参数鉴权不认）→ 一律 401。
-    //   改用 API.download，自动带 Authorization / X-ERP-Token，与回传模板导出一致。
+    // ★ 文件名规范（2026-11-30）：蟹卡-YYYYMMDDHHmm-{单量}单.xlsx，单量取归档批次真实订单数
     try {
       const arc = archiverList.find(a => Number(a.id) === Number(id));
-      const name = (arc && arc.archive_name) ? arc.archive_name + '.xlsx' : undefined;
-      await window.API.download('/ocean-crab/archives/' + id + '/export-wms', name);
+      const orderCount = arc ? (arc.order_count || 0) : 0;
+      const name = '蟹卡-' + stampMinute() + '-' + orderCount + '单.xlsx';
+      // 第三参 skipStamp=true：名字已含 12 位时间戳，跳过 API.download 的自动加戳
+      await window.API.download('/ocean-crab/archives/' + id + '/export-wms', name, true);
     } catch (e) { toast('导出 WMS 模板失败：' + e.message, 'error'); }
   }
 
