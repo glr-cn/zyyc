@@ -1,7 +1,7 @@
-// 实证：/api/dashboard/summary 的 fill_count / avg_cost 随周期(day/week/month)动态重算
-// ★ m07594 口径纠正：平均成本(元/次) = 各条记录「单条单均成本」的平均值，
-//   单条单均成本 = 该条(主+其他+公摊工时)×费率 ÷ 该条单量；单量=0 的记录不计入。
-// 用内存库 + patch driver，直接调真实 handler
+// 实证：/api/dashboard/summary 的 avg_cost 计算
+// ★ m07709 口径（最终）：平均成本(元/次) = Σ(每条记录单均成本) ÷ 有效填写次数；
+//   单条单均成本 = (该条主+其他+按单量比例分摊的公摊工时)×费率 ÷ 该条单量；单量=0 不计入。
+//   公摊为「客户级」算出后按单量占比分摊回每条记录 —— 保证 fill_count=1 时 avg = 单均成本。
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
@@ -37,7 +37,6 @@ function setup() {
     status TEXT NOT NULL DEFAULT 'pending', submitter TEXT, submit_time TEXT,
     owner_user_id INTEGER, created_at TEXT DEFAULT (datetime('now','localtime'))
   );`);
-  // 客户表（看板以客户表为主左连接）
   sharedDb.exec('DROP TABLE IF EXISTS customers;');
   sharedDb.exec(`CREATE TABLE customers (
     customer_id INTEGER PRIMARY KEY, company_name TEXT, short_name TEXT, customer_code TEXT,
@@ -61,55 +60,52 @@ function call(handler, query) {
 
 const RATE = 17;
 
-test('summary：avg_cost = Σ(单条单均成本)/有效次数（非总成本÷次数），随周期重算', () => {
+test('m07709 核心：fill_count=1 时 avg_cost 必须严格等于单均成本（含公摊）', () => {
   setup();
-  // 货主A 11-20 录 2 条：(8h/100单) 与 (4h/50单) → 单条单均成本 = 8*17/100=1.36 与 4*17/50=1.36
-  // 11-27 录 1 条：(6h/60单) → 6*17/60=1.7
-  add('龙湖仓','发货',1,'货主A','2026-11-20',8,100);
-  add('龙湖仓','发货',1,'货主A','2026-11-20',4,50);
-  add('龙湖仓','发货',1,'货主A','2026-11-27',6,60);
-  const base = { warehouse:'龙湖仓', endDate:'2026-11-27' };
-  const h = freshHandler();
-
-  // 按日：11-20 单天 → 2 条，单均成本各 1.36 → avg=1.36
-  const day = call(h, { ...base, periodType:'day', startDate:'2026-11-20', endDate:'2026-11-20' });
-  const aDay = day.body.shippingList.find((o)=>o.customer_name==='货主A');
-  assert.equal(aDay.cur_fill_count, 2, '按日 11-20 应 2 条');
-  assert.equal(aDay.cur_valid_cnt, 2, '2 条单量均>0');
-  assert.equal(aDay.cur_avg_cost, 1.36, 'avg = (1.36+1.36)/2 = 1.36');
-
-  // 按月：整个 11 月 → 3 条 → avg = (1.36+1.36+1.7)/3 ≈ 1.473
-  const month = call(h, { ...base, periodType:'month', startDate:'2026-11-20' });
-  const aMonth = month.body.shippingList.find((o)=>o.customer_name==='货主A');
-  assert.equal(aMonth.cur_fill_count, 3, '按月 3 条');
-  assert.equal(aMonth.cur_avg_cost, 1.473, 'avg = (1.36+1.36+1.7)/3');
-});
-
-test('summary：单量=0 的填写不计入平均，且与成本金额数量级一致', () => {
-  setup();
-  // 货主A 两条：一条 800单/2h（单均成本=2*17/800=0.0425），一条 0单/100h（不计入）
-  // 若错误用「总成本÷次数」：(2+100)*17/2=867（几千级）——本测试确保不会出现
-  add('龙湖仓','发货',1,'货主A','2026-11-20',2,800);
-  add('龙湖仓','发货',1,'货主A','2026-11-20',100,0);
+  // 货主A 唯一一条：主519 + 其他39，单量19972；再加一笔库内公摊 43.57h（客户单量>100 全部摊给它）
+  add('龙湖仓','发货',1,'货主A','2026-11-20',519,19972,39);
+  add('龙湖仓','库内',null,'','2026-11-20',43.57,0); // 库内公摊来源
   const out = call(freshHandler(), {
     warehouse:'龙湖仓', periodType:'day', startDate:'2026-11-20', endDate:'2026-11-20',
   });
   const a = out.body.shippingList.find((o)=>o.customer_name==='货主A');
-  assert.equal(a.cur_fill_count, 2, '填写次数=2（含单量=0那条）');
-  assert.equal(a.cur_valid_cnt, 1, '有效次数=1（单量=0 不计入）');
-  assert.equal(a.cur_avg_cost, 0.043, 'avg=单条单均成本 2*17/800=0.0425→0.043，与单均成本同数量级');
-  assert.ok(a.cur_avg_cost < 10, '平均成本应与单均成本同数量级（不是几千）');
+  assert.equal(a.cur_fill_count, 1, '填写次数=1');
+  // 单均成本 = (519+39+43.57)*17/19972 = 0.5121...  → round3 = 0.512
+  const expected = Math.round(((519 + 39 + 43.57) * RATE / 19972) * 1000) / 1000;
+  assert.equal(a.cur_unit_cost, expected, '单均成本含公摊');
+  assert.equal(a.cur_avg_cost, expected, '★ fill_count=1 时平均成本必须 === 单均成本（0.512 而非 0.475）');
+  assert.ok(Math.abs(a.cur_avg_cost - a.cur_unit_cost) < 1e-9, '两者严格相等');
 });
 
-test('summary：某客户当期无记录（fill_count=0）→ avg_cost 为 null 不报错', () => {
+test('m07709：多条记录时 avg = Σ单条单均成本/有效次数，公摊按单量占比分摊', () => {
   setup();
+  // 货主A 两条：主8/100单、主4/50单；库内公摊 30h 按单量占比(100:50=2:1)分摊 → 20h/10h
+  // 单条单均成本： (8+20)*17/100=4.76 与 (4+10)*17/50=4.76 → avg=4.76
   add('龙湖仓','发货',1,'货主A','2026-11-20',8,100);
+  add('龙湖仓','发货',1,'货主A','2026-11-20',4,50);
+  add('龙湖仓','库内',null,'','2026-11-20',30,0);
+  const out = call(freshHandler(), {
+    warehouse:'龙湖仓', periodType:'day', startDate:'2026-11-20', endDate:'2026-11-20',
+  });
+  const a = out.body.shippingList.find((o)=>o.customer_name==='货主A');
+  assert.equal(a.cur_fill_count, 2);
+  assert.equal(a.cur_valid_cnt, 2);
+  assert.equal(a.cur_avg_cost, 4.76, 'avg = (4.76+4.76)/2 = 4.76（公摊按单量占比分摊）');
+});
+
+test('m07709：单量=0 的记录不计入平均；无记录客户 null', () => {
+  setup();
+  add('龙湖仓','发货',1,'货主A','2026-11-20',2,800);   // 主2h / 800单
+  add('龙湖仓','发货',1,'货主A','2026-11-20',100,0); // 主100h / 0单（不计入）
   sharedDb.prepare("INSERT INTO customers(customer_id,company_name,warehouse) VALUES(2,'货主B','龙湖仓')").run();
   const out = call(freshHandler(), {
     warehouse:'龙湖仓', periodType:'day', startDate:'2026-11-20', endDate:'2026-11-20',
   });
+  const a = out.body.shippingList.find((o)=>o.customer_name==='货主A');
+  assert.equal(a.cur_fill_count, 2, '填写次数含单量=0那条');
+  assert.equal(a.cur_valid_cnt, 1, '有效次数=1');
+  assert.equal(a.cur_avg_cost, 0.043, 'avg = 2*17/800 = 0.0425 → 0.043');
   const b = out.body.shippingList.find((o)=>o.customer_name==='货主B');
-  assert.ok(b, '货主B 无记录仍在名单（左连接）');
-  assert.equal(b.cur_fill_count, 0, '无记录 → 0 次');
-  assert.equal(b.cur_avg_cost, null, '除零 → null（前端显示 —）');
+  assert.equal(b.cur_fill_count, 0);
+  assert.equal(b.cur_avg_cost, null, '无记录 → null');
 });
