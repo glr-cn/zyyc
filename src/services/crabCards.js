@@ -292,6 +292,12 @@ function assignCards(db, orderIds) {
 
 // ---------- WMS 模板 buffer ----------
 // ★ 每个 SO 一行，内部备注多个卡号用英文逗号 , 分隔
+// ★ 2026-11-30 v=280：改用「用户提供的 WMS 标准模板」为底，只填数据行——
+//   标准模板表头 A1=*SO单号 B1=*承运商 C1=面单产品类型(承运商服务) D1=运单号 E1=运单号4 F1=内部备注，
+//   sheet 名=Sheet0。WMS 系统按精确表头名匹配，之前自造表头（SO单号/快递商代码/发运面单号）导致导入失败。
+//   直接以模板文件加载，100% 保留表头/sheet名/列宽/样式，仅在数据行追加内容。
+const path = require('path');
+const WMS_TEMPLATE_PATH = path.join(__dirname, '..', 'templates', 'wms_template.xlsx');
 async function buildWmsBuffer(db, archiveId) {
   const rows = db.prepare(
     `SELECT o.so_no, o.carrier, o.tracking_no,
@@ -303,9 +309,8 @@ async function buildWmsBuffer(db, archiveId) {
      ORDER BY o.id ASC`
   ).all(archiveId);
 
-  // ★ 字段映射（按 WMS 系统要求）：快递商代码=承运商，发运面单号=运单号
-  // ★ 247 必须是字符串 "247" + numFmt='@'，否则 Excel 认成数字（公式栏显示数字）
-  const header = ['SO单号', '快递商代码', '面单产品类型(承运商服务)', '发运面单号', '运单号4', '内部备注'];
+  // 字段顺序严格对齐模板列：A=SO单号 B=承运商 C=面单产品类型 D=运单号 E=运单号4 F=内部备注
+  // ★ 每个单元格强制 String + numFmt='@'，锁文本防 247/单号/卡号被 Excel 转数字或科学计数法
   const body = rows.map((r) => [
     r.so_no,
     r.carrier,
@@ -315,8 +320,13 @@ async function buildWmsBuffer(db, archiveId) {
     r.card_nos_str || '',
   ]);
   const wb = new ExcelJS.Workbook();
-  const ws = addTextSheet(wb, 'WMS', header, body);
-  ws.columns = [{ width: 22 }, { width: 13 }, { width: 24 }, { width: 22 }, { width: 12 }, { width: 40 }];
+  await wb.xlsx.readFile(WMS_TEMPLATE_PATH);
+  const ws = wb.getWorksheet('Sheet0') || wb.worksheets[0];
+  // 从第 2 行开始追加数据（第 1 行是模板自带表头，保持原样不动）
+  for (const values of body) {
+    const row = ws.addRow(values.map(v => v == null ? '' : String(v)));
+    row.eachCell((cell) => { cell.numFmt = '@'; });
+  }
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
