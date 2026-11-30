@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=256'; // 2026-11-30 → 领用保存卡死根治：API.fetch 加15s超时兜底(AbortController，超时抛可捕获错误让modal恢复按钮)+诊断日志+issued_by缺列友好提示
+  const BUILD_VERSION = 'v=257'; // 2026-11-30 → 快递流水操作列加[复制]按钮：复制批次明细(平台-店铺-数量，只取单号>0，多条换行，clipboard+execCommand兜底)
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

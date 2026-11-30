@@ -510,7 +510,7 @@
           // ★ 批次合并流水（2026-11-29）：同一「确认添加」批次合并一行汇总（r.data=批次对象，
           //   含 records[] 明细）；「明细」打开批内弹窗可编辑/删单行，「删除」= 整批删除（红色警告）。
           html = '<table class="grid"><thead><tr><th>充值时间</th><th>快递公司</th><th>店铺</th><th class="num">总金额</th><th class="num">单价</th>'
-            + '<th class="num">充值单号</th><th>截图</th><th>备注</th><th>录入人</th><th style="width:210px" class="ops-head">操作</th></tr></thead><tbody>'
+            + '<th class="num">充值单号</th><th>截图</th><th>备注</th><th>录入人</th><th style="width:290px" class="ops-head">操作</th></tr></thead><tbody>'
             + r.data.map((x) => {
               const isMulti = x.record_count > 1;
               const shopTxt = x.shop_count > 1
@@ -529,6 +529,7 @@
                 + '<td>' + esc(x.remark) + '</td>'
                 + '<td>' + esc(x.created_by) + '</td>'
                 + '<td class="ops"><button class="mini" data-batch="' + esc(x.batch_id) + '">明细(' + x.record_count + ')</button>'
+                + '<button class="mini" data-bcopy="' + esc(x.batch_id) + '">复制</button>'
                 + (imgRid ? '<button class="mini" data-view="' + imgRid + '">查看凭证图</button>' : '')
                 + '<button class="mini danger" data-bdel="' + esc(x.batch_id) + '" data-blabel="' + esc(x.company_name) + '" data-bamount="' + amt(x.amount) + '" data-bcount="' + x.waybill_count + '" data-brows="' + x.record_count + '">删除</button></td>'
                 + '</tr>';
@@ -1108,6 +1109,23 @@
       await API.download(BASE + '/' + endpoint + '?' + p.toString(), filename);
     } catch (e) { toast(e.message || '导出失败', 'error'); }
   }
+  // 复制文本到剪贴板（navigator.clipboard 主路径 + execCommand 兜底，兼容非 HTTPS 环境）
+  async function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try { await navigator.clipboard.writeText(text); return; }
+      catch (e) { /* 权限/非安全上下文失败 → 走兜底 */ }
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed'; ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.focus(); ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    ta.remove();
+    if (!ok) throw new Error('浏览器拒绝了剪贴板访问，请手动选择文本复制');
+  }
+
   function bindRecordOps(box, rows, refresh) {
     box.querySelectorAll('button[data-rec]').forEach((b) => {
       b.onclick = () => recordForm(rows.find((x) => x.record_id === Number(b.dataset.rec)));
@@ -1124,6 +1142,21 @@
     // ★ 批次合并流水：明细弹窗（批内编辑/删单行）+ 整批删除（红色警告，user 拍板两档删除）
     box.querySelectorAll('button[data-batch]').forEach((b) => {
       b.onclick = () => batchDetailForm(b.dataset.batch, refresh);
+    });
+    // ★ 复制批次明细（2026-11-30）：平台-店铺-数量，只取单号>0 的明细，多条换行分隔
+    box.querySelectorAll('button[data-bcopy]').forEach((b) => {
+      b.onclick = async () => {
+        const batch = rows.find((x) => x.batch_id === b.dataset.bcopy);
+        const details = (batch && batch.records || []).filter((x) => Number(x.waybill_count) > 0);
+        if (!details.length) { toast('无有效明细可复制', 'error'); return; }
+        const text = details.map((x) => (x.customer_name || '未指定') + '-' + x.waybill_count).join('\n');
+        try {
+          await copyText(text);
+          toast('✅ 已复制 ' + details.length + ' 个店铺的明细');
+        } catch (e) {
+          toast(e.message || '复制失败，请手动选择文本复制', 'error');
+        }
+      };
     });
     box.querySelectorAll('button[data-bdel]').forEach((b) => {
       b.onclick = async () => {

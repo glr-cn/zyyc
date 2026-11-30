@@ -94,6 +94,13 @@ ok(src.includes("unit_price != null ? '¥' + num(x.unit_price, 4) : '<span class
 ok(/shop_count > 1[\s\S]{0,80}家店铺/.test(src), '多店铺批显示「N 家店铺」（拍板①只算命中明细）');
 ok(src.includes('.rc-multi-price{color:#fa8c16;font-weight:600;}'), '多价标记样式 rc-multi-price 存在');
 ok(/batch_id \+ encodeURIComponent/.test(src) === false && src.includes("encodeURIComponent(b.dataset.bdel)"), '整批删除 URL 编码 batch_id');
+// ⑧b 复制批次明细（2026-11-30）
+ok(src.includes('data-bcopy=') && src.includes('>复制</button>'), '快递流水操作列含 [复制] 按钮');
+ok(/async function copyText\(text\)/.test(src) && src.includes('navigator.clipboard.writeText'), 'copyText 用 clipboard API + execCommand 兜底');
+ok(/\.filter\(\(x\) => Number\(x\.waybill_count\) > 0\)/.test(src), '复制只取单号>0 的明细');
+ok(/\(x\.customer_name \|\| '未指定'\) \+ '-' \+ x\.waybill_count/.test(src), '复制格式=平台-店铺-数量');
+ok(src.includes("join('\\n')"), '多条明细用换行符分隔');
+ok(src.includes('无有效明细可复制') && src.includes('已复制 '), '空明细提示 + 成功 Toast');
 
 // ⑧ 数值公式行为验证（与页面 JS 同构）
 function rowAmount(cRaw, pRaw, dPrice) {
