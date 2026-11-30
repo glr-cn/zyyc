@@ -31,6 +31,7 @@
     stocktake_detail: 'js/stocktake.js', // 内部详情标签，与主页面共用脚本（同一文件只加载一次）
     sima_jd:          'js/sima-jd.js',
     ocean_crab:       'js/ocean-crab.js',
+    waybill_exception: 'js/waybill-exception.js', // 面单异常（三角色协作实时表格）
     // 工时（4 个仓 pageId 共用同一 workhours.js）
     wh_lh:          'js/workhours.js',
     wh_jx:          'js/workhours.js',
@@ -84,7 +85,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=280'; // 2026-11-30 → 导出下拉菜单样式微调：菜单min-width 200px + 菜单项white-space:nowrap，修复「导出详情（按天拆分）」换行
+  const BUILD_VERSION = 'v=281'; // 2026-11-30 → 导出下拉菜单样式微调：菜单min-width 200px + 菜单项white-space:nowrap，修复「导出详情（按天拆分）」换行
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

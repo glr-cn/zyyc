@@ -33,6 +33,7 @@ const transferNotesRouter = require('./routes/transfer-notes');
 const stocktakesRouter = require('./routes/stocktakes');
 const simaJdRouter = require('./routes/sima-jd');           // 西玛京东单（货品资料 + 拣货归档）
 const oceanCrabRouter = require('./routes/ocean-crab');      // 海洋演义蟹卡（订单导入→卡号分配→归档）
+const waybillExceptionRouter = require('./routes/waybill-exception'); // 面单异常（三角色协作实时表格）
 const labelTemplatesRouter = require('./routes/label-templates'); // 标签设计模板存取（条码设计页）
 const recycleBinRouter = require('./routes/recycle-bin');        // 回收站（删除留档 / 恢复 / 30天自动清理）
 const rechargeRouter = require('./routes/recharge');             // 充值记录（快递充值 + 客户充值）
@@ -362,6 +363,7 @@ app.use('/api/transfer-notes', transferNotesRouter);      // 调拨单（单据 
 app.use('/api/stocktakes', stocktakesRouter);              // 盘点单（导入清洗分析→A4打印→归档）
 app.use('/api/sima-jd', simaJdRouter);                     // 西玛京东单（货品资料 CRUD + Excel 导入 + 拣货归档）
 app.use('/api/ocean-crab', oceanCrabRouter);               // 海洋演义蟹卡（订单导入→卡号分配→归档）
+app.use('/api/waybill-exception', waybillExceptionRouter); // 面单异常（三角色协作实时表格）
 app.use('/api/label-templates', labelTemplatesRouter);    // 标签设计模板（条码设计页存档/复用）
 app.use('/api/recycle-bin', recycleBinRouter);            // 回收站（删除留档 / 恢复 / 彻底删除）
 app.use('/api/recharge', rechargeRouter);                 // 充值记录（快递充值 + 客户充值 + 库存统计）

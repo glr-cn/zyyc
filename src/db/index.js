@@ -332,6 +332,8 @@ function runMigrations() {
       }
     } catch (e) { /* ignore */ }
 
+    // 2026-11-30：面单异常模块（三角色协作实时表格 + 幂等 upsert + 留痕）
+    require('./migrateWaybillException').run(c, { verbose: true });
     require('./migrateRolesCleanup').run(c);
     console.log('[db-migrate] ✅ 全部迁移完成');
   } catch (e) {
