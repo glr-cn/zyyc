@@ -254,22 +254,23 @@
     // 汇总表：按货物代码维度，每个代码一行，代码前有单选框可筛选下方明细
     // ★ 2026-11-30 盘盈盘亏：新增 序号 / 盘盈 / 盘亏 / 操作(编辑) 列
     //   可用列显示"账面可用"= 原可用 + 盘盈 - 盘亏（CSS title 里给出拆解）
+    // ★ 排版优化（2026-11-30）：所有 <th> 居中、所有 <td> 靠左
     const summaryTable = '<table class="st-table crab-table" data-summary="1" style="margin-bottom:12px;font-size:12px;">' +
       '<thead><tr style="background:#f5f7fa;">' +
         '<th style="text-align:center;padding:6px 6px;border-bottom:2px solid #ebeef5;white-space:nowrap;width:32px;"></th>' +
         '<th style="text-align:center;padding:6px 8px;border-bottom:2px solid #ebeef5;white-space:nowrap;width:44px;">序号</th>' +
-        '<th style="text-align:left;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">货物代码</th>' +
+        '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">货物代码</th>' +
         '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">总数</th>' +
         '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">可用</th>' +
         '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;color:#67c23a;">盘盈</th>' +
         '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;color:#f56c6c;">盘亏</th>' +
         '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">已分配</th>' +
         '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">已归档</th>' +
-        '<th style="text-align:left;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">货物名称</th>' +
+        '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">货物名称</th>' +
         '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">操作</th>' +
       '</tr></thead><tbody>' +
       (invSummary.length === 0
-        ? '<tr><td colspan="11" style="text-align:center;padding:10px;color:#909399;">暂无库存</td></tr>'
+        ? '<tr><td colspan="11" style="text-align:left;padding:10px;color:#909399;">暂无库存</td></tr>'
         : invSummary.map((s, idx) => {
             const bookAvail = Number(s.book_available != null ? s.book_available : s.available);
             const availColor = bookAvail > 0 ? '#67c23a' : '#f56c6c';
@@ -278,17 +279,17 @@
             const deficit = Number(s.deficit || 0);
             const tip = '原可用 ' + s.available + ' + 盘盈 ' + surplus + ' − 盘亏 ' + deficit + ' = 账面可用 ' + bookAvail;
             return '<tr style="border-bottom:1px solid #ebeef5; cursor:pointer;" data-code="' + esc(s.product_code) + '">' +
-              '<td style="padding:6px 6px;text-align:center;white-space:nowrap;"><input type="radio" name="ocInvCodeSelect" value="' + esc(s.product_code) + '"' + checked + ' style="accent-color:#409eff;"></td>' +
-              '<td style="padding:6px 8px;text-align:center;white-space:nowrap;color:#909399;">' + (idx + 1) + '</td>' +
-              '<td style="padding:6px 10px;white-space:nowrap;font-weight:500;">' + esc(s.product_code || '未分类') + '</td>' +
-              '<td style="padding:6px 10px;text-align:center;white-space:nowrap;">' + s.total + '</td>' +
-              '<td style="padding:6px 10px;text-align:center;white-space:nowrap;color:' + availColor + ';font-weight:600;" title="' + esc(tip) + '">' + bookAvail + '</td>' +
-              '<td style="padding:6px 10px;text-align:center;white-space:nowrap;color:#67c23a;">' + (surplus > 0 ? '+' + surplus : '0') + '</td>' +
-              '<td style="padding:6px 10px;text-align:center;white-space:nowrap;color:#f56c6c;">' + (deficit > 0 ? '−' + deficit : '0') + '</td>' +
-              '<td style="padding:6px 10px;text-align:center;white-space:nowrap;">' + s.assigned + '</td>' +
-              '<td style="padding:6px 10px;text-align:center;white-space:nowrap;">' + s.archived + '</td>' +
-              '<td style="padding:6px 10px;white-space:nowrap;color:#606266;">' + esc(s.product_name || '-') + '</td>' +
-              '<td style="padding:6px 10px;text-align:center;white-space:nowrap;">' +
+              '<td style="padding:6px 6px;text-align:left;white-space:nowrap;"><input type="radio" name="ocInvCodeSelect" value="' + esc(s.product_code) + '"' + checked + ' style="accent-color:#409eff;"></td>' +
+              '<td style="padding:6px 8px;text-align:left;white-space:nowrap;color:#909399;">' + (idx + 1) + '</td>' +
+              '<td style="padding:6px 10px;text-align:left;white-space:nowrap;font-weight:500;">' + esc(s.product_code || '未分类') + '</td>' +
+              '<td style="padding:6px 10px;text-align:left;white-space:nowrap;">' + s.total + '</td>' +
+              '<td style="padding:6px 10px;text-align:left;white-space:nowrap;color:' + availColor + ';font-weight:600;" title="' + esc(tip) + '">' + bookAvail + '</td>' +
+              '<td style="padding:6px 10px;text-align:left;white-space:nowrap;color:#67c23a;">' + (surplus > 0 ? '+' + surplus : '0') + '</td>' +
+              '<td style="padding:6px 10px;text-align:left;white-space:nowrap;color:#f56c6c;">' + (deficit > 0 ? '−' + deficit : '0') + '</td>' +
+              '<td style="padding:6px 10px;text-align:left;white-space:nowrap;">' + s.assigned + '</td>' +
+              '<td style="padding:6px 10px;text-align:left;white-space:nowrap;">' + s.archived + '</td>' +
+              '<td style="padding:6px 10px;text-align:left;white-space:nowrap;color:#606266;">' + esc(s.product_name || '-') + '</td>' +
+              '<td style="padding:6px 10px;text-align:left;white-space:nowrap;">' +
                 '<button class="st-btn small ghost oc-adj-edit" data-code="' + esc(s.product_code) + '" data-name="' + esc(s.product_name || '') + '" type="button">✏️ 编辑</button>' +
               '</td>' +
             '</tr>';
