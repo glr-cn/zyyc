@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=258'; // 2026-11-30 → 批次凭证图裂图根治：聚合挑图改为必须同时有 image_mime 与非空 image_blob(跳过坏行)，records[] 剔除 BLOB，/image/:id 加诊断日志
+  const BUILD_VERSION = 'v=259'; // 2026-11-30 → 404裂图真根治：imgUrl直连/recharge路径404+img无鉴权头 → 改fetch带X-ERP-Token取blob+objectURL(hydrateImages)，404优雅隐藏src，表头nowrap防竖排
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

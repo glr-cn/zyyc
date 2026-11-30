@@ -101,6 +101,12 @@ ok(/\.filter\(\(x\) => Number\(x\.waybill_count\) > 0\)/.test(src), '复制只�
 ok(/\(x\.customer_name \|\| '未指定'\) \+ '-' \+ x\.waybill_count/.test(src), '复制格式=平台-店铺-数量');
 ok(src.includes("join('\\n')"), '多条明细用换行符分隔');
 ok(src.includes('无有效明细可复制') && src.includes('已复制 '), '空明细提示 + 成功 Toast');
+// ⑧c 凭证图带鉴权加载（2026-11-30 根治 404 裂图：<img src> 直连会 404，改 fetch+blob+objectURL）
+ok(/async function fetchImageUrl\(recordId\)/.test(src) && src.includes('URL.createObjectURL(blob)'), '图片走 fetch+blob+objectURL（带鉴权头）');
+ok(src.includes('headers: API.headers()') && src.includes("API.base + BASE + '/image/'"), '图片请求带 X-ERP-Token 且 URL 含 /api 前缀');
+ok(/function hydrateImages\(container\)/.test(src) && src.includes('data-img-rid'), '缩略图用 data-img-rid 占位后异步 hydrate');
+ok(!/function imgUrl\(/.test(src), '已移除直连 imgUrl（404 根因）');
+ok(/\.rc-card \.grid th\{font-size:13px;white-space:nowrap;\}/.test(src), '表头 white-space:nowrap 防竖排挤压');
 
 // ⑧ 数值公式行为验证（与页面 JS 同构）
 function rowAmount(cRaw, pRaw, dPrice) {

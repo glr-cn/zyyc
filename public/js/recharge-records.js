@@ -26,10 +26,35 @@
   }
   // 金额统一 1 位小数（行金额/合计/流水金额列/月报金额/toast，2026-11-29 财务口径）
   function amt(x) { const n = Number(x); return isFinite(n) ? n.toFixed(1) : '0.0'; }
-  // ★ 凭证图 URL 统一走这里：追加时间戳防缓存（2026-11-29 裂图复发——后端 c22ed47 修复前
-  //   的 JSON 坏图被浏览器按 max-age=3600 缓存，修复后同一 URL 仍读缓存坏图）。
-  //   每次打开列表/弹窗都生成新 URL，配合后端 Cache-Control: no-store 双保险。
-  function imgUrl(recordId) { return BASE + '/image/' + recordId + '?t=' + Date.now(); }
+  // ★ 凭证图加载（2026-11-30 根治 404 裂图）：
+  //   后端 /api/recharge/image/:id 受 auth 保护（X-ERP-Token header），<img src> 原生请求无法带鉴权头，
+  //   且 BASE='/recharge' 直连路径根本不存在 → 必 404。改为 fetch 带鉴权头取 blob → objectURL 给 <img>。
+  //   与项目 API.download/core.downloadBlob 同一范式（api.js:254 / core.js:59）。
+  const _imgBlobCache = new Map(); // record_id -> objectURL（会话内复用，避免重复请求）
+  async function fetchImageUrl(recordId) {
+    if (!recordId) return null;
+    if (_imgBlobCache.has(recordId)) return _imgBlobCache.get(recordId);
+    try {
+      const res = await fetch(API.base + BASE + '/image/' + recordId + '?t=' + Date.now(), {
+        headers: API.headers(),
+      });
+      if (!res.ok) return null; // 404/401 → 视为无图，前端隐藏
+      const blob = await res.blob();
+      if (!blob || blob.size === 0) return null;
+      const url = URL.createObjectURL(blob);
+      _imgBlobCache.set(recordId, url);
+      return url;
+    } catch (e) { return null; }
+  }
+  // 把已渲染的 <img data-img-rid> 逐个填充 blob URL（异步，失败则移除图片节点显示 —）
+  function hydrateImages(container) {
+    if (!container) return;
+    container.querySelectorAll('img[data-img-rid]').forEach(async (img) => {
+      const url = await fetchImageUrl(img.dataset.imgRid);
+      if (url) img.src = url;
+      else { img.style.display = 'none'; }
+    });
+  }
   function nowLocal() {
     const d = new Date();
     const pad = (x) => String(x).padStart(2, '0');
@@ -174,7 +199,13 @@
       '.rc-card .grid{border:none;border-radius:0;background:transparent;}',
       // ★ 紧凑化：表格行高缩小（全局 .grid td/th padding:10px 12px → 本页 6px 10px，只影响充值记录页）
       '.rc-card .grid th,.rc-card .grid td{padding:6px 10px;}',
-      '.rc-card .grid th{font-size:13px;}',
+      // ★ 表头强制不换行（2026-11-30：快递公司/充值时间/录入人被挤成竖排）——
+      //   th nowrap + 关键列最小宽度，表格改为 auto 布局自然撑开，不再压缩文字。
+      '.rc-card .grid th{font-size:13px;white-space:nowrap;}',
+      '.rc-card .grid th:nth-child(1),.rc-card .grid td:nth-child(1){min-width:130px;}', // 充值时间
+      '.rc-card .grid th:nth-child(2),.rc-card .grid td:nth-child(2){min-width:120px;}', // 快递公司/客户
+      '.rc-card .grid th:nth-child(3),.rc-card .grid td:nth-child(3){min-width:110px;}', // 店铺/快递
+      '.rc-card .grid th.ops-head{white-space:nowrap;}',
       // ★ 数据面板内的列表标题去掉卡片默认下边距（压缩标题与表格间距）
       '.rc-card .rc-card-title{margin-bottom:10px;}',
       // ★ 批量录入（快递充值按店铺拆分）：行网格 + 行头 + 合计区
@@ -525,7 +556,7 @@
                 + '<td class="num"><b>¥' + amt(x.amount) + '</b></td>'
                 + '<td class="num">' + priceTxt + '</td>'
                 + '<td class="num">' + x.waybill_count + '</td>'
-                + '<td>' + (imgRid ? '<img class="rc-thumb" src="' + imgUrl(imgRid) + '" data-full="' + imgUrl(imgRid) + '" alt="截图">' : '—') + '</td>'
+                + '<td>' + (imgRid ? '<img class="rc-thumb" data-img-rid="' + imgRid + '" data-cname="' + esc(x.customer_name || x.company_name || '') + '" alt="截图">' : '—') + '</td>'
                 + '<td>' + esc(x.remark) + '</td>'
                 + '<td>' + esc(x.created_by) + '</td>'
                 + '<td class="ops"><button class="mini" data-batch="' + esc(x.batch_id) + '">明细(' + x.record_count + ')</button>'
@@ -537,6 +568,7 @@
             + '<div data-rc-pager="exp"></div>';
         }
         box.innerHTML = html;
+        hydrateImages(box); // 带鉴权头加载缩略图 blob（<img src> 直连会 404）
         // 2026-11-29 分页标准化：统一公共分页组件（渲染进表格 html 内的专用 pager 容器，
         // 与客户侧 cus/iss 一致；直接传 box 会被 pagination innerHTML 覆盖表格）
         const expPager = box.querySelector('[data-rc-pager="exp"]');
@@ -1001,7 +1033,7 @@
                 + '<td>' + esc(x.recharge_time) + '</td><td>' + esc(x.customer_name || x.company_name) + '</td><td>' + carrierTxt + '</td>'
                 + '<td class="num"><b>¥' + amt(x.amount) + '</b></td><td class="num">' + priceTxt + '</td>'
                 + '<td class="num">' + x.waybill_count + '</td>'
-                + '<td>' + (imgRid ? '<img class="rc-thumb" src="' + imgUrl(imgRid) + '" data-full="' + imgUrl(imgRid) + '" alt="截图">' : '—') + '</td>'
+                + '<td>' + (imgRid ? '<img class="rc-thumb" data-img-rid="' + imgRid + '" data-cname="' + esc(x.customer_name || x.company_name || '') + '" alt="截图">' : '—') + '</td>'
                 + '<td>' + esc(x.remark) + '</td>'
                 + '<td class="ops"><button class="mini" data-batch="' + esc(x.batch_id) + '">明细(' + x.record_count + ')</button>'
                 + (imgRid ? '<button class="mini" data-view="' + imgRid + '">查看凭证图</button>' : '')
@@ -1011,6 +1043,7 @@
             + '<div data-rc-pager="cus"></div>';
         }
         box.innerHTML = html;
+        hydrateImages(box); // 带鉴权头加载缩略图 blob（<img src> 直连会 404）
         // 2026-11-29 分页标准化：统一公共分页组件
         const cusPager = box.querySelector('[data-rc-pager="cus"]');
         if (cusPager) ERP.renderPagination(cusPager, {
@@ -1134,10 +1167,18 @@
       b.onclick = () => delConfirm('该充值记录（将进入回收站，可恢复）', BASE + '/records/' + b.dataset.del, refresh);
     });
     box.querySelectorAll('button[data-view]').forEach((b) => {
-      b.onclick = () => viewImage(imgUrl(b.dataset.view));
+      b.onclick = async () => {
+        const url = await fetchImageUrl(b.dataset.view);
+        if (url) viewImage(url);
+        else toast('图片不存在或已被删除', 'error');
+      };
     });
-    box.querySelectorAll('img.rc-thumb').forEach((img) => {
-      img.onclick = () => viewImage(img.dataset.full);
+    box.querySelectorAll('img.rc-thumb[data-img-rid]').forEach((img) => {
+      img.onclick = async () => {
+        const url = await fetchImageUrl(img.dataset.imgRid);
+        if (url) viewImage(url);
+        else toast('图片不存在或已被删除', 'error');
+      };
     });
     // ★ 批次合并流水：明细弹窗（批内编辑/删单行）+ 整批删除（红色警告，user 拍板两档删除）
     box.querySelectorAll('button[data-batch]').forEach((b) => {
@@ -1423,7 +1464,7 @@
       const selId = isCustomer ? 'f_link' : 'f_company';
       const selLabel = isCustomer ? '客户+快递 *' : '快递公司 *';
       let imgHtml = '';
-      if (rec && rec.image_mime) imgHtml = '<div class="hint full"><img class="rc-thumb" src="' + imgUrl(rec.record_id) + '" alt="当前截图"> 当前截图（上传/粘贴/拖入新图将替换）</div>';
+      if (rec && rec.image_mime) imgHtml = '<div class="hint full"><img class="rc-thumb" data-img-rid="' + rec.record_id + '" alt="当前截图"> 当前截图（上传/粘贴/拖入新图将替换）</div>';
 
       const dropzoneHtml = '<div class="rc-dropzone full" id="f_dropzone">'
         + '<div class="rc-dz-icon">📎</div>'
@@ -1474,6 +1515,7 @@
         if (warnEl) warnEl.style.display = (rec && Number(countEl.value) !== origCount) ? 'block' : 'none';
       }
       countEl.oninput = recalc;
+      hydrateImages(el); // 编辑弹窗的当前截图也走带鉴权 blob 加载
       bindTimeBlur(el.querySelector('#f_time')); // ★ 时间框失焦归一（m05626）
       if (priceEl) {
         // ★ 单价默认只读（自动带出），点击输入框解锁才允许手改
@@ -1503,6 +1545,7 @@
       function handleImageFile(f) {
         if (!f) return;
         preview.innerHTML = imgHtml;
+        hydrateImages(preview); // 恢复的当前截图重新走带鉴权 blob 加载
         if (!/^image\/(jpeg|png|gif|webp|bmp)$/.test(f.type)) {
           errEl.textContent = '图片格式不支持，请选择 JPG/PNG/GIF/WEBP/BMP'; errEl.style.display = 'block'; return;
         }
