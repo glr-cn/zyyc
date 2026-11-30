@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=262'; // 2026-11-30 → 平均成本(元/次)漏算公摊修复(m07709)：客户级公摊按单量占比分摊回每条记录再算单条单均成本，fill_count=1时avg严格=单均成本；前端汇总行同口径
+  const BUILD_VERSION = 'v=263'; // 2026-11-30 → 移除「填写次数」「平均成本(元/次)」两列（业务不再需要）：前端表头/单元格/汇总行、后端cnt/公摊分摊逻辑全部删除，保留单均成本(元)
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

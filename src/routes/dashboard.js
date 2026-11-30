@@ -11,7 +11,7 @@ const { ownerScope } = require('../middleware/rbac');
 const { warehouseExactLikeValue } = require('../utils/likeEscape');
 const round3 = require('../utils/round');
 // ★ 工时费率统一从 utils 引入（与 analytics.js 单一来源，杜绝漂移）
-const { RATE_MANAGER, RATE_NORMAL, calcRate } = require('../utils/workhourRate');
+const { RATE_NORMAL, calcRate } = require('../utils/workhourRate');
 
 router.use(auth);
 
@@ -151,7 +151,6 @@ function aggregateByCustomer(rows) {
         customer_name: cname,
         main_hours: 0, other_hours: 0, shared_hours: 0,
         ship_orders: 0, cartons: 0,
-        cnt: 0, // ★ 填写次数：本周期内该客户的工时记录条数（每行 work_hours = 一条）
       });
     }
     const o = map.get(k);
@@ -160,7 +159,6 @@ function aggregateByCustomer(rows) {
     o.shared_hours+= Number(r.shared_hours)|| 0;
     o.ship_orders += Number(r.ship_orders) || 0;
     o.cartons     += Number(r.cartons)     || 0;
-    o.cnt         += 1;
   }
   return [...map.values()];
 }
@@ -213,20 +211,12 @@ function buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEn
   const curMap  = new Map(curAgg.map(o => [`${o.customer_id != null ? o.customer_id : '-'}|${o.customer_name}`, o]));
   const prevMap = new Map(prevAgg.map(o => [`${o.customer_id != null ? o.customer_id : '-'}|${o.customer_name}`, o]));
 
-  // ★ m07709 平均成本(元/次)：按客户ID收集本期原始记录，公摊算出后按单量比例分摊回每条记录再逐条算单均成本
-  const curRowsByCustId = new Map();
-  for (const r of curRows) {
-    const cid = r.customer_id != null ? Number(r.customer_id) : -1;
-    if (!curRowsByCustId.has(cid)) curRowsByCustId.set(cid, []);
-    curRowsByCustId.get(cid).push(r);
-  }
-
   // 3. 以客户表为主，左连接
   const out = [];
   for (const c of custRows) {
     const key = `${c.customer_id}|${c.customer_name}`;
-    const cur  = curMap.get(key)  || { ship_orders: 0, main_hours: 0, other_hours: 0, shared_hours: 0, cnt: 0 };
-    const prev = prevMap.get(key) || { ship_orders: 0, main_hours: 0, other_hours: 0, shared_hours: 0, cnt: 0 };
+    const cur  = curMap.get(key)  || { ship_orders: 0, main_hours: 0, other_hours: 0, shared_hours: 0 };
+    const prev = prevMap.get(key) || { ship_orders: 0, main_hours: 0, other_hours: 0, shared_hours: 0 };
 
     const curMain    = round3(cur.main_hours);
     const curOther   = round3(cur.other_hours);
@@ -248,9 +238,6 @@ function buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEn
     const prevCost = round3(prevTotal * COST_RATE);
     const curUnitCost  = curShip  > 0 ? round3(curCost  / curShip)  : 0;
     const prevUnitCost = prevShip > 0 ? round3(prevCost / prevShip) : 0;
-    // ★ 填写次数 = 本周期该客户工时记录条数；平均成本(元/次) 在下方公摊重算块中计算
-    //   （须等客户级公摊工时算出来后，按单量比例分摊回每条记录，才能保证 fill_count=1 时与单均成本一致）
-    const curFillCount = cur.cnt || 0;
 
     out.push({
       customer_id: c.customer_id,
@@ -265,8 +252,6 @@ function buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEn
       cur_cost: curCost,
       cur_efficiency: curEff,
       cur_unit_cost: curUnitCost,
-      cur_fill_count: curFillCount,
-      // cur_avg_cost 在下方公摊重算块中赋值
       // 上期
       prev_ship_qty: prevShip,
       prev_main_hours: prevMain,
@@ -316,27 +301,6 @@ function buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEn
     o.cur_unit_cost  = curUC;
     o.prev_unit_cost = prevUC;
     o.unit_cost_wow  = wow(curUC, prevUC);
-
-    // ★ m07709 平均成本(元/次) = Σ(每条记录单均成本) ÷ 有效填写次数。
-    //   公摊工时(curSharedNew) 是客户级算出的，按每条记录的单量占比分摊回记录，
-    //   再算「单条单均成本 = (主+其他+分摊公摊)×费率 ÷ 该条单量」；单量=0 的记录不计入。
-    //   数学上：fill_count=1 时该唯一记录独享全部公摊 → 平均成本 = 单均成本（严格相等）。
-    const recs = curRowsByCustId.get(o.customer_id != null ? Number(o.customer_id) : -1) || [];
-    let unitCostSum = 0, validCnt = 0;
-    const sumShip = recs.reduce((s, r) => s + (Number(r.ship_orders) || 0), 0);
-    for (const r of recs) {
-      const ship = Number(r.ship_orders) || 0;
-      if (!(ship > 0)) continue; // 单量=0 的记录不计入平均
-      const ownHrs = (Number(r.main_hours) || 0) + (Number(r.other_hours) || 0);
-      // 公摊按单量占比分摊（ownShip/sumShip）；无公摊时该步为 0
-      const allocShared = sumShip > 0 ? curSharedNew * (ship / sumShip) : 0;
-      unitCostSum += ((ownHrs + allocShared) * RATE_NORMAL) / ship;
-      validCnt    += 1;
-    }
-    // 汇总字段供前端汇总行按有效次数加权（与每行口径一致）
-    o.cur_valid_cnt     = validCnt;
-    o.cur_unit_cost_sum = round3(unitCostSum);
-    o.cur_avg_cost      = validCnt > 0 ? round3(unitCostSum / validCnt) : null;
   }
 
   return out;
