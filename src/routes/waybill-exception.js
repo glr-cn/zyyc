@@ -179,6 +179,63 @@ router.post('/warehouse-entry', (req, res) => {
   } catch (e) { sendServerError(res, e); }
 });
 
+// POST /batch-upsert —— Excel 式批量粘贴录入（幂等；按快递单号合并，快递单号为空忽略）
+// 每行是一个对象；role 决定可写字段白名单。新行自动建，重复单号覆盖更新，绝不产生重复行。
+router.post('/batch-upsert', (req, res) => {
+  try {
+    const { rows: inputRows, role: roleName } = req.body || {};
+    if (!Array.isArray(inputRows) || !inputRows.length) return res.status(400).json({ error: '无数据行' });
+    const role = String(roleName || '').trim();
+    // 各角色可写字段（快递单号必填，作为唯一键）
+    const WRITABLE = {
+      '客服': ['ship_time', 'customer', 'warehouse', 'carrier', 'status'],
+      '仓库': ['customer', 'warehouse', 'carrier', 'inbound_no', 'remark'],
+      '退货': ['sign_status', 'sign_time', 'remark', 'return_sign_status'],
+    };
+    const writable = WRITABLE[role];
+    if (!writable) return res.status(400).json({ error: '未知角色：' + role });
+    const { operator } = actor(req);
+    let created = 0, updated = 0, skipped = 0;
+    const errors = [];
+
+    for (const raw of inputRows) {
+      const no = String((raw && raw.waybill_no) || '').trim();
+      if (!no) { skipped++; continue; } // 快递单号为空 → 忽略该行
+      try {
+        const existing = db.prepare('SELECT * FROM waybill_exception WHERE waybill_no=?').get(no);
+        const data = { waybill_no: no };
+        for (const f of writable) {
+          if (raw[f] != null) data[f] = String(raw[f]).trim();
+        }
+        // 仓库录入：pending_wh=0（已登记）；新建默认状态仓内拦截
+        if (role === '仓库') {
+          data.pending_wh = 0;
+          if (!existing) data.status = '仓内拦截';
+        }
+        // 客服导入：新建时才写状态（不覆盖人工状态）
+        if (role === '客服' && !existing && !data.status) data.status = '仓库发运';
+
+        // 退货：必须关联存在的「出仓拦截中」记录；已存在的更新签收信息
+        if (role === '退货') {
+          if (!existing) { skipped++; errors.push(no + '：未找到该快递单号'); continue; }
+          if (existing.status !== '出仓拦截中' && existing.status !== '退件签收') {
+            skipped++; errors.push(no + '：非出仓拦截中记录'); continue;
+          }
+        }
+
+        const r = svc.upsert(db, data, {
+          role, operator, action: role === '仓库' ? 'warehouse_entry' : (role === '退货' ? 'return_register' : 'import'),
+          logFields: Object.keys(data).filter((k) => k !== 'waybill_no'),
+        });
+        if (r.created) created++; else updated++;
+      } catch (e) {
+        skipped++; errors.push(no + '：' + e.message);
+      }
+    }
+    res.json({ ok: true, total: inputRows.length, created, updated, skipped, errors });
+  } catch (e) { sendServerError(res, e); }
+});
+
 // POST /batch-update —— 批量编辑（按角色字段白名单校验）
 router.post('/batch-update', (req, res) => {
   try {
