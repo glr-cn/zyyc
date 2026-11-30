@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=260'; // 2026-11-30 → 工时汇总加填写次数/平均成本(元/次)：费率抽utils/workhourRate统一，后端aggregateByCustomer统计条数+总成本÷次数(除零null)，发货组表头加两列含Tooltip
+  const BUILD_VERSION = 'v=261'; // 2026-11-30 → 平均成本(元/次)口径纠正(m07594)：改为Σ(每条记录单均成本)/有效次数(单量=0不计入)，与原「总成本÷次数」(算出几千)区分；前端汇总行同口径
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

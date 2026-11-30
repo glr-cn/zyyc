@@ -278,7 +278,7 @@ function dashboardPage(host) {
       { label: '公摊工时', cls: 'num' },
       { label: '单均成本(元)', cls: 'num' },
       { label: '填写次数', cls: 'num', tip: '本周期内该客户录入的工时记录条数' },
-      { label: '平均成本(元/次)', cls: 'num', tip: '总成本 ÷ 填写次数' },
+      { label: '平均成本(元/次)', cls: 'num', tip: '各条记录单均成本的平均值（单量=0的填写不计入）' },
     ];
     // ★ Bug 修复：原实现用 cols[list.indexOf(o)] 取列样式，当客户数 > 列数(13) 时
     //   indexOf(o) 越界 → cols[idx] 为 undefined → 读 .cls 抛错 → 整个看板加载失败。
@@ -324,10 +324,11 @@ function dashboardPage(host) {
       num2(sumBy(list, 'cur_other_hours')),
       num2(sumBy(list, 'cur_shared_hours')),
       curQty > 0 ? num3(weightedBy(list, 'cur_unit_cost', 'cur_ship_qty')) : '<span class="muted">-</span>',
-      // ★ 填写次数汇总 = 总条数；平均成本汇总 = 总成本 ÷ 总次数（不是各行平均成本的平均）
+      // ★ 填写次数汇总 = 总条数；平均成本汇总 = Σ(所有客户单条单均成本) ÷ Σ(有效次数)
+      //   （与每行口径一致：各条记录单均成本的平均，单量=0 不计入）
       num0(sumBy(list, 'cur_fill_count')),
-      sumBy(list, 'cur_fill_count') > 0
-        ? num3(sumBy(list, 'cur_cost') / sumBy(list, 'cur_fill_count'))
+      sumBy(list, 'cur_valid_cnt') > 0
+        ? num3(sumBy(list, 'cur_unit_cost_sum') / sumBy(list, 'cur_valid_cnt'))
         : '<span class="muted">—</span>',
     ];
     $('db-shipping').innerHTML = dbTableHTML(cols, rows, '暂无发货数据（所有客户本期/上期均无归档记录）', summary);

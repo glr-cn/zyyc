@@ -152,6 +152,8 @@ function aggregateByCustomer(rows) {
         main_hours: 0, other_hours: 0, shared_hours: 0,
         ship_orders: 0, cartons: 0,
         cnt: 0, // ★ 填写次数：本周期内该客户的工时记录条数（每行 work_hours = 一条）
+        validCnt: 0,     // ★ m07594 有效填写次数：ship_orders>0 的记录条数（单量=0 不计入平均）
+        unitCostSum: 0,  // ★ m07594 Σ(单条单均成本)
       });
     }
     const o = map.get(k);
@@ -161,6 +163,14 @@ function aggregateByCustomer(rows) {
     o.ship_orders += Number(r.ship_orders) || 0;
     o.cartons     += Number(r.cartons)     || 0;
     o.cnt         += 1;
+    // ★ m07594 业务口径纠正：平均成本(元/次) = 各条记录「单条单均成本」的平均值，
+    //   不是「客户总成本 ÷ 填写次数」。单条单均成本 = 该条(主+其他+公摊工时)×费率 ÷ 该条单量。
+    const ship = Number(r.ship_orders) || 0;
+    if (ship > 0) {
+      const hrs = (Number(r.main_hours) || 0) + (Number(r.other_hours) || 0) + (Number(r.shared_hours) || 0);
+      o.unitCostSum += (hrs * RATE_NORMAL) / ship;
+      o.validCnt    += 1;
+    }
   }
   return [...map.values()];
 }
@@ -217,8 +227,8 @@ function buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEn
   const out = [];
   for (const c of custRows) {
     const key = `${c.customer_id}|${c.customer_name}`;
-    const cur  = curMap.get(key)  || { ship_orders: 0, main_hours: 0, other_hours: 0, shared_hours: 0 };
-    const prev = prevMap.get(key) || { ship_orders: 0, main_hours: 0, other_hours: 0, shared_hours: 0 };
+    const cur  = curMap.get(key)  || { ship_orders: 0, main_hours: 0, other_hours: 0, shared_hours: 0, cnt: 0, validCnt: 0, unitCostSum: 0 };
+    const prev = prevMap.get(key) || { ship_orders: 0, main_hours: 0, other_hours: 0, shared_hours: 0, cnt: 0, validCnt: 0, unitCostSum: 0 };
 
     const curMain    = round3(cur.main_hours);
     const curOther   = round3(cur.other_hours);
@@ -240,9 +250,10 @@ function buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEn
     const prevCost = round3(prevTotal * COST_RATE);
     const curUnitCost  = curShip  > 0 ? round3(curCost  / curShip)  : 0;
     const prevUnitCost = prevShip > 0 ? round3(prevCost / prevShip) : 0;
-    // ★ 填写次数 = 本周期该客户工时记录条数；平均成本(元/次) = 总成本 ÷ 填写次数（除零 null）
+    // ★ 填写次数 = 本周期该客户工时记录条数；平均成本(元/次) = Σ(每条单均成本) ÷ 有效填写次数（单量=0 的记录不计入，除零 null）
     const curFillCount = cur.cnt || 0;
-    const curAvgCost   = curFillCount > 0 ? round3(curCost / curFillCount) : null;
+    const curValidCnt  = cur.validCnt || 0;
+    const curAvgCost   = curValidCnt > 0 ? round3(cur.unitCostSum / curValidCnt) : null;
 
     out.push({
       customer_id: c.customer_id,
@@ -258,6 +269,8 @@ function buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEn
       cur_efficiency: curEff,
       cur_unit_cost: curUnitCost,
       cur_fill_count: curFillCount,
+      cur_valid_cnt: curValidCnt,   // ★ m07594 有效填写次数（单量>0），供前端汇总行按有效次数加权
+      cur_unit_cost_sum: round3(cur.unitCostSum || 0), // ★ m07594 Σ(单条单均成本)，供汇总行算总平均
       cur_avg_cost: curAvgCost,
       // 上期
       prev_ship_qty: prevShip,
@@ -308,8 +321,8 @@ function buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEn
     o.cur_unit_cost  = curUC;
     o.prev_unit_cost = prevUC;
     o.unit_cost_wow  = wow(curUC, prevUC);
-    // ★ 平均成本基于公摊重算后的最终成本（与展示的单均成本同口径），填写次数不变
-    o.cur_avg_cost = o.cur_fill_count > 0 ? round3(o.cur_cost / o.cur_fill_count) : null;
+    // ★ m07594 cur_avg_cost 已在 aggregateByCustomer 中按「每条记录单均成本的平均值」算好，
+    //   基于每条记录自身的(主+其他+公摊)工时，不随此处客户级公摊重算覆盖（口径与用户业务一致）。
   }
 
   return out;
