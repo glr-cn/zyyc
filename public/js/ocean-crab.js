@@ -1136,9 +1136,16 @@
         '<button id="ocArcExportReturn" class="st-btn primary" type="button" style="background:#67c23a;border-color:#67c23a;color:#fff;">📦 回传数据</button>' +
         '<button id="ocCloseModal" class="st-btn ghost">✕ 关闭</button>' +
       '</div>' +
-      '<div id="ocArcTableBox" style="max-height:76vh; overflow:auto;"></div>',
+      '<div id="ocArcTableBox" style="max-height:56vh; overflow:auto;"></div>',
       true
     );
+
+    // ★ 修复日历被弹窗底部边界遮挡：
+    //   .drp-panel 是向下绝对定位的浮层，父 box 的 overflow:auto 会裁剪它（z-index 无效）。
+    //   归档弹窗改为 overflow:visible + min-height，表格自身仍独立滚动，浮层不再被切。
+    modal.style.overflow = 'visible';
+    modal.style.minHeight = 'min(600px, 86vh)';
+    modal.style.maxHeight = '94vh';
 
     // DateRangePicker：mode=day，默认今天，日历标绿
     const slot = modal.querySelector('#ocArcDrpSlot');
@@ -1159,6 +1166,9 @@
           reload();
         },
       });
+      // 日历浮层 z-index 提到表格 sticky 表头之上，确保完整可见
+      const panel = slot.querySelector('.drp-panel');
+      if (panel) panel.style.zIndex = '200';
     }
 
     await reload();
