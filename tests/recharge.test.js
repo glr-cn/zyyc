@@ -169,6 +169,33 @@ test('软删除迁移：老库补列幂等，默认 0 不影响历史数据', ()
   d.close();
 });
 
+test('批次聚合凭证图：只选真正有 BLOB 的行，跳过「有 mime 无图」的坏行（裂图回归）', () => {
+  const d = freshDb();
+  require('../src/db/migrateRecharge').run(d);
+  const svc = require('../src/services/recharge');
+  const user = { user_id: 1, display_name: 'admin' };
+  const c = svc.createCompany(d, { company_name: '中通', current_price: 1, shop_ids: [] }, 'admin');
+  const plat = svc.createPlatform(d, { platform_name: '菜鸟' });
+  const s1 = svc.createShop(d, { platform_id: plat, shop_name: '店A' });
+  const s2 = svc.createShop(d, { platform_id: plat, shop_name: '店B' });
+  svc.replaceCompanyShops(d, c, [s1, s2]);
+  const batch = 'batch_img_test';
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c636000020000050001a5f64540000000049454e44ae426082', 'hex');
+  // 行1：有 mime 但无 BLOB（坏数据），行2：真有图
+  const r1 = svc.createRecord(d, { scope: 'express', company_id: c, shop_id: s1,
+    waybill_count: 10, recharge_time: '2026-11-30 09:00' }, null, user, batch);
+  d.prepare("UPDATE rc_recharge_records SET image_mime='image/png', image_name='bad.png' WHERE record_id=?").run(r1.record_id);
+  const r2 = svc.createRecord(d, { scope: 'express', company_id: c, shop_id: s2,
+    waybill_count: 5, recharge_time: '2026-11-30 09:00' },
+    { buffer: png, originalname: 'ok.png' }, user, batch);
+  const row = svc.queryRecordsGrouped(d, { scope: 'express' }).data[0];
+  assert.equal(row.image_record_id, r2.record_id, '凭证图 ID 必须指向真正有图的那行，而非坏行');
+  const img = svc.readImage(d, row.image_record_id);
+  assert.equal(Buffer.from(img.image_blob).slice(0, 8).toString('hex'), '89504e470d0a1a0a', '读出真 PNG 魔数');
+  assert.ok(!row.records.some((x) => 'image_blob' in x), 'records[] 明细不泄漏 BLOB');
+  d.close();
+});
+
 test('领用人迁移：rc_label_issues.issued_by 幂等补列，历史默认空串', () => {
   const d = freshDb();
   require('../src/db/migrateRecharge').run(d);

@@ -523,7 +523,7 @@ function queryRecordsGrouped(db, query) {
   const ids = batchRows.map((b) => b.batch_id);
   const detailWhere = whereSql + ` AND batch_id IN (${ids.map(() => '?').join(',')})`;
   const details = db.prepare(`SELECT record_id,scope,company_id,customer_id,shop_id,link_id,carrier,company_name,customer_name,
-      amount,unit_price,waybill_count,recharge_time,image_mime,image_name,remark,batch_id,created_by,created_at,updated_at
+      amount,unit_price,waybill_count,recharge_time,image_mime,image_name,image_blob,remark,batch_id,created_by,created_at,updated_at
     FROM ${TABLE_RECORD} ${detailWhere}
     ORDER BY recharge_time DESC, record_id DESC`).all(...params, ...ids);
   const byBatch = new Map();
@@ -537,7 +537,9 @@ function queryRecordsGrouped(db, query) {
     const prices = [...new Set(rows.map((x) => round4(x.unit_price)))];
     const shopKey = scope === 'express' ? 'customer_name' : 'carrier';
     const names = [...new Set(rows.map((x) => clean(x[shopKey]) || '未指定'))];
-    const imgRow = rows.find((x) => x.image_mime) || null;
+    // ★ 凭证图必须同时有 image_mime 与非空 image_blob——只看 mime 会选到
+    //   「有类型但 BLOB 空/损坏」的行（历史坏数据），导致缩略图/弹窗裂图。
+    const imgRow = rows.find((x) => x.image_mime && x.image_blob && x.image_blob.length > 0) || null;
     return {
       batch_id: b.batch_id,
       recharge_time: first.recharge_time,
@@ -557,7 +559,9 @@ function queryRecordsGrouped(db, query) {
       created_by: first.created_by,
       created_at: first.created_at,
       record_count: rows.length,
-      records: rows,
+      // ★ 剔除 image_blob（BLOB 不该随列表 JSON 序列化下发，会变成巨大对象；
+      //   BLOB 只在上面挑选凭证图时内存判断用，前端看图走 /image/:id）。
+      records: rows.map(({ image_blob, ...rest }) => rest),
     };
   });
   return { data, rows: data, total, page, pageSize };
@@ -567,7 +571,8 @@ function getRecord(db, id) {
 }
 function readImage(db, id) {
   const row = db.prepare(`SELECT image_blob,image_mime FROM ${TABLE_RECORD} WHERE record_id=? AND is_deleted=0`).get(Number(id));
-  if (!row || !row.image_blob) { const e = new Error('图片不存在'); e.code = 404; throw e; }
+  // ★ BLOB 空对象（native 驱动 Uint8Array(0) 是 truthy）也要判空，避免 send 空响应导致前端裂图
+  if (!row || !row.image_blob || !row.image_blob.length) { const e = new Error('图片不存在'); e.code = 404; throw e; }
   return row;
 }
 function createRecord(db, body, file, user, batchId) {

@@ -206,8 +206,11 @@ router.get('/records', (req, res) => {
 });
 
 router.get('/image/:id', (req, res) => {
+  // ★ 诊断日志（裂图排查）：journalctl -u light-erp@<槽位> | grep '[image][get]'
+  console.log('[image][get] 请求 id=' + req.params.id);
   try {
     const row = svc.readImage(db, Number(req.params.id));
+    console.log('[image][get] id=' + req.params.id + ' 命中 mime=' + row.image_mime + ' blobLen=' + (row.image_blob && row.image_blob.length));
     // ★ Content-Type 双保险：显式 setHeader（res.set 内部也是 setHeader，这里按用户要求
     //   写明，mime 取自入库时校验过的 image_mime，杜绝 default charset/类型误判）
     res.setHeader('Content-Type', row.image_mime || 'application/octet-stream');
@@ -222,6 +225,7 @@ router.get('/image/:id', (req, res) => {
     //   ——前端 <img> 收到 JSON 直接裂图。wasm 驱动返回 Buffer 所以 E2E 一直没暴露。
     res.send(Buffer.from(row.image_blob));
   } catch (e) {
+    console.warn('[image][get] id=' + req.params.id + ' 失败: ' + e.message);
     if (e && e.code === 404) return res.status(404).json({ error: e.message });
     return sendServerError(res, e);
   }
