@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=277'; // 2026-11-30 → 导出下拉菜单样式微调：菜单min-width 200px + 菜单项white-space:nowrap，修复「导出详情（按天拆分）」换行
+  const BUILD_VERSION = 'v=279'; // 2026-11-30 → 导出下拉菜单样式微调：菜单min-width 200px + 菜单项white-space:nowrap，修复「导出详情（按天拆分）」换行
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

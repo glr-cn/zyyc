@@ -71,6 +71,18 @@ function resolveCol(headerRow, aliases) {
 }
 
 // 把 Excel 日期单元格规范成 YYYY-MM-DD（兼容 "2026/11/30" / "2026-11-30 12:00" / Date / Excel序列号）
+// 判断是否为「有效日期」：形如 YYYY-MM-DD（或 YYYY/M/D 等），排除空值/横杠/N/A 等占位符
+function isValidShipDate(s) {
+  if (!s) return false;
+  const t = String(s).trim();
+  if (!t) return false;
+  // 占位符黑名单：- -- --- / N/A n/a NA 无 暂无 空 待定 等
+  if (/^[-—–/\\.]+$/.test(t)) return false;
+  if (/^(n\/a|na|none|null|无|暂无|空|待定|-)$/i.test(t)) return false;
+  // 必须是 yyyy-m-d 结构才算有效日期
+  return /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/.test(t);
+}
+
 function normDate(v) {
   if (v == null || v === '') return '';
   // Excel 序列号（raw:false 下若单元格无日期格式，可能是 45000+ 的数字）
@@ -85,6 +97,8 @@ function normDate(v) {
   // 提取 yyyy[-/.]m[-/.]d
   const m = s.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
   if (m) return `${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`;
+  // ★ 无日期含义的占位符（- -- N/A 无 等）统一转空，避免"-"被当作日期入库
+  if (!isValidShipDate(s)) return '';
   return s;
 }
 
@@ -353,9 +367,12 @@ async function buildReturnDataBuffer(db, archiveIds) {
     for (const r of list) {
       const platform = detectPlatform(r.product_name);
       if (!platform) continue; // 严格双 Sheet：非抖音/快手不导出
-      // 发货日期兜底：老数据 ship_date 为空时用订单 created_at 的日期部分
+      // 发货日期兜底（2026-11-30 v=279）：
+      // ship_date 空 / '-' / '--' / 'N/A' / '无' 等占位符时，一律用订单 created_at（导入时间）的日期部分兜底，
+      // 绝不把占位符或空白写进 Excel。created_at 已是本地时间字符串 YYYY-MM-DD HH:mm:ss，取前 10 位即日期。
       let shipDate = String(r.ship_date || '').trim();
-      if (!shipDate && r.created_at) shipDate = String(r.created_at).slice(0, 10);
+      if (!isValidShipDate(shipDate) && r.created_at) shipDate = String(r.created_at).slice(0, 10);
+      if (!isValidShipDate(shipDate)) shipDate = '';
       buckets[platform].push([
         shipDate, r.product_name, r.so_no, r.carrier, r.card_no, r.tracking_no, r.customer_no || '',
       ]);
@@ -387,4 +404,6 @@ module.exports = {
   buildReturnDataBuffer,
   buildTextSheetBuffer,
   detectPlatform,
+  isValidShipDate,
+  normDate,
 };
