@@ -955,7 +955,7 @@
     // 表头（★ 修复：每个列名必须用 <th> 包裹，否则浏览器把裸文本挤成一行，表头不显示）
     const head = [];
     if (isPending) head.push('<th style="width:30px;"><input type="checkbox" id="ocCheckAll"></th>');
-    ['格子顺序', 'SO单号', '承运商', '运单号', '货物代码', '货物名称', '预期数量', '已分配', '状态', '操作']
+    ['格子顺序', 'SO单号', '客户单号', '承运商', '运单号', '货物代码', '货物名称', '预期数量', '已分配', '状态', '操作']
       .forEach(label => head.push('<th>' + label + '</th>'));
 
     const rows = orders.map(o => {
@@ -968,6 +968,8 @@
       cells.push(
         '<td style="font-family:monospace; color:#409eff; font-weight:600;">' + esc(o.grid_order || '-') + '</td>',
         '<td style="font-family:monospace;">' + esc(o.so_no) + '</td>',
+        // ★ 客户单号（销售/平台单号）：与回传数据导出的「客户单号」列同源 o.customer_no，空值显示 —
+        '<td style="font-family:monospace;">' + (o.customer_no ? esc(o.customer_no) : '—') + '</td>',
         '<td>' + esc(o.carrier) + '</td>',
         '<td style="font-family:monospace;">' + esc(o.tracking_no) + '</td>',
         '<td>' + esc(o.product_code) + '</td>',
