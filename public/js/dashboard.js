@@ -248,7 +248,8 @@ function dashboardPage(host) {
   function dbTableHTML(cols, rows, emptyMsg, summary) {
     // ★ 序号列：固定为首列，按当前客户/项目顺序 1..N 编号（只读，不参与汇总）
     const withSeq = [{ label: '序号', cls: 'seq' }, ...cols];
-    const head = withSeq.map(c => `<th class="${colCls(c)}">${c.label}</th>`).join('');
+    // ★ 列定义可带 tip → 表头原生 title 提示（如「平均成本(元/次)」= 总成本 ÷ 填写次数）
+    const head = withSeq.map(c => `<th class="${colCls(c)}"${c.tip ? ` title="${escapeHtml(c.tip)}"` : ''}>${c.label}</th>`).join('');
     const body = rows.length
       ? rows.map((row, i) => `<tr><td class="seq">${i + 1}</td>${row}</tr>`).join('')
       : `<tr><td colspan="${withSeq.length}" class="empty">${emptyMsg}</td></tr>`;
@@ -276,6 +277,8 @@ function dashboardPage(host) {
       { label: '其他工时', cls: 'num' },
       { label: '公摊工时', cls: 'num' },
       { label: '单均成本(元)', cls: 'num' },
+      { label: '填写次数', cls: 'num', tip: '本周期内该客户录入的工时记录条数' },
+      { label: '平均成本(元/次)', cls: 'num', tip: '总成本 ÷ 填写次数' },
     ];
     // ★ Bug 修复：原实现用 cols[list.indexOf(o)] 取列样式，当客户数 > 列数(13) 时
     //   indexOf(o) 越界 → cols[idx] 为 undefined → 读 .cls 抛错 → 整个看板加载失败。
@@ -295,6 +298,8 @@ function dashboardPage(host) {
         num2(o.cur_other_hours),
         num2(o.cur_shared_hours),
         o.cur_unit_cost ? num3(o.cur_unit_cost) : '<span class="muted">-</span>',
+        o.cur_fill_count == null ? '<span class="muted">-</span>' : num0(o.cur_fill_count),
+        o.cur_avg_cost == null ? '<span class="muted">—</span>' : num3(o.cur_avg_cost),
       ];
       return rowHTML(cells, cols);
     });
@@ -319,6 +324,11 @@ function dashboardPage(host) {
       num2(sumBy(list, 'cur_other_hours')),
       num2(sumBy(list, 'cur_shared_hours')),
       curQty > 0 ? num3(weightedBy(list, 'cur_unit_cost', 'cur_ship_qty')) : '<span class="muted">-</span>',
+      // ★ 填写次数汇总 = 总条数；平均成本汇总 = 总成本 ÷ 总次数（不是各行平均成本的平均）
+      num0(sumBy(list, 'cur_fill_count')),
+      sumBy(list, 'cur_fill_count') > 0
+        ? num3(sumBy(list, 'cur_cost') / sumBy(list, 'cur_fill_count'))
+        : '<span class="muted">—</span>',
     ];
     $('db-shipping').innerHTML = dbTableHTML(cols, rows, '暂无发货数据（所有客户本期/上期均无归档记录）', summary);
   }

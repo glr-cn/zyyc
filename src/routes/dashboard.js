@@ -10,17 +10,10 @@ const { auth } = require('../middleware/auth');
 const { ownerScope } = require('../middleware/rbac');
 const { warehouseExactLikeValue } = require('../utils/likeEscape');
 const round3 = require('../utils/round');
+// ★ 工时费率统一从 utils 引入（与 analytics.js 单一来源，杜绝漂移）
+const { RATE_MANAGER, RATE_NORMAL, calcRate } = require('../utils/workhourRate');
 
 router.use(auth);
-
-// ========== 常量 ==========
-const RATE_MANAGER = 60;   // 后勤"管理人员" → 60元/小时
-const RATE_NORMAL  = 17;   // 发货/收货/库内 + 后勤的"制单人员"/"其他" → 17元/小时
-
-function calcRate(workType, project) {
-  if (workType === '后勤' && project === '管理人员') return RATE_MANAGER;
-  return RATE_NORMAL;
-}
 
 // ========== 周期计算 ==========
 function ymd(d) {
@@ -158,6 +151,7 @@ function aggregateByCustomer(rows) {
         customer_name: cname,
         main_hours: 0, other_hours: 0, shared_hours: 0,
         ship_orders: 0, cartons: 0,
+        cnt: 0, // ★ 填写次数：本周期内该客户的工时记录条数（每行 work_hours = 一条）
       });
     }
     const o = map.get(k);
@@ -166,6 +160,7 @@ function aggregateByCustomer(rows) {
     o.shared_hours+= Number(r.shared_hours)|| 0;
     o.ship_orders += Number(r.ship_orders) || 0;
     o.cartons     += Number(r.cartons)     || 0;
+    o.cnt         += 1;
   }
   return [...map.values()];
 }
@@ -245,6 +240,9 @@ function buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEn
     const prevCost = round3(prevTotal * COST_RATE);
     const curUnitCost  = curShip  > 0 ? round3(curCost  / curShip)  : 0;
     const prevUnitCost = prevShip > 0 ? round3(prevCost / prevShip) : 0;
+    // ★ 填写次数 = 本周期该客户工时记录条数；平均成本(元/次) = 总成本 ÷ 填写次数（除零 null）
+    const curFillCount = cur.cnt || 0;
+    const curAvgCost   = curFillCount > 0 ? round3(curCost / curFillCount) : null;
 
     out.push({
       customer_id: c.customer_id,
@@ -259,6 +257,8 @@ function buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEn
       cur_cost: curCost,
       cur_efficiency: curEff,
       cur_unit_cost: curUnitCost,
+      cur_fill_count: curFillCount,
+      cur_avg_cost: curAvgCost,
       // 上期
       prev_ship_qty: prevShip,
       prev_main_hours: prevMain,
@@ -308,6 +308,8 @@ function buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEn
     o.cur_unit_cost  = curUC;
     o.prev_unit_cost = prevUC;
     o.unit_cost_wow  = wow(curUC, prevUC);
+    // ★ 平均成本基于公摊重算后的最终成本（与展示的单均成本同口径），填写次数不变
+    o.cur_avg_cost = o.cur_fill_count > 0 ? round3(o.cur_cost / o.cur_fill_count) : null;
   }
 
   return out;
