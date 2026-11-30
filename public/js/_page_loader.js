@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=263'; // 2026-11-30 → 移除「填写次数」「平均成本(元/次)」两列（业务不再需要）：前端表头/单元格/汇总行、后端cnt/公摊分摊逻辑全部删除，保留单均成本(元)
+  const BUILD_VERSION = 'v=264'; // 2026-11-30 → 三组公摊升级(m07922)：库内/收货/后勤工时分别按单量占比(>100)分摊到发货组三列，单均成本=(发货+其他+三组公摊)×17÷单量；收货/库内/后勤组加⚠️已分摊Badge；导出同步三列
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

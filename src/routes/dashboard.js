@@ -116,26 +116,24 @@ function fetchArchivedRows({ req, warehouse, workType, startDate, endDate }) {
   return db.prepare(sql).all(...params);
 }
 
-// ========== 汇总：库内工时总额（作为公摊分摊给发货客户） ==========
-// 业务口径：库内工时的 main_hours + other_hours 都算作"公摊成本"，
+// ========== 汇总：某工时类型的公摊池总额（分摊给发货客户） ==========
+// 业务口径：该类型工时的 main_hours + other_hours + shared_hours 都算作"公摊成本"，
 // 按发货客户单量比例分摊出去（shared_hours 字段原本是独立的公摊工时录入列，
-// 但库内录入页从未暴露此字段，所以改为用 main+other 汇总）
-function fetchTotalInternalShared({ req, warehouse, startDate, endDate }) {
+// 但录入页从未暴露此字段，所以改为用 main+other+shared 汇总）。
+// ★ m07922：参数化 workType —— 支持 '库内' | '收货' | '后勤' 三个独立公摊来源。
+function fetchSharedPool({ req, warehouse, startDate, endDate, workType }) {
   const scope = ownerScope(req);
-  const clauses = ["status = 'archived'", "work_type = '库内'"];
-  const params = [];
+  const clauses = ["status = 'archived'", "work_type = ?"];
+  const params = [workType];
   if (scope.sql)   { clauses.push(scope.sql);   params.push(...scope.params); }
   if (warehouse)   { clauses.push('warehouse = ?'); params.push(warehouse); }
   clauses.push('date >= ?'); params.push(startDate);
   clauses.push('date <= ?'); params.push(endDate);
   const row = db.prepare(
-    `SELECT COALESCE(SUM(main_hours + other_hours), 0) AS t_main,
-            COALESCE(SUM(shared_hours), 0)            AS t_shared,
-            COUNT(*)                                   AS cnt
+    `SELECT COALESCE(SUM(main_hours + other_hours + shared_hours), 0) AS total
      FROM work_hours WHERE ${clauses.join(' AND ')}`
   ).get(...params);
-  const total = (Number(row.t_main) || 0) + (Number(row.t_shared) || 0);
-  return total;
+  return Number(row.total) || 0;
 }
 
 // ========== 聚合：按 (customer_id, customer_name) ==========
@@ -269,26 +267,42 @@ function buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEn
     });
   }
 
-  // ========== 库内公摊工时 → 发货客户 按比例分摊 ==========
-  // 规则：单量 > 100 才参与；按单量占比分摊；分摊结果覆盖 cur_shared_hours / prev_shared_hours
-  // 并同步重算 cur_total_hours / cur_cost / cur_unit_cost 及其 prev 系列 + unit_cost_wow
-  const curTotalPublicShared  = fetchTotalInternalShared({ warehouse, startDate: curStart,  endDate: curEnd,  req });
-  const prevTotalPublicShared = fetchTotalInternalShared({ warehouse, startDate: prevStart, endDate: prevEnd, req });
+  // ========== 三组公摊工时（库内/收货/后勤）→ 发货客户 按比例分摊 ==========
+  // ★ m07922：拆成三个独立公摊来源，各自按发货客户单量占比分摊；
+  //   规则：单量 > 100 才参与；分摊结果分别挂到三个 shared_* 字段，
+  //   cur_shared_hours 保留为三者合计（兼容旧字段/导出）；
+  //   并同步重算 cur_total_hours / cur_cost / cur_unit_cost 及其 prev 系列 + unit_cost_wow。
+  const pools = {
+    internal:   { cur: fetchSharedPool({ req, warehouse, startDate: curStart,  endDate: curEnd,  workType: '库内' }),
+                  prev: fetchSharedPool({ req, warehouse, startDate: prevStart, endDate: prevEnd, workType: '库内' }) },
+    receiving:  { cur: fetchSharedPool({ req, warehouse, startDate: curStart,  endDate: curEnd,  workType: '收货' }),
+                  prev: fetchSharedPool({ req, warehouse, startDate: prevStart, endDate: prevEnd, workType: '收货' }) },
+    logistics:  { cur: fetchSharedPool({ req, warehouse, startDate: curStart,  endDate: curEnd,  workType: '后勤' }),
+                  prev: fetchSharedPool({ req, warehouse, startDate: prevStart, endDate: prevEnd, workType: '后勤' }) },
+  };
   const curQualSumQty  = out.filter(o => o.cur_ship_qty  > 100).reduce((s, o) => s + o.cur_ship_qty,  0);
   const prevQualSumQty = out.filter(o => o.prev_ship_qty > 100).reduce((s, o) => s + o.prev_ship_qty, 0);
+  const alloc = (pool, qty, qualSum) =>
+    (pool > 0 && qualSum > 0 && qty > 100) ? round3(pool * (qty / qualSum)) : 0;
   for (const o of out) {
-    let curSharedNew  = 0;
-    let prevSharedNew = 0;
-    if (curTotalPublicShared  > 0 && curQualSumQty  > 0 && o.cur_ship_qty  > 100)
-      curSharedNew  = round3(curTotalPublicShared  * (o.cur_ship_qty  / curQualSumQty));
-    if (prevTotalPublicShared > 0 && prevQualSumQty > 0 && o.prev_ship_qty > 100)
-      prevSharedNew = round3(prevTotalPublicShared * (o.prev_ship_qty / prevQualSumQty));
+    const curInt   = alloc(pools.internal.cur,  o.cur_ship_qty,  curQualSumQty);
+    const curRec   = alloc(pools.receiving.cur, o.cur_ship_qty,  curQualSumQty);
+    const curLog   = alloc(pools.logistics.cur, o.cur_ship_qty,  curQualSumQty);
+    const prevInt  = alloc(pools.internal.prev,  o.prev_ship_qty, prevQualSumQty);
+    const prevRec  = alloc(pools.receiving.prev, o.prev_ship_qty, prevQualSumQty);
+    const prevLog  = alloc(pools.logistics.prev, o.prev_ship_qty, prevQualSumQty);
 
-    o.cur_shared_hours  = curSharedNew;
-    o.prev_shared_hours = prevSharedNew;
+    o.cur_shared_internal  = curInt;
+    o.cur_shared_receiving = curRec;
+    o.cur_shared_logistics = curLog;
+    o.prev_shared_internal  = prevInt;
+    o.prev_shared_receiving = prevRec;
+    o.prev_shared_logistics = prevLog;
+    o.cur_shared_hours  = round3(curInt  + curRec  + curLog);
+    o.prev_shared_hours = round3(prevInt + prevRec + prevLog);
 
-    const curTotal  = round3(o.cur_main_hours + o.cur_other_hours + curSharedNew);
-    const prevTotal = round3(o.prev_main_hours + o.prev_other_hours + prevSharedNew);
+    const curTotal  = round3(o.cur_main_hours + o.cur_other_hours + o.cur_shared_hours);
+    const prevTotal = round3(o.prev_main_hours + o.prev_other_hours + o.prev_shared_hours);
     const curCost   = round3(curTotal  * RATE_NORMAL);
     const prevCost  = round3(prevTotal * RATE_NORMAL);
     const curUC     = o.cur_ship_qty  > 0 ? round3(curCost  / o.cur_ship_qty)  : 0;

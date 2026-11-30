@@ -88,10 +88,10 @@ function dashboardPage(host) {
   syncFromPicker();
   load();
 
-  function sectionHTML(key, title) {
+  function sectionHTML(key, title, badge) {
     return `
       <section class="db-section">
-        <h3 class="db-sec-title">${title}</h3>
+        <h3 class="db-sec-title">${title}${badge ? `<span class="db-sec-badge">${badge}</span>` : ''}</h3>
         <div class="db-sec-content" id="db-${key}"><table class="grid"><tbody><tr><td class="empty">加载中…</td></tr></tbody></table></div>
       </section>
     `;
@@ -104,9 +104,9 @@ function dashboardPage(host) {
     }
     return [
       sectionHTML('shipping', '发货组'),
-      sectionHTML('receiving', '收货组'),
-      sectionHTML('internal', '库内组 (已公摊到发货组)'),
-      sectionHTML('logistics', '后勤组'),
+      sectionHTML('receiving', '收货组', '该组工时已分摊至发货组'),
+      sectionHTML('internal', '库内组', '该组工时已分摊至发货组'),
+      sectionHTML('logistics', '后勤组', '该组工时已分摊至发货组'),
     ].join('');
   }
 
@@ -274,7 +274,9 @@ function dashboardPage(host) {
       { label: '上期时效', cls: 'num' },
       { label: '时效环比', cls: 'num' },
       { label: '其他工时', cls: 'num' },
-      { label: '公摊工时', cls: 'num' },
+      { label: '公摊工时<br>(库内)', cls: 'num' },
+      { label: '公摊工时<br>(收货)', cls: 'num' },
+      { label: '公摊工时<br>(后勤)', cls: 'num' },
       { label: '单均成本(元)', cls: 'num' },
     ];
     // ★ Bug 修复：原实现用 cols[list.indexOf(o)] 取列样式，当客户数 > 列数(13) 时
@@ -293,7 +295,9 @@ function dashboardPage(host) {
         o.prev_efficiency ? num2(o.prev_efficiency) : '<span class="muted">-</span>',
         wowCell(o.efficiency_wow),
         num2(o.cur_other_hours),
-        num2(o.cur_shared_hours),
+        num2(o.cur_shared_internal),
+        num2(o.cur_shared_receiving),
+        num2(o.cur_shared_logistics),
         o.cur_unit_cost ? num3(o.cur_unit_cost) : '<span class="muted">-</span>',
       ];
       return rowHTML(cells, cols);
@@ -317,7 +321,9 @@ function dashboardPage(host) {
       prevMain > 0 && prevQty > 0 ? num2(prevEff) : '<span class="muted">-</span>',
       wowCell(ratioWow(curEff, prevEff)),
       num2(sumBy(list, 'cur_other_hours')),
-      num2(sumBy(list, 'cur_shared_hours')),
+      num2(sumBy(list, 'cur_shared_internal')),
+      num2(sumBy(list, 'cur_shared_receiving')),
+      num2(sumBy(list, 'cur_shared_logistics')),
       curQty > 0 ? num3(weightedBy(list, 'cur_unit_cost', 'cur_ship_qty')) : '<span class="muted">-</span>',
     ];
     $('db-shipping').innerHTML = dbTableHTML(cols, rows, '暂无发货数据（所有客户本期/上期均无归档记录）', summary);
@@ -568,7 +574,7 @@ function dashboardPage(host) {
 
     const d = state.data;
     // ★ 序号列：与看板四表一致，固定首列，按当前顺序 1..N 编号
-    const shipHeader = ['序号','客户名称','本期单量','上期单量','单量环比','本期发货工时','上期发货工时','工时环比','本期时效','上期时效','时效环比','其他工时','公摊工时','单均成本(元)'];
+    const shipHeader = ['序号','客户名称','本期单量','上期单量','单量环比','本期发货工时','上期发货工时','工时环比','本期时效','上期时效','时效环比','其他工时','公摊工时(库内)','公摊工时(收货)','公摊工时(后勤)','单均成本(元)'];
     const recvHeader = ['序号','客户名称','本期箱数','上期箱数','箱数环比','本期收货工时','上期收货工时','工时环比','本期时效','上期时效','时效环比','其他工时','公摊工时','单箱成本(元)'];
     const intHeader  = ['序号','项目名称','本期数量','上期数量','数量环比','本期工时','上期工时','工时环比','本期时效','上期时效','时效环比','其他工时','单均成本(元)'];
     const logHeader  = ['序号','项目名称','工时单价(元/小时)','本期工时','上期工时','工时环比','发货总单量','后勤单均成本(元/单)'];
@@ -585,7 +591,7 @@ function dashboardPage(host) {
       num2(o.cur_main_hours), num2(o.prev_main_hours), wowStr(o.main_hours_wow),
       o.cur_efficiency ? num2(o.cur_efficiency) : '-',
       o.prev_efficiency ? num2(o.prev_efficiency) : '-', wowStr(o.efficiency_wow),
-      num2(o.cur_other_hours), num2(o.cur_shared_hours),
+      num2(o.cur_other_hours), num2(o.cur_shared_internal), num2(o.cur_shared_receiving), num2(o.cur_shared_logistics),
       o.cur_unit_cost ? num3(o.cur_unit_cost) : '-',
     ]));
     const aoaRecv = aoaSheet(recvHeader, d.receivingList.map((o, i) => [

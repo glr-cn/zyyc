@@ -1,6 +1,6 @@
 // 看板「退货组」回归（2026-11-25）：
 //   经营看板新增第 5 组「退货组」（work_type='退货'），结构与库内组一致。
-//   口径：独立统计（不混入库内），不计入库内公摊（fetchTotalInternalShared 仍只算 work_type='库内'）。
+//   口径：独立统计（不混入库内），不计入公摊（三池只取 库内/收货/后勤，不含退货）。
 //   前端：.db-sections 含退货组区块，load() 渲染 returnList，导出含「退货组」sheet。
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -97,11 +97,12 @@ test('看板退货组：只统计 work_type=退货，本期/上期/环比正确'
   // 库内数据不混入
   assert.equal(body.internalList.length, 1, '库内组仍只有盘点一行');
   assert.equal(body.internalList[0].project, '盘点');
-  // 库内公摊口径不受退货影响（fetchTotalInternalShared 仍只算库内）——
-  // 直接锁 SQL 事实（clauses 数组就在函数开头几行内）：
+  // 退货不计入公摊（m07922 起 fetchSharedPool 参数化，buildShippingList 只调 库内/收货/后勤 三池，不含退货）——
+  // 直接锁源码事实：公摊池调用里没有 workType:'退货'
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'routes', 'dashboard.js'), 'utf8');
-  const fn = src.slice(src.indexOf('function fetchTotalInternalShared'), src.indexOf('function aggregateByCustomer'));
-  assert.ok(/work_type = '库内'/.test(fn), '公摊汇总仍只统计库内');
+  const buildFn = src.slice(src.indexOf('function buildShippingList'), src.indexOf('function buildReceivingList'));
+  assert.ok(/function fetchSharedPool/.test(src), '公摊池查询已参数化为 fetchSharedPool');
+  assert.ok(!/workType:\s*'退货'/.test(buildFn), '公摊分摊不调用退货池（退货不计入公摊）');
 });
 
 test('看板退货组：退货仓 Tab 仅显示退货组（v124）', () => {

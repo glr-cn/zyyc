@@ -1271,7 +1271,15 @@ select option:disabled { color: #aab2bf; background: #f4f6f9; font-style: italic
   margin:0; padding:10px 16px; font-size:14px; font-weight:700;
   color:var(--text); border-bottom:1px solid var(--line);
   background:linear-gradient(90deg, rgba(37,99,235,.08), transparent);
+  display:flex; align-items:center; gap:10px;
 }
+/* ⚠️ 已分摊标注：收货组/库内组/后勤组的工时已分摊到发货组 */
+.db-sec-badge {
+  display:inline-block; padding:2px 9px; border-radius:999px;
+  font-size:11px; font-weight:700; line-height:1.6; white-space:nowrap;
+  background:#fff3cd; color:#b45309; border:1px solid #f5c451;
+}
+.db-sec-badge::before { content:'⚠️ '; }
 .db-sec-content { padding:0; overflow-x:auto; }
 
 /* 经营看板表格：table-layout:auto 让表格按内容自然撑开，确保完整单行 */
