@@ -30,11 +30,6 @@
     退货: ['sign_status', 'sign_time', 'remark', 'return_sign_status'],
   };
   // 各角色推荐录入列（草稿行高亮提示）
-  const ENTRY_HINT = {
-    客服: '点击单元格直接输入或粘贴；可粘贴 Excel 多行（快递单号/发货时间/客户…）',
-    仓库: '点击单元格直接输入或粘贴；可粘贴 Excel 多行（快递单号/客户/仓库/快递公司/入库单号…）',
-    退货: '在首行填入快递单号关联「出仓拦截中」记录，再填签收信息；支持粘贴',
-  };
   const COLS = [
     { key: 'waybill_no', label: '快递单号 *', w: 180 },
     { key: 'ship_time', label: '发货时间', w: 150 },
@@ -54,19 +49,34 @@
   const STATUS_OPTIONS = ['仓内拦截', '已入库', '已揽收', '出仓拦截中', '客户正常签收', '拦截失败', '退件签收'];
   const SIGN_OPTIONS = ['待签收', '已签收', '拒收'];
   const LS_KEY = 'waybill_exception_colwidths';
+  // Excel 式空白网格：表格底部始终保留的空白行数（光标往下走可一直填，粘贴超出自动追加）
+  const BLANK_ROWS = 15;
 
   // ---------- 全局状态 ----------
   let role = '客服';
   let rows = [];
   let selected = new Set();
-  let selCell = null;             // { id, key } —— id 可为 'draft' 表示草稿行
+  let selCell = null;             // { id, key } —— id 可为 'draft:N' 表示第 N 行空白网格
   let keyword = '', statusFilter = '';
   let sortCol = 'updated_at', sortOrder = 'DESC';
   let page = 1, pageSize = 50, total = 0;
   let colWidths = loadWidths();
   let pollSince = '', pollTimer = null, editing = false;
   let hostEl = null;
-  let draft = {};                 // 草稿行（始终保留的空白行）
+  let drafts = [{}];              // 空白网格行（始终至少 BLANK_ROWS 行；索引对应 'draft:N'）
+
+  /** 保证空白网格至少 N 行（粘贴超出时向下追加） */
+  function ensureBlankRows(n) {
+    while (drafts.length < n) drafts.push({});
+  }
+  ensureBlankRows(BLANK_ROWS);
+  /** 解析草稿行 id（'draft:3' → 索引 3；兼容旧 'draft' → 0） */
+  function draftIndex(rawId) {
+    if (rawId === 'draft') return 0;
+    const m = /^draft:(\d+)$/.exec(String(rawId));
+    return m ? Number(m[1]) : 0;
+  }
+  function isDraftId(rawId) { return String(rawId).indexOf('draft') === 0; }
 
   function loadWidths() {
     try { return JSON.parse(localStorage.getItem(LS_KEY) || '{}'); } catch (e) { return {}; }
@@ -118,12 +128,6 @@
             '<input type="file" id="weImportFile" accept=".xlsx,.xls" style="display:none;"></label>' +
           '<button id="weTpl" class="st-btn ghost" type="button">📥 模板</button>' +
           '<button id="weExport" class="st-btn ghost" type="button" style="background:#e1f3d8;border-color:#a3d977;color:#529b2e;">⬇ 导出Excel</button>' +
-        '</div>' +
-        // 录入提示 + 新增行按钮
-        '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;padding:6px 10px;background:#f4f8ff;border:1px solid #d9ecff;border-radius:4px;">' +
-          '<span id="weHint" style="color:#409eff;font-size:12px;">✏️ ' + esc(ENTRY_HINT[role]) + '</span>' +
-          '<span style="flex:1;"></span>' +
-          '<button id="weAddRow" class="st-btn primary" type="button">＋ 新增一行</button>' +
         '</div>' +
         // 批量编辑工具条
         '<div id="weBatchBar" style="display:none;gap:8px;align-items:center;margin-bottom:8px;padding:8px 12px;background:#f4f4f5;border-radius:4px;">' +
@@ -179,9 +183,11 @@
         '</th>';
       }).join('') + '</tr></thead>';
 
+    // 数据行 + 固定的空白网格行（连续衔接的网格；数量不足时补足）
+    ensureBlankRows(BLANK_ROWS);
     const bodyRows = rows.map(r => renderRow(r, false)).join('');
-    const draftRow = renderRow(draft, true); // 始终保留的空白行
-    const body = (bodyRows || '<tr><td colspan="' + (COLS.length + 1) + '" style="text-align:center;padding:24px;color:#909399;">暂无数据，可在下方空白行直接录入</td></tr>') + draftRow;
+    const blankRows = drafts.map((d, i) => renderRow(d, true, i)).join('');
+    const body = bodyRows + blankRows;
 
     box.innerHTML = '<table class="st-table" style="border-collapse:collapse;width:max-content;min-width:100%;font-size:12px;">' + head + '<tbody>' + body + '</tbody></table>';
     box.scrollTop = scrollTop; box.scrollLeft = scrollLeft;
@@ -189,21 +195,24 @@
     bindTable(box);
   }
 
-  function renderRow(r, isDraft) {
-    const id = isDraft ? 'draft' : r.id;
+  function renderRow(r, isDraft, draftIdx) {
+    const id = isDraft ? ('draft:' + draftIdx) : r.id;
     const sel = !isDraft && selected.has(r.id);
-    const rowBg = isDraft ? '#f0f9ff' : (sel ? '#ecf5ff' : '');
-    let html = '<tr data-id="' + id + '"' + (isDraft ? ' class="we-draft-row"' : ' class="we-table-row"') + ' style="background:' + rowBg + ';">' +
+    // 空白网格行与普通行同色（纯白网格，仅极浅的划线感），不再用蓝色高亮整行
+    const rowBg = sel ? '#ecf5ff' : '';
+    let html = '<tr data-id="' + id + '"' + (isDraft ? ' class="we-blank-row"' : ' class="we-table-row"') + ' style="background:' + rowBg + ';">' +
       '<td style="position:sticky;left:0;z-index:2;background:' + rowBg + ';">' +
-        (isDraft ? '<span style="color:#409eff;font-size:11px;">＋</span>' : '<input type="checkbox" class="we-check" data-id="' + r.id + '"' + (sel ? ' checked' : '') + '>') +
+        (isDraft ? '' : '<input type="checkbox" class="we-check" data-id="' + r.id + '"' + (sel ? ' checked' : '') + '>') +
       '</td>';
     COLS.forEach(c => {
       const key = c.key;
       const isSel = selCell && String(selCell.id) === String(id) && selCell.key === key;
       const ed = editable(key);
+      // 非本角色字段：灰色只读，禁止点击/粘贴落值
       let cellCls = 'we-cell' + (ed ? ' we-editable' : ' we-readonly') + (isSel ? ' we-selected' : '');
+      const roStyle = ed ? '' : 'background:#f5f5f5;color:#b0b0b0;cursor:not-allowed;';
       const style = 'max-width:' + (colWidths[key] || c.w) + 'px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' +
-        (ed ? 'background:' + (isDraft ? '#e8f4ff' : '#fffdf0') + ';cursor:text;' : '') +
+        roStyle +
         (isSel ? 'outline:2px solid #409eff;outline-offset:-2px;' : '');
       html += '<td class="' + cellCls + '" data-id="' + id + '" data-key="' + key + '" style="' + style + '">' +
         cellValue(r, key) + '</td>';
@@ -251,20 +260,19 @@
   function bindShell(host) {
     host.querySelectorAll('.we-role-tab').forEach(b => {
       b.onclick = () => {
-        role = b.dataset.role; page = 1; selCell = null; selected.clear(); draft = {};
+        role = b.dataset.role; page = 1; selCell = null; selected.clear();
+        drafts = [{}]; ensureBlankRows(BLANK_ROWS);
         host.querySelectorAll('.we-role-tab').forEach(x => {
           const active = x.dataset.role === role;
           x.className = 'we-role-tab st-btn ' + (active ? 'primary' : 'ghost');
           x.style.borderBottom = '2px solid ' + (active ? '#409eff' : 'transparent');
         });
-        // 重建批量字段下拉 + 录入提示
+        // 重建批量字段下拉
         const sel = host.querySelector('#weBatchField');
         if (sel) sel.innerHTML = (BATCH_FIELDS[role] || []).map(k => {
           const col = COLS.find(c => c.key === k);
           return '<option value="' + k + '">' + (col ? col.label : k) + '</option>';
         }).join('');
-        const hint = host.querySelector('#weHint');
-        if (hint) hint.textContent = '✏️ ' + ENTRY_HINT[role];
         loadData();
       };
     });
@@ -296,14 +304,6 @@
         await window.API.download('/waybill-exception/export' + (p.toString() ? '?' + p.toString() : ''));
         toast('✅ 导出完成', 'success');
       } catch (e) { toast('导出失败：' + (e.message || e), 'error'); }
-    };
-    host.querySelector('#weAddRow').onclick = () => {
-      draft = {};
-      // 聚焦草稿行第一个可编辑单元格
-      selCell = { id: 'draft', key: (EDITABLE[role] || [])[0] };
-      renderTable();
-      const cell = hostEl.querySelector('.we-draft-row .we-cell.we-editable');
-      if (cell) { cell.click(); cell.scrollIntoView({ block: 'nearest' }); }
     };
     host.querySelector('#weBatchApply').onclick = applyBatch;
     host.querySelector('#weBatchClear').onclick = () => { selected.clear(); selCell = null; renderTable(); };
@@ -356,9 +356,10 @@
     box.querySelectorAll('.we-cell').forEach(cell => {
       cell.onclick = () => {
         const id = cell.dataset.id, key = cell.dataset.key;
-        selCell = { id: id === 'draft' ? 'draft' : Number(id), key };
+        selCell = { id: isDraftId(id) ? id : Number(id), key };
         box.querySelectorAll('.we-cell').forEach(c => c.classList.remove('we-selected'));
         cell.classList.add('we-selected');
+        // 只读列：仅选中（粘贴时会被 editable 守卫拒绝），不进入编辑态
         if (editable(key) && !cell.querySelector('input,select')) startEdit(cell);
       };
       cell.ondblclick = () => { if (editable(cell.dataset.key) && !cell.querySelector('input,select')) startEdit(cell); };
@@ -387,7 +388,7 @@
 
   // ---------- 读取单元格当前值 ----------
   function getCellValue(cellRef) {
-    if (cellRef.id === 'draft') return draft[cellRef.key] || '';
+    if (isDraftId(cellRef.id)) return (drafts[draftIndex(cellRef.id)] || {})[cellRef.key] || '';
     const r = rows.find(x => x.id === cellRef.id);
     return r ? (r[cellRef.key] || '') : '';
   }
@@ -396,8 +397,9 @@
   function startEdit(cell) {
     const key = cell.dataset.key;
     const rawId = cell.dataset.id;
-    const isDraft = rawId === 'draft';
-    const cur = getCellValue({ id: isDraft ? 'draft' : Number(rawId), key });
+    const isDraft = isDraftId(rawId);
+    const cellId = isDraft ? rawId : Number(rawId);
+    const cur = getCellValue({ id: cellId, key });
     let input;
     if (key === 'status') {
       input = document.createElement('select');
@@ -423,44 +425,70 @@
     input.focus(); if (input.select) input.select();
 
     let committed = false;
+    let navAfter = null; // 保存完成后要聚焦的单元格 { id, key }
     const commit = async () => {
       if (committed) return; committed = true;
-      await setCellValue({ id: isDraft ? 'draft' : Number(rawId), key }, input.value);
+      await setCellValue({ id: cellId, key }, input.value);
+      // 保存可能重绘表格（草稿行转正），待重绘后再把焦点移到目标格
+      if (navAfter) { focusCell(navAfter.id, navAfter.key); navAfter = null; }
     };
     input.onblur = commit;
     input.onkeydown = (ev) => {
-      if (ev.key === 'Enter') { ev.preventDefault(); input.blur(); }
-      else if (ev.key === 'Escape') { committed = true; renderTable(); }
-      else if (ev.key === 'Tab') {
+      if (ev.key === 'Enter') {
+        // Enter → 下一行同列（若当前行快照已填单号则转正后再定位，否则仍是空白网格下一行）
         ev.preventDefault();
+        navAfter = nextRowSameCol(cellId, key);
         input.blur();
-        // 跳到同一样下一可编辑单元格
-        moveSelection(isDraft, key, 1);
+      } else if (ev.key === 'Escape') {
+        committed = true; renderTable();
+      } else if (ev.key === 'Tab') {
+        ev.preventDefault();
+        navAfter = nextColSameRow(cellId, key, ev.shiftKey ? -1 : 1);
+        input.blur();
       }
     };
   }
 
-  // Tab 键横向移动选中（同一样下一可编辑列）
-  function moveSelection(isDraft, key, dir) {
-    const idx = COLS.findIndex(c => c.key === key);
-    const scope = hostEl.querySelector(isDraft ? '.we-draft-row' : '.we-table-row');
-    if (!scope) return;
-    for (let i = idx + dir; i >= 0 && i < COLS.length; i += dir) {
-      if (editable(COLS[i].key)) {
-        const cell = scope.querySelector('.we-cell[data-key="' + COLS[i].key + '"]');
-        if (cell) { cell.click(); return; }
-      }
+  /** 下一行同列：空白网格行 → 下一空白网格行（不足则追加）；正式行 → 下一正式行 */
+  function nextRowSameCol(cellId, key) {
+    if (isDraftId(cellId)) {
+      const i = draftIndex(cellId);
+      const target = i + 1;
+      ensureBlankRows(target + 1);
+      return { id: 'draft:' + target, key };
     }
+    const idx = rows.findIndex(r => r.id === cellId);
+    if (idx >= 0 && rows[idx + 1]) return { id: rows[idx + 1].id, key };
+    // 已是最后一条正式行 → 落到第 0 个空白网格行
+    return { id: 'draft:0', key };
+  }
+
+  /** 右/左相邻可编辑列（同一行） */
+  function nextColSameRow(cellId, key, dir) {
+    const idx = COLS.findIndex(c => c.key === key);
+    for (let i = idx + dir; i >= 0 && i < COLS.length; i += dir) {
+      if (editable(COLS[i].key)) return { id: cellId, key: COLS[i].key };
+    }
+    return null;
+  }
+
+  /** 重绘后聚焦到指定单元格并进入编辑（找不到则不处理） */
+  function focusCell(id, key) {
+    const sel = '[data-id="' + (typeof id === 'number' ? id : id) + '"][data-key="' + key + '"]';
+    const cell = hostEl && hostEl.querySelector('.we-cell' + sel);
+    if (cell) { cell.click(); cell.scrollIntoView({ block: 'nearest' }); }
   }
 
   // ---------- 设置单元格值（保存） ----------
   async function setCellValue(cellRef, value) {
     const key = cellRef.key;
     const v = String(value == null ? '' : value).trim();
-    if (cellRef.id === 'draft') {
-      draft[key] = v;
-      // 草稿行：有快递单号即自动保存（幂等）
-      if (draft.waybill_no && draft.waybill_no.trim()) await saveDraft();
+    if (isDraftId(cellRef.id)) {
+      const idx = draftIndex(cellRef.id);
+      const d = drafts[idx] || (drafts[idx] = {});
+      d[key] = v;
+      // 空白网格行：有快递单号即自动保存（幂等），保存后该行转为正式数据行
+      if (d.waybill_no && d.waybill_no.trim()) await saveDraft(idx);
       else renderTable();
       return;
     }
@@ -476,18 +504,23 @@
     finally { editing = false; }
   }
 
-  // ---------- 保存草稿行（新建/更新，幂等） ----------
-  async function saveDraft(keepDraft) {
-    if (!draft.waybill_no || !draft.waybill_no.trim()) return false;
+  // ---------- 保存空白网格行（新建/更新，幂等）；保存后该行转为正式数据行 ----------
+  async function saveDraft(idx, keepDraft) {
+    const d = drafts[idx];
+    if (!d || !d.waybill_no || !d.waybill_no.trim()) return false;
     editing = true;
     try {
-      const r = await window.API.post('/waybill-exception/batch-upsert', { rows: [draft], role });
+      const r = await window.API.post('/waybill-exception/batch-upsert', { rows: [d], role });
       if (r.errors && r.errors.length) { toast('保存失败：' + r.errors.join('；'), 'warning'); return false; }
       const done = (r.created || r.updated || 0);
       if (done > 0) {
-        if (!keepDraft) draft = {};
-        // 重绘：刷新草稿行（清空已保存内容）并让新行按当前筛选/排序出现
-        renderTable();
+        if (!keepDraft) {
+          // 就地清空该网格槽位（索引保持稳定，Enter 换行可预测）；新行已存入正式数据区
+          drafts[idx] = {};
+          ensureBlankRows(BLANK_ROWS);
+        }
+        // 重绘：新行按当前筛选/排序出现在正式数据区，网格始终承接在下方
+        await loadData();
         toast(r.created ? '✅ 已新增 1 条' : '✅ 已更新', 'success');
         return true;
       }
@@ -502,7 +535,10 @@
     while (lines.length && lines[lines.length - 1] === '') lines.pop();
     const matrix = lines.map(l => l.split('\t'));
     const startColIdx = COLS.findIndex(c => c.key === selCell.key);
-    const startRowIdx = selCell.id === 'draft' ? -1 : rows.findIndex(r => r.id === selCell.id);
+    const startDraftIdx = isDraftId(selCell.id) ? draftIndex(selCell.id) : -1;
+    const startRowIdx = startDraftIdx >= 0 ? -1 : rows.findIndex(r => r.id === selCell.id);
+    // 粘贴到空白网格且数据超过展示行数 → 自动向下追加空白行承接
+    if (startDraftIdx >= 0) ensureBlankRows(startDraftIdx + matrix.length + 1);
     const toSend = [];
 
     for (let i = 0; i < matrix.length; i++) {
@@ -529,7 +565,7 @@
       toast(msg, r.skipped ? 'warning' : 'success');
       if (r.errors && r.errors.length) console.warn('[面单异常] 粘贴跳过：', r.errors);
       selCell = null;
-      draft = {};
+      drafts = [{}]; ensureBlankRows(BLANK_ROWS);
       await loadData();
     } catch (e) { toast('粘贴失败：' + (e.message || e), 'error'); }
     finally { editing = false; }
