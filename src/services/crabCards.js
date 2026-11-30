@@ -21,6 +21,9 @@ const HEADER_ALIASES = {
   // ★ expected_qty 扩展所有"数量"变体，用户 Excel 表头可能叫订购数量/件数/实际出库数量/订购件数/出库件数 等
   expected_qty:  ['数量', '件数', '订购数量', '订购件数', '预期出库数量', '出库数量', '实际出库数量', '出库件数', 'qty', 'quantity'],
   card_type:     ['类型', '商品类型', 'card_type'],
+  // ★ 回传模板字段（2026-11-30）：发货日期、客户单号
+  ship_date:     ['发货日期', '发货时间', '出库日期', '出库时间', 'ship_date'],
+  customer_no:   ['客户单号', '客户订单号', '原始单号', '外部单号', '平台订单号', 'customer_no'],
 };
 
 // ★ resolveCol 升级：先精确匹配 → 再模糊包含匹配（表头是别名的子串，或别名是表头的子串）
@@ -44,6 +47,24 @@ function resolveCol(headerRow, aliases) {
     }
   }
   return -1;
+}
+
+// 把 Excel 日期单元格规范成 YYYY-MM-DD（兼容 "2026/11/30" / "2026-11-30 12:00" / Date / Excel序列号）
+function normDate(v) {
+  if (v == null || v === '') return '';
+  // Excel 序列号（raw:false 下若单元格无日期格式，可能是 45000+ 的数字）
+  if (typeof v === 'number') {
+    if (v > 30000 && v < 80000) {
+      const d = XLSX.SSF.parse_date_code(v);
+      if (d) return `${d.y}-${String(d.m).padStart(2,'0')}-${String(d.d).padStart(2,'0')}`;
+    }
+    return String(v);
+  }
+  const s = String(v).trim();
+  // 提取 yyyy[-/.]m[-/.]d
+  const m = s.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+  if (m) return `${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`;
+  return s;
 }
 
 // ---------- 解析 Excel 订单 ----------
@@ -70,6 +91,8 @@ function parseOrderExcel(buffer) {
     name:     resolveCol(headers, HEADER_ALIASES.product_name),
     qty:      resolveCol(headers, HEADER_ALIASES.expected_qty),
     cardType: resolveCol(headers, HEADER_ALIASES.card_type),
+    shipDate: resolveCol(headers, HEADER_ALIASES.ship_date),
+    customerNo: resolveCol(headers, HEADER_ALIASES.customer_no),
   };
 
   const orders = [];
@@ -99,6 +122,8 @@ function parseOrderExcel(buffer) {
       product_code: String(row[idx.code] || '').trim(),
       product_name: String(row[idx.name] || '').trim(),
       expected_qty: qty,
+      ship_date: normDate(idx.shipDate >= 0 ? row[idx.shipDate] : ''),
+      customer_no: idx.customerNo >= 0 ? String(row[idx.customerNo] || '').trim() : '',
     });
   }
 
@@ -281,6 +306,48 @@ function buildReturnBuffer(db, archiveIds) {
   return xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' });
 }
 
+// ---------- 回传数据：按平台拆双 Sheet 导出（2026-11-30）----------
+// 表头严格 7 列：发货日期、货物名称、SO单号、快递商代码、卡号、发运面单号、客户单号
+// 平台从货物名称后缀提取（兼容 -抖音 / —抖音 全角破折号）；仅抖音/快手，其他平台不导出。
+const RETURN_DATA_HEADER = ['发货日期', '货物名称', 'SO单号', '快递商代码', '卡号', '发运面单号', '客户单号'];
+function detectPlatform(productName) {
+  const s = String(productName || '');
+  if (/抖音\s*$/.test(s)) return '抖音';
+  if (/快手\s*$/.test(s)) return '快手';
+  return '';
+}
+
+function buildReturnDataBuffer(db, archiveIds) {
+  const buckets = { 抖音: [], 快手: [] };
+  for (const aid of archiveIds) {
+    // 每卡一行：同一 SO 的 发货日期/货物名称/SO单号/面单号/客户单号 重复，卡号各不相同
+    const list = db.prepare(
+      `SELECT o.ship_date, o.product_name, o.so_no, o.carrier, o.tracking_no, o.customer_no, o.created_at, oc.card_no
+       FROM crab_card_order_cards oc
+       JOIN crab_card_orders o ON o.id = oc.order_id
+       WHERE oc.archive_id = ?
+       ORDER BY o.id ASC, oc.sort_idx ASC`
+    ).all(aid);
+    for (const r of list) {
+      const platform = detectPlatform(r.product_name);
+      if (!platform) continue; // 严格双 Sheet：非抖音/快手不导出
+      // 发货日期兜底：老数据 ship_date 为空时用订单 created_at 的日期部分
+      let shipDate = String(r.ship_date || '').trim();
+      if (!shipDate && r.created_at) shipDate = String(r.created_at).slice(0, 10);
+      buckets[platform].push([
+        shipDate, r.product_name, r.so_no, r.carrier, r.card_no, r.tracking_no, r.customer_no || '',
+      ]);
+    }
+  }
+  const wb = xlsx.utils.book_new();
+  for (const platform of ['抖音', '快手']) {
+    const ws = xlsx.utils.aoa_to_sheet([RETURN_DATA_HEADER, ...buckets[platform]]);
+    ws['!cols'] = [{ wch: 13 }, { wch: 42 }, { wch: 20 }, { wch: 13 }, { wch: 22 }, { wch: 22 }, { wch: 20 }];
+    xlsx.utils.book_append_sheet(wb, ws, platform); // 无数据也建 Sheet（仅表头）
+  }
+  return xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' });
+}
+
 module.exports = {
   HEADER_ALIASES,
   parseOrderExcel,
@@ -288,4 +355,6 @@ module.exports = {
   assignCards,
   buildWmsBuffer,
   buildReturnBuffer,
+  buildReturnDataBuffer,
+  detectPlatform,
 };

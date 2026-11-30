@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS crab_card_orders (
   assigned_qty    INTEGER NOT NULL DEFAULT 0,      -- 已分配卡号数量
   archived        INTEGER NOT NULL DEFAULT 0,      -- 0=未归档 1=已归档
   archive_id      INTEGER,                         -- 归档后关联 crab_card_archives.id
+  ship_date       TEXT NOT NULL DEFAULT '',        -- 发货日期（回传模板用；老数据兜底取 created_at）
+  customer_no     TEXT NOT NULL DEFAULT '',        -- 客户单号（回传模板用；老数据为空）
   created_at      TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 )`;
 
@@ -121,11 +123,18 @@ function run(db, { verbose = false } = {}) {
     log('crab_card_orders 表已创建');
     changed = true;
   } else {
-    // 补列（幂等）：格子顺序（老库升级）
-    if (!columnExists(db, 'crab_card_orders', 'grid_order')) {
-      db.exec("ALTER TABLE crab_card_orders ADD COLUMN grid_order TEXT NOT NULL DEFAULT ''");
-      log('crab_card_orders 补列 grid_order');
-      changed = true;
+    // 补列（幂等）：格子顺序 / 发货日期 / 客户单号（老库升级）
+    const orderCols = [
+      { name: 'grid_order',  ddl: "ALTER TABLE crab_card_orders ADD COLUMN grid_order TEXT NOT NULL DEFAULT ''" },
+      { name: 'ship_date',   ddl: "ALTER TABLE crab_card_orders ADD COLUMN ship_date TEXT NOT NULL DEFAULT ''" },
+      { name: 'customer_no', ddl: "ALTER TABLE crab_card_orders ADD COLUMN customer_no TEXT NOT NULL DEFAULT ''" },
+    ];
+    for (const col of orderCols) {
+      if (!columnExists(db, 'crab_card_orders', col.name)) {
+        db.exec(col.ddl);
+        log(`crab_card_orders 补列 ${col.name}`);
+        changed = true;
+      }
     }
   }
   if (!tableExists(db, 'crab_card_order_cards')) {

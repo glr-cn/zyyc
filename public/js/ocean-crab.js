@@ -1058,16 +1058,18 @@
   }
 
   async function openArchiveModal() {
-    // 默认当天
-    const defaultDate = todayStr();
-    let currentDate = defaultDate;
+    // ★ 2026-11-30 重大升级：日期改用 DateRangePicker（与工时登记一致，日历标绿）
+    //   默认选中今天；有归档数据的日期在日历里标绿（day-coverage 接口）
+    const today = todayStr();
+    let curRange = { startDate: today, endDate: today };
+    let isAll = false;
+    let drp = null;
 
-    // ★ reload 是唯一负责渲染表格 + 绑定行内按钮事件的函数
-    //   "全部"按钮也走 reload('')，不再手动拼 HTML（之前手动拼导致行内 WMS/详情/删 全部失效）
-    async function reload(date) {
+    // reload：根据 curRange 拉归档列表并渲染
+    async function reload() {
       try {
-        const url = date ? '/ocean-crab/archives?date=' + encodeURIComponent(date) : '/ocean-crab/archives';
-        const res = await window.API.get(url);
+        const q = isAll ? {} : { startDate: curRange.startDate, endDate: curRange.endDate };
+        const res = await window.API.get('/ocean-crab/archives', q);
         archiverList = res.rows || [];
       } catch (e) {
         console.error('[归档记录] reload 失败:', e);
@@ -1099,7 +1101,6 @@
             '</tr>'
           ).join('') +
           '</tbody></table>';
-      // 重新绑定事件（每次 reload 都重新渲染表格，旧 DOM 节点已销毁，事件也随之消失）
       bodyBox.querySelectorAll('.oc-arc-check').forEach(c => {
         c.onchange = () => {
           const id = Number(c.dataset.id);
@@ -1114,46 +1115,79 @@
           else selectedArchiveIds.delete(Number(c.dataset.id));
         });
       };
-      // ★ 行内按钮（WMS/详情/删）事件绑定
       bodyBox.querySelectorAll('button[data-act]').forEach(b => {
         b.onclick = () => {
           const act = b.dataset.act;
           const id = Number(b.dataset.id);
           if (act === 'wms') downloadWms(id);
           else if (act === 'detail') viewArchiveDetail(id);
-          else if (act === 'del') { deleteArchive(id); reload(currentDate); }
+          else if (act === 'del') { deleteArchive(id); }
         };
       });
     }
 
-    // ★ 先创建 modal（带空的 ocArcTableBox），再 reload 填充内容
-    //   否则 reload 里 document.querySelector('#ocArcTableBox') 会找不到 DOM
+    // 先建 modal（含 drpSlot + 空表格盒），再初始化组件 / reload
     const modal = openModal('📋 归档记录',
       '<div style="margin-bottom:12px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">' +
         '<label style="margin:0;">时间：</label>' +
-        '<input type="date" id="ocArcDate" class="st-input" style="padding:5px 8px;">' +
+        '<div id="ocArcDrpSlot" style="display:inline-block;"></div>' +
         '<button id="ocArcAll" class="st-btn ghost" type="button">全部</button>' +
         '<span style="flex:1;"></span>' +
+        '<button id="ocArcExportReturn" class="st-btn primary" type="button" style="background:#67c23a;border-color:#67c23a;color:#fff;">📦 回传数据</button>' +
         '<button id="ocCloseModal" class="st-btn ghost">✕ 关闭</button>' +
       '</div>' +
       '<div id="ocArcTableBox" style="max-height:76vh; overflow:auto;"></div>',
       true
     );
 
-    const dateInput = modal.querySelector('#ocArcDate');
-    dateInput.value = currentDate;
+    // DateRangePicker：mode=day，默认今天，日历标绿
+    const slot = modal.querySelector('#ocArcDrpSlot');
+    if (window.DateRangePicker && slot) {
+      drp = new window.DateRangePicker({
+        mount: slot,
+        mode: 'day',
+        startDate: today,
+        endDate: today,
+        // 有归档数据的日期标绿（组件按可见两个月区间拉取）
+        coverageProvider: (range) => window.API.get('/ocean-crab/archives/day-coverage', {
+          startDate: range.startDate,
+          endDate: range.endDate,
+        }),
+        onChange: (v) => {
+          isAll = false;
+          curRange = { startDate: v.startDate, endDate: v.endDate };
+          reload();
+        },
+      });
+    }
 
-    // 首次加载当天
-    await reload(currentDate);
+    await reload();
 
-    // 改日期 → 自动查询
-    dateInput.onchange = async () => { currentDate = dateInput.value || defaultDate; await reload(currentDate); };
-    // 点"全部" → 不带日期条件
+    // "全部"：清空日期筛选
     modal.querySelector('#ocArcAll').onclick = async () => {
-      currentDate = ''; dateInput.value = '';
-      await reload('');
+      isAll = true;
+      if (drp) drp.setValue({ startDate: '', endDate: '', mode: 'day' }, true);
+      await reload();
     };
-    modal.querySelector('#ocCloseModal').onclick = closeModal;
+    // 回传数据导出：按当前筛选条件（日期范围或全部）
+    modal.querySelector('#ocArcExportReturn').onclick = async () => {
+      try {
+        const p = new URLSearchParams();
+        if (!isAll && curRange.startDate && curRange.endDate) {
+          p.set('startDate', curRange.startDate);
+          p.set('endDate', curRange.endDate);
+        }
+        // 后端 export-return-data 支持 startDate/endDate 或 date；这里传范围
+        const url = '/ocean-crab/archives/export-return-data' + (p.toString() ? '?' + p.toString() : '');
+        toast('⏳ 正在导出回传数据...', 'info');
+        await window.API.download(url);
+        toast('✅ 导出完成', 'success');
+      } catch (e) { toast('导出失败：' + (e.message || e), 'error'); }
+    };
+    modal.querySelector('#ocCloseModal').onclick = () => {
+      if (drp && drp.destroy) drp.destroy();
+      closeModal();
+    };
   }
 
   async function downloadWms(id) {

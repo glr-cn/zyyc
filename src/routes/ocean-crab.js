@@ -423,11 +423,12 @@ router.post('/orders/import', menuGate('ocean_crab'), upload.single('file'), (re
     db.exec('BEGIN');
     try {
       const ins = db.prepare(
-        `INSERT INTO crab_card_orders (grid_order, so_no, carrier, tracking_no, product_code, product_name, expected_qty)
-         VALUES (?,?,?,?,?,?,?)`
+        `INSERT INTO crab_card_orders (grid_order, so_no, carrier, tracking_no, product_code, product_name, expected_qty, ship_date, customer_no)
+         VALUES (?,?,?,?,?,?,?,?,?)`
       );
       for (const o of inserted) {
-        ins.run(o.grid_order, o.so_no, o.carrier, o.tracking_no, o.product_code, o.product_name, o.expected_qty);
+        ins.run(o.grid_order, o.so_no, o.carrier, o.tracking_no, o.product_code, o.product_name, o.expected_qty,
+          o.ship_date || '', o.customer_no || '');
       }
       db.exec('COMMIT');
     } catch (e) {
@@ -593,17 +594,19 @@ router.post('/archive', menuGate('ocean_crab'), (req, res) => {
   }
 });
 
-// GET /api/ocean-crab/archives?date=YYYY-MM-DD
+// GET /api/ocean-crab/archives?date=YYYY-MM-DD 或 ?startDate=&endDate=
+// ★ created_at 已存本地时间字符串，直接 date(created_at)，切勿加 'localtime'（服务器 UTC 多转 8h 跨天）
 router.get('/archives', menuGate('ocean_crab'), (req, res) => {
   try {
-    const { date } = req.query;
-    let sql = `SELECT * FROM crab_card_archives`;
+    const { date, startDate, endDate } = req.query;
+    let sql = `SELECT * FROM crab_card_archives WHERE 1=1`;
     const params = [];
     if (date) {
-      // created_at 写入时已用 datetime('now','localtime') 存为本地时间字符串 YYYY-MM-DD HH:MM:SS
-      // 直接 date(created_at) 即可；切勿再加 'localtime'——服务器若为 UTC 时区，会多转 8 小时导致跨天
-      sql += ` WHERE date(created_at) = ?`;
+      sql += ` AND date(created_at) = ?`;
       params.push(date);
+    } else if (startDate && endDate) {
+      sql += ` AND date(created_at) >= ? AND date(created_at) <= ?`;
+      params.push(startDate, endDate);
     }
     sql += ` ORDER BY id DESC LIMIT 5000`;
     const rows = db.prepare(sql).all(...params);
@@ -622,6 +625,56 @@ router.get('/archives/export-return', menuGate('ocean_crab'), (req, res) => {
     const buf = crabSvc.buildReturnBuffer(db, archiveIds);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(`蟹卡-${now}`)}.xlsx"`);
+    res.send(Buffer.from(buf));
+  } catch (e) { sendServerError(res, e); }
+});
+
+// GET /api/ocean-crab/archives/day-coverage?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD
+// 返回 { days: { 'yyyy-MM-dd': { count } } } —— 有归档数据的日期（给 DateRangePicker 标绿）
+// ★ created_at 已存本地时间字符串，直接 date(created_at)，切勿加 'localtime'（服务器 UTC 会多转 8h）
+router.get('/archives/day-coverage', menuGate('ocean_crab'), (req, res) => {
+  const RE = /^\d{4}-\d{2}-\d{2}$/;
+  const startDate = String(req.query.startDate || '').trim();
+  const endDate = String(req.query.endDate || '').trim();
+  if (!RE.test(startDate) || !RE.test(endDate) || startDate > endDate) {
+    return res.status(400).json({ error: '日期格式非法或起止倒置' });
+  }
+  try {
+    const rows = db.prepare(
+      `SELECT date(created_at) AS d, COUNT(*) AS c FROM crab_card_archives
+       WHERE date(created_at) >= ? AND date(created_at) <= ? GROUP BY date(created_at)`
+    ).all(startDate, endDate);
+    const days = {};
+    for (const r of rows) days[r.d] = { count: r.c };
+    res.json({ startDate, endDate, days });
+  } catch (e) { sendServerError(res, e); }
+});
+
+// GET /api/ocean-crab/archives/export-return-data?date=YYYY-MM-DD 或 ?ids=1,2,3
+// 回传数据批量导出：按当前筛选条件的归档 → 双 Sheet（抖音/快手），严格 7 列表头
+// 不传 date 也不传 ids → 导出全部归档
+router.get('/archives/export-return-data', menuGate('ocean_crab'), (req, res) => {
+  try {
+    const { date, ids, startDate, endDate } = req.query;
+    let archiveIds = [];
+    if (ids) {
+      archiveIds = String(ids).split(',').map(s => Number(s.trim())).filter(n => Number.isFinite(n) && n > 0);
+    } else {
+      let sql = 'SELECT id FROM crab_card_archives WHERE 1=1';
+      const params = [];
+      if (date) { sql += ' AND date(created_at) = ?'; params.push(date); }
+      else if (startDate && endDate) { sql += ' AND date(created_at) >= ? AND date(created_at) <= ?'; params.push(startDate, endDate); }
+      sql += ' ORDER BY id DESC';
+      archiveIds = db.prepare(sql).all(...params).map(r => r.id);
+    }
+    if (archiveIds.length === 0) return res.status(400).json({ error: '当前筛选条件下没有可导出的归档记录' });
+    const buf = crabSvc.buildReturnDataBuffer(db, archiveIds);
+    const now = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    const fname = `蟹卡-回传数据-${now.getFullYear()}${p(now.getMonth()+1)}${p(now.getDate())}.xlsx`;
+    opLog(req, '导出回传数据', '', `归档 ${archiveIds.length} 条，date=${date || (startDate && endDate ? startDate+'~'+endDate : '全部')}`);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(fname)}"`);
     res.send(Buffer.from(buf));
   } catch (e) { sendServerError(res, e); }
 });
