@@ -69,7 +69,7 @@ router.get('/inventory', menuGate('ocean_crab'), (req, res) => {
 
 // GET /api/ocean-crab/inventory/export?status=available&keyword=xxx
 // ★ 按当前查询条件导出全量卡号（不受分页限制，一次拉全）
-router.get('/inventory/export', menuGate('ocean_crab'), (req, res) => {
+router.get('/inventory/export', menuGate('ocean_crab'), async (req, res) => {
   try {
     const { product_code, status, keyword } = req.query;
     let base = `FROM crab_card_inventory WHERE 1=1`;
@@ -85,16 +85,11 @@ router.get('/inventory/export', menuGate('ocean_crab'), (req, res) => {
       `SELECT card_no, product_code, product_name, status, created_at ${base} ORDER BY id ASC`
     ).all(...params);
 
+    // ★ 全单元格锁文本（numFmt='@' + String），卡号/货物代码等长数字不再被科学计数法
     const STATUS_LABEL = { available: '可用', assigned: '已分配', archived: '已归档' };
-    const aoa = [
-      ['卡号（溯源码）', '货物代码', '货物名称', '状态', '入库时间'],
-      ...rows.map(r => [r.card_no, r.product_code, r.product_name, STATUS_LABEL[r.status] || r.status, r.created_at])
-    ];
-    const ws = xlsx.utils.aoa_to_sheet(aoa);
-    ws['!cols'] = [{ wch: 24 }, { wch: 16 }, { wch: 40 }, { wch: 10 }, { wch: 20 }];
-    const wb = xlsx.utils.book_new();
-    xlsx.utils.book_append_sheet(wb, ws, '卡号库存');
-    const buf = xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const header = ['卡号（溯源码）', '货物代码', '货物名称', '状态', '入库时间'];
+    const body = rows.map(r => [r.card_no, r.product_code, r.product_name, STATUS_LABEL[r.status] || r.status, r.created_at]);
+    const buf = await crabSvc.buildTextSheetBuffer('卡号库存', header, body);
 
     const now = new Date();
     const p = (n) => String(n).padStart(2, '0');
@@ -616,13 +611,13 @@ router.get('/archives', menuGate('ocean_crab'), (req, res) => {
 
 // ★ 注意：/archives/export-return 必须在 /archives/:id 之前声明，否则 Express 会把 "export-return" 当作 id 参数
 // GET /api/ocean-crab/archives/export-return — 下载版回传导出（query: ids=1,2,3）
-router.get('/archives/export-return', menuGate('ocean_crab'), (req, res) => {
+router.get('/archives/export-return', menuGate('ocean_crab'), async (req, res) => {
   try {
     const idsParam = req.query.ids || '';
     const archiveIds = idsParam.split(',').map(s => Number(s.trim())).filter(n => Number.isFinite(n) && n > 0);
     if (archiveIds.length === 0) return res.status(400).json({ error: '请选择要导出的归档' });
     const now = new Date().toISOString().slice(0, 10);
-    const buf = crabSvc.buildReturnBuffer(db, archiveIds);
+    const buf = await crabSvc.buildReturnBuffer(db, archiveIds);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(`蟹卡-${now}`)}.xlsx"`);
     res.send(Buffer.from(buf));
@@ -653,7 +648,7 @@ router.get('/archives/day-coverage', menuGate('ocean_crab'), (req, res) => {
 // GET /api/ocean-crab/archives/export-return-data?date=YYYY-MM-DD 或 ?ids=1,2,3
 // 回传数据批量导出：按当前筛选条件的归档 → 双 Sheet（抖音/快手），严格 7 列表头
 // 不传 date 也不传 ids → 导出全部归档
-router.get('/archives/export-return-data', menuGate('ocean_crab'), (req, res) => {
+router.get('/archives/export-return-data', menuGate('ocean_crab'), async (req, res) => {
   try {
     const { date, ids, startDate, endDate } = req.query;
     let archiveIds = [];
@@ -668,7 +663,7 @@ router.get('/archives/export-return-data', menuGate('ocean_crab'), (req, res) =>
       archiveIds = db.prepare(sql).all(...params).map(r => r.id);
     }
     if (archiveIds.length === 0) return res.status(400).json({ error: '当前筛选条件下没有可导出的归档记录' });
-    const buf = crabSvc.buildReturnDataBuffer(db, archiveIds);
+    const buf = await crabSvc.buildReturnDataBuffer(db, archiveIds);
     const now = new Date();
     const p = (n) => String(n).padStart(2, '0');
     const fname = `蟹卡-回传数据-${now.getFullYear()}${p(now.getMonth()+1)}${p(now.getDate())}.xlsx`;
@@ -750,12 +745,12 @@ router.delete('/archives/:id', menuGate('ocean_crab'), (req, res) => {
 // ============================================================================
 
 // GET /api/ocean-crab/archives/:id/export-wms — 导出 WMS 模板
-router.get('/archives/:id/export-wms', menuGate('ocean_crab'), (req, res) => {
+router.get('/archives/:id/export-wms', menuGate('ocean_crab'), async (req, res) => {
   try {
     const id = Number(req.params.id);
     const arc = db.prepare('SELECT * FROM crab_card_archives WHERE id=?').get(id);
     if (!arc) return res.status(404).json({ error: '归档不存在' });
-    const buf = crabSvc.buildWmsBuffer(db, id);
+    const buf = await crabSvc.buildWmsBuffer(db, id);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(arc.archive_name)}.xlsx"`);
     res.send(Buffer.from(buf));
@@ -763,14 +758,14 @@ router.get('/archives/:id/export-wms', menuGate('ocean_crab'), (req, res) => {
 });
 
 // POST /api/ocean-crab/export-return — 导出回传模板（body: { archive_ids: [1,2,3] }）
-router.post('/export-return', menuGate('ocean_crab'), (req, res) => {
+router.post('/export-return', menuGate('ocean_crab'), async (req, res) => {
   try {
     const archiveIds = req.body?.archive_ids;
     if (!Array.isArray(archiveIds) || archiveIds.length === 0) {
       return res.status(400).json({ error: '请选择要导出的归档' });
     }
     const now = new Date().toISOString().slice(0, 10);
-    const buf = crabSvc.buildReturnBuffer(db, archiveIds);
+    const buf = await crabSvc.buildReturnBuffer(db, archiveIds);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(`蟹卡-${now}`)}.xlsx"`);
     res.send(Buffer.from(buf));

@@ -8,6 +8,26 @@
 // ============================================================================
 
 const xlsx = require('xlsx');
+// ★ 2026-11-30 导出锁文本：exceljs 支持单元格 numFmt='@'（SheetJS 社区版不支持样式），
+//   所有导出单元格强制 String(value) 且 numFmt='@'，防止 247/单号/卡号等被 Excel 转数字或科学计数法。
+const ExcelJS = require('exceljs');
+
+// 新建一张「全文本」工作表：表头和数据行每个单元格都 numFmt='@' + String(value)
+function addTextSheet(wb, name, header, rows) {
+  const ws = wb.addWorksheet(name);
+  const writeRow = (values, isHeader) => {
+    const row = ws.addRow(values.map(v => v == null ? '' : String(v))); // 强制字符串
+    row.eachCell((cell) => {
+      cell.numFmt = '@'; // 文本格式：锁死，Excel 不转数字/科学计数法
+      if (isHeader) cell.font = { bold: true };
+      cell.alignment = { vertical: 'middle', horizontal: 'left' };
+    });
+    return row;
+  };
+  writeRow(header, true);
+  for (const r of rows) writeRow(r, false);
+  return ws;
+}
 
 // ---------- 表头别名 ----------
 // expected_qty 增加更多常见变体；resolveCol 升级为模糊包含匹配
@@ -258,7 +278,7 @@ function assignCards(db, orderIds) {
 
 // ---------- WMS 模板 buffer ----------
 // ★ 每个 SO 一行，内部备注多个卡号用英文逗号 , 分隔
-function buildWmsBuffer(db, archiveId) {
+async function buildWmsBuffer(db, archiveId) {
   const rows = db.prepare(
     `SELECT o.so_no, o.carrier, o.tracking_no,
             GROUP_CONCAT(oc.card_no, ',' ORDER BY oc.sort_idx) AS card_nos_str
@@ -270,23 +290,24 @@ function buildWmsBuffer(db, archiveId) {
   ).all(archiveId);
 
   // ★ 字段映射（按 WMS 系统要求）：快递商代码=承运商，发运面单号=运单号
+  // ★ 247 必须是字符串 "247" + numFmt='@'，否则 Excel 认成数字（公式栏显示数字）
   const header = ['SO单号', '快递商代码', '面单产品类型(承运商服务)', '发运面单号', '运单号4', '内部备注'];
   const body = rows.map((r) => [
     r.so_no,
     r.carrier,
-    r.carrier === 'SF' ? 247 : '',
+    r.carrier === 'SF' ? '247' : '',
     r.tracking_no,
     '',
     r.card_nos_str || '',
   ]);
-  const ws = xlsx.utils.aoa_to_sheet([header, ...body]);
-  const wb = xlsx.utils.book_new();
-  xlsx.utils.book_append_sheet(wb, ws, 'WMS');
-  return xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  const wb = new ExcelJS.Workbook();
+  const ws = addTextSheet(wb, 'WMS', header, body);
+  ws.columns = [{ width: 22 }, { width: 13 }, { width: 24 }, { width: 22 }, { width: 12 }, { width: 40 }];
+  return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
 // ---------- 回传模板 buffer ----------
-function buildReturnBuffer(db, archiveIds) {
+async function buildReturnBuffer(db, archiveIds) {
   const header = ['SO单号', '承运商', '运单号', '货物代码', '货物名称', '卡号'];
   const rows = [];
   for (const aid of archiveIds) {
@@ -301,10 +322,10 @@ function buildReturnBuffer(db, archiveIds) {
       rows.push([r.so_no, r.carrier, r.tracking_no, r.product_code, r.product_name, r.card_no]);
     }
   }
-  const ws = xlsx.utils.aoa_to_sheet([header, ...rows]);
-  const wb = xlsx.utils.book_new();
-  xlsx.utils.book_append_sheet(wb, ws, '回传');
-  return xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  const wb = new ExcelJS.Workbook();
+  const ws = addTextSheet(wb, '回传', header, rows);
+  ws.columns = [{ width: 22 }, { width: 13 }, { width: 22 }, { width: 16 }, { width: 42 }, { width: 22 }];
+  return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
 // ---------- 回传数据：按平台拆双 Sheet 导出（2026-11-30）----------
@@ -318,7 +339,7 @@ function detectPlatform(productName) {
   return '';
 }
 
-function buildReturnDataBuffer(db, archiveIds) {
+async function buildReturnDataBuffer(db, archiveIds) {
   const buckets = { 抖音: [], 快手: [] };
   for (const aid of archiveIds) {
     // 每卡一行：同一 SO 的 发货日期/货物名称/SO单号/面单号/客户单号 重复，卡号各不相同
@@ -340,13 +361,20 @@ function buildReturnDataBuffer(db, archiveIds) {
       ]);
     }
   }
-  const wb = xlsx.utils.book_new();
+  const wb = new ExcelJS.Workbook();
   for (const platform of ['抖音', '快手']) {
-    const ws = xlsx.utils.aoa_to_sheet([RETURN_DATA_HEADER, ...buckets[platform]]);
-    ws['!cols'] = [{ wch: 13 }, { wch: 42 }, { wch: 20 }, { wch: 13 }, { wch: 22 }, { wch: 22 }, { wch: 20 }];
-    xlsx.utils.book_append_sheet(wb, ws, platform); // 无数据也建 Sheet（仅表头）
+    // 无数据也建 Sheet（仅表头）；每个单元格 numFmt='@' + String(value)
+    const ws = addTextSheet(wb, platform, RETURN_DATA_HEADER, buckets[platform]);
+    ws.columns = [{ width: 13 }, { width: 42 }, { width: 20 }, { width: 13 }, { width: 22 }, { width: 22 }, { width: 20 }];
   }
-  return xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+// 通用：单 Sheet 全文本导出（供库存明细等路由使用）
+async function buildTextSheetBuffer(sheetName, header, rows) {
+  const wb = new ExcelJS.Workbook();
+  const ws = addTextSheet(wb, sheetName, header, rows);
+  return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
 module.exports = {
@@ -357,5 +385,6 @@ module.exports = {
   buildWmsBuffer,
   buildReturnBuffer,
   buildReturnDataBuffer,
+  buildTextSheetBuffer,
   detectPlatform,
 };
