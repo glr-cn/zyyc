@@ -188,15 +188,27 @@ const API = {
     // ★ 网络异常自动重试 2 次（FaaS 冷启动/部署切换期间偶发的连接失败）
     // 不重试 401/4xx（那是真的鉴权失败），只重试 fetch 抛异常和 5xx
     let lastErr;
+    // ★ 请求超时兜底（2026-11-30 领用保存卡死事故）：fetch 默认永不超时，服务端一旦不响应，
+    //   弹窗按钮会永久停在「保存中…」。加 AbortController 15s 超时——超时即抛可捕获错误，
+    //   由 modal 的 catch 恢复按钮并显示提示，绝不死锁。超时值可由 window.__ERP_FETCH_TIMEOUT_MS 覆盖。
+    const timeoutMs = (typeof window !== 'undefined' && window.__ERP_FETCH_TIMEOUT_MS) || 15000;
     for (let attempt = 0; attempt < 3; attempt++) {
       let res;
+      const canAbort = typeof AbortController !== 'undefined';
+      const ctrl = canAbort ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
       try {
-        res = await fetch(this._url(url), opt);
+        res = await fetch(this._url(url), ctrl ? Object.assign({}, opt, { signal: ctrl.signal }) : opt);
       } catch (e) {
+        if (timer) clearTimeout(timer);
+        if (e && e.name === 'AbortError') {
+          throw new Error('请求超时（' + Math.round(timeoutMs / 1000) + ' 秒未响应），服务器可能繁忙或进程卡顿，请稍后重试');
+        }
         lastErr = e;
         if (attempt < 2) { await new Promise(r => setTimeout(r, 300 * (attempt + 1))); continue; }
         throw new Error('网络异常，无法连接服务器：' + e.message);
       }
+      if (timer) clearTimeout(timer);
       if (res.status >= 500 && attempt < 2) {
         // ★ 修复 S-L2：仅对幂等的 GET 重试。POST/PUT/DELETE 若服务端已写入但返回 5xx，
         //   重试会造成重复提交（重复订单/重复工时）。写操作失败直接抛出，由业务层决定。

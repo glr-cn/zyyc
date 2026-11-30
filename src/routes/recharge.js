@@ -424,12 +424,21 @@ router.get('/issues/export', (req, res) => {
 });
 
 router.post('/issues', (req, res) => {
+  // ★ 诊断日志（2026-11-30 领用保存卡死排查）：journalctl -u light-erp@<槽位> | grep '[issue][create]'
+  console.log('[issue][create] 入参:', JSON.stringify({
+    link_id: req.body.link_id, quantity: req.body.quantity,
+    issued_by: req.body.issued_by, issue_time: req.body.issue_time,
+  }));
   try {
     const r = svc.createIssue(db, req.body, req.user);
+    console.log('[issue][create] 成功:', r.issue_id, '剩余:', r.remaining_after);
     writeLog(req, { table: svc.TABLE_ISSUE, module: MODULE, action: 'create', targetId: r.issue_id,
       after: { link_id: req.body.link_id, quantity: req.body.quantity, issued_by: req.body.issued_by } });
     res.status(201).json({ ok: true, issue_id: r.issue_id, remaining_after: r.remaining_after });
-  } catch (e) { return bizError(res, e); }
+  } catch (e) {
+    console.error('[issue][create] 失败:', e.message);
+    return bizError(res, e);
+  }
 });
 
 router.put('/issues/:id', (req, res) => {

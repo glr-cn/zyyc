@@ -708,11 +708,20 @@ function createIssue(db, body, user) {
     if (qty > remaining) {
       throw new Error('领用数量超过剩余库存（当前剩余 ' + remaining + ' 个，领用 ' + qty + ' 个）');
     }
-    const info = db.prepare(`INSERT INTO ${TABLE_ISSUE}
-      (customer_id,link_id,customer_name,carrier,quantity,issue_time,issued_by,remark,created_by,created_by_id)
-      VALUES (?,?,?,?,?,?,?,?,?,?)`)
-      .run(link.customer_id, linkId, link.customer_name, link.carrier, qty, t,
-        issuedBy, clean(body.remark), operatorName({ user }), user.user_id);
+    let info;
+    try {
+      info = db.prepare(`INSERT INTO ${TABLE_ISSUE}
+        (customer_id,link_id,customer_name,carrier,quantity,issue_time,issued_by,remark,created_by,created_by_id)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`)
+        .run(link.customer_id, linkId, link.customer_name, link.carrier, qty, t,
+          issuedBy, clean(body.remark), operatorName({ user }), user.user_id);
+    } catch (e) {
+      // ★ 老库缺列防御：迁移未生效时给明确提示，而不是晦涩的 500（2026-11-30 领用卡死排查）
+      if (/no such column.*issued_by/i.test(e.message || '')) {
+        throw new Error('数据库尚未升级（缺少领用人字段 issued_by），请联系管理员重启服务执行迁移');
+      }
+      throw e;
+    }
     return { issue_id: Number(info.lastInsertRowid), remaining_after: remaining - qty };
   });
 }

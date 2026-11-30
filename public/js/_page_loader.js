@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=255'; // 2026-11-30 → 面单领用整合进库存统计：删独立子Tab/库存表加查看+领用操作列/新增issued_by领用人字段(幂等迁移+必填校验)/领用明细弹窗含时间筛选+编辑删除
+  const BUILD_VERSION = 'v=256'; // 2026-11-30 → 领用保存卡死根治：API.fetch 加15s超时兜底(AbortController，超时抛可捕获错误让modal恢复按钮)+诊断日志+issued_by缺列友好提示
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

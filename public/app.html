@@ -35,12 +35,12 @@
   <!-- ============================================================ -->
   <script defer src="js/core.js?v=18"></script>            <!-- ★ C层：ERP.esc/escapeHtml/fmt/today + 日期统一校验 + promptPassword + stampedName导出时间戳 + 图片剪贴板 -->
 <script defer src="js/pagination.js?v=219"></script>      <!-- ★ 2026-11-29 分页标准化：ERP.renderPagination 公共分页组件（条数20~1000/上下页/跳至N页） -->
-  <script defer src="js/api.js?v=12"></script>             <!-- v12：403 MUST_CHANGE_PASSWORD 触发强制改密弹窗 -->
+  <script defer src="js/api.js?v=13"></script>             <!-- v13：fetch 15s 超时兜底(AbortController)，服务端不响应时抛错恢复按钮，根治保存卡死 -->
   <script defer src="js/date-range-picker.js?v=8"></script>
   <script defer src="js/auth.js?v=7"></script>           <!-- 认证逻辑（tabs/app 都依赖） -->
   <script defer src="js/menu.js?v=17"></script>          <!-- 菜单渲染 · v17 新增充值记录顶级直达菜单 -->
   <script defer src="js/_lib-lazy.js?v=7"></script>      <!-- 第三方库懒加载（xlsx/html-to-image） -->
-  <script defer src="js/_page_loader.js?v=78"></script>   <!-- 重页面脚本懒加载（版本随 BUILD_VERSION 一起升，避免 loader 本身被 24h immutable 缓存） -->
+  <script defer src="js/_page_loader.js?v=79"></script>   <!-- 重页面脚本懒加载（版本随 BUILD_VERSION 一起升，避免 loader 本身被 24h immutable 缓存） -->
   <script defer src="js/tabs.js?v=18"></script>          <!-- PAGE_META 定义 + tabs 实例 · v18 新增充值记录标签 -->
 
 
