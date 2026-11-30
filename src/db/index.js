@@ -311,6 +311,8 @@ function runMigrations() {
     require('./migrateRecharge').run(c, { verbose: true });
     // 2026-11-28 阶段一：充值/领用记录软删除字段（幂等 ALTER，老库自动补列）
     require('./migrateRechargeSoftDelete').run(c, { verbose: true });
+    // 2026-11-30：面单领用「领用人」字段（幂等 ALTER，老库自动补列，历史默认空串）
+    require('./migrateRechargeIssuedBy').run(c, { verbose: true });
     // 2026-11-28：订单导入历史清理配套——oih_batches 补 purged_rows / purged_at
     //   （纯 ADD COLUMN，保留 inserted_rows 原值，供「已清理」标注用）
     require('./migrateOihPurge').run(c, { verbose: true });

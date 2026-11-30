@@ -78,6 +78,7 @@ const TABLES = {
     carrier       TEXT NOT NULL DEFAULT '',
     quantity      INTEGER NOT NULL,
     issue_time    TEXT NOT NULL DEFAULT '',
+    issued_by     TEXT NOT NULL DEFAULT '',
     remark        TEXT NOT NULL DEFAULT '',
     created_by    TEXT NOT NULL DEFAULT '',
     created_by_id INTEGER,

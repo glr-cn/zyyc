@@ -596,6 +596,7 @@ CREATE TABLE IF NOT EXISTS rc_label_issues (
   carrier       TEXT NOT NULL DEFAULT '',
   quantity      INTEGER NOT NULL,                      -- 领用单号数量（正整数）
   issue_time    TEXT NOT NULL DEFAULT '',              -- 领用时间 YYYY-MM-DD HH:mm
+  issued_by     TEXT NOT NULL DEFAULT '',              -- 领用人（手动输入，必填）
   remark        TEXT NOT NULL DEFAULT '',
   created_by    TEXT NOT NULL DEFAULT '',
   created_by_id INTEGER,

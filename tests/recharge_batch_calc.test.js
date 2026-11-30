@@ -51,7 +51,7 @@ ok(/rc-dropzone\{[^}]*min-height:80px/.test(src), '上传区矮横条 min-height
 ok(src.includes('rc-dz-sub'), '上传区格式提示改 rc-dz-sub class（去内联样式）');
 ok(/scrollIntoView\(\{ behavior: 'smooth', block: 'start' \}\)/.test(src), '保存后平滑滚动到流水列表顶部');
 ok(/rc-sep\{border:none;border-top:1px solid/.test(src), '数据面板分隔线样式存在');
-ok((src.match(/rc-sep"/g) || []).length === 4, '四处数据面板（快递流水/客户充值/领用/库存）均合并为单卡');
+ok((src.match(/rc-sep"/g) || []).length === 3, '三处数据面板（快递流水/客户充值/库存；领用已整合进库存）均合并为单卡');
 // ⑧ 金额统一 1 位小数（amt）用于行金额/合计/toast/流水金额列
 ok(/function amt\(x\) \{[\s\S]{0,80}toFixed\(1\)/.test(src), 'amt() 金额统一 1 位小数');
 ok(/amt\(rowAmount\(row\)\)/.test(src), '行金额走 amt()');

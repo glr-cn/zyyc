@@ -562,12 +562,11 @@
     const st = { links: [], customers: [], q: '', dateFrom: '', dateTo: '', dateMode: 'day', customerId: '', linkId: '', page: 1, pageSize: 20, total: 0, wh: '', whCustomer: null };
     const sub = {
       tab: 'recharge',
-      issue: { dateFrom: '', dateTo: '', dateMode: 'day', customerId: '', carrier: '', page: 1, total: 0 },
       stock: { customerId: '', carrier: '' },
       monthly: { mode: 'month', month: '', dateFrom: '', dateTo: '', dateMode: 'day', dim: 'customer' },
     };
-    let recDrp = null, issDrp = null, mDrp = null;
-    let cusQDeb = null, issCarDeb = null, stkCarDeb = null; // 关键字/快递输入防抖句柄
+    let recDrp = null, mDrp = null;
+    let cusQDeb = null, stkCarDeb = null; // 关键字/快递输入防抖句柄
 
     function shell() {
       hostEl.innerHTML = ''
@@ -575,8 +574,7 @@
         + '<div class="toolbar">'
         + '<span class="toolbar-spacer"></span>'
         + '<button id="cusAddLink" class="ghost">⚙️ 客户快递配置</button>'
-        + '<button id="cusAddIssue" class="ghost">+ 面单领用</button>'
-+ '<button id="cusExport" class="ghost">导出充值记录</button>'
+        + '<button id="cusExport" class="ghost">导出充值记录</button>'
         + '</div></div>'
         + '<div class="rc-card"><div class="rc-card-title">🏢 选择仓库与客户 <span class="hint">先选仓库（共享单号仓需再选快递），搜索客户点击即展开录入卡</span></div>'
         + '<div class="rc-chips" id="cusWhChips">'
@@ -590,7 +588,6 @@
         + '</div></div>'
         + '<div class="tabs rc-subtabs">'
         + '<button class="tab active" data-sub="recharge">充值记录</button>'
-        + '<button class="tab" data-sub="issue">面单领用记录</button>'
         + '<button class="tab" data-sub="stock">库存统计</button>'
         + '</div>'
         + '<div id="cusSubRecharge" class="rc-panel">'
@@ -607,18 +604,6 @@
         + '</div>'
         + '<div id="rcInlineFormCus"></div>'
         + '<div class="rc-card-title" style="margin-bottom:8px">客户充值记录 <span class="hint" id="cusCount"></span></div><div id="cusRecords"></div></div>'
-        + '</div>'
-        + '<div id="cusSubIssue" class="rc-panel" style="display:none;">'
-        + '<div class="rc-card">'
-        + '<div class="rc-toolbar">'
-        + '<label>客户 <select id="issFCustomer"><option value="">全部</option></select></label>'
-        + '<label>快递 <input id="issFCarrier" placeholder="快递名称（输入后自动搜索）"></label>'
-        + '<label>领用时间 <span class="drp-wrap" id="issDrpSlot"></span></label>'
-        + '<span class="hint-sp"></span>'
-        + '<button id="issReset" class="ghost">重置</button><button id="issExport" class="ghost">导出</button>'
-        + '<hr class="rc-sep">'
-        + '</div>'
-        + '<div class="rc-card-title" style="margin-bottom:8px">面单领用记录 <span class="hint" id="issCount"></span></div><div id="cusIssues"></div></div>'
         + '</div>'
         + '<div id="cusSubStock" class="rc-panel" style="display:none;">'
         + '<div class="rc-card">'
@@ -641,12 +626,13 @@
         + '</div>';
       bind();
       if (recDrp && recDrp.destroy) recDrp.destroy();
-      if (issDrp && issDrp.destroy) issDrp.destroy();
       if (mDrp && mDrp.destroy) mDrp.destroy();
       recDrp = makeDrp($(hostEl, 'cusDrpSlot'), st, () => { st.page = 1; loadRecords(); });
-      issDrp = makeDrp($(hostEl, 'issDrpSlot'), sub.issue, () => { sub.issue.page = 1; loadIssues(); });
       mDrp = makeDrp($(hostEl, 'mnDrpSlot'), sub.monthly, () => { syncMonthlyInputs(); loadMonthly(); }); // ★ 日期选定自动生成对账
-      Promise.all([loadCustomers(), loadLinks()]).then(() => { loadRecords(); loadIssues(); loadStock(); });
+      // ★ 领用弹窗保存后刷新库存表（issueForm/issueHistoryModal 经 loadStockFromModal 回调）
+      window.__rcStockHost = hostEl;
+      window.__rcStockReload = loadStock;
+      Promise.all([loadCustomers(), loadLinks()]).then(() => { loadRecords(); loadStock(); });
       const mnBox = $(hostEl, 'mnResult');
       if (mnBox) mnBox.innerHTML = emptyState('请选择对账月份或时间段', '选择后点击「生成对账」，财务可导出 Excel 直接发送');
     }
@@ -656,7 +642,7 @@
         t.onclick = () => {
           sub.tab = t.dataset.sub;
           hostEl.querySelectorAll('.rc-subtabs .tab').forEach((x) => x.classList.toggle('active', x === t));
-          ['recharge', 'issue', 'stock'].forEach((k) => {
+          ['recharge', 'stock'].forEach((k) => {
             const p = $(hostEl, 'cusSub' + k.charAt(0).toUpperCase() + k.slice(1));
             if (p) p.style.display = k === sub.tab ? 'block' : 'none';
           });
@@ -717,7 +703,6 @@
       document.addEventListener('click', onDocClickCloseCusList);
       // 收起录入卡/换仓时清掉全局状态，防悬空闭包读到旧客户
       window.__rcCusClear = () => { window.__rcCusState = null; };
-      $(hostEl, 'cusAddIssue').onclick = () => issueForm(null);
       // ★ 即选即搜（2026-11-29）：select change 直接刷新；关键字 400ms 防抖；页码强制回 1
       const cusFCustomer = $(hostEl, 'cusFCustomer');
       if (cusFCustomer) cusFCustomer.onchange = () => { st.customerId = cusFCustomer.value; st.page = 1; loadRecords(); };
@@ -737,22 +722,6 @@
         scope: 'customer', customer_id: st.customerId, link_id: st.linkId,
         dateFrom: st.dateFrom, dateTo: st.dateTo, q: st.q,
       }, 'records/export', '客户充值记录.xlsx');
-      const issFCustomer = $(hostEl, 'issFCustomer');
-      if (issFCustomer) issFCustomer.onchange = () => { sub.issue.customerId = issFCustomer.value; sub.issue.page = 1; loadIssues(); };
-      if (issCarDeb) issCarDeb.cancel();
-      issCarDeb = debounce(() => { sub.issue.carrier = ($(hostEl, 'issFCarrier').value || '').trim(); sub.issue.page = 1; loadIssues(); }, 400);
-      const issFCarrier = $(hostEl, 'issFCarrier');
-      if (issFCarrier) issFCarrier.oninput = issCarDeb;
-      $(hostEl, 'issReset').onclick = () => {
-        ['issFCustomer', 'issFCarrier'].forEach((id) => { const e = $(hostEl, id); if (e) e.value = ''; });
-        sub.issue.customerId = ''; sub.issue.carrier = ''; sub.issue.dateFrom = ''; sub.issue.dateTo = ''; sub.issue.page = 1;
-        if (issDrp) issDrp.setValue({ startDate: '', endDate: '', mode: 'day' }, true);
-        loadIssues();
-      };
-      $(hostEl, 'issExport').onclick = () => doExport({
-        customer_id: sub.issue.customerId, carrier: sub.issue.carrier,
-        dateFrom: sub.issue.dateFrom, dateTo: sub.issue.dateTo,
-      }, 'issues/export', '面单领用记录.xlsx');
       const stkFCustomer = $(hostEl, 'stkFCustomer');
       if (stkFCustomer) stkFCustomer.onchange = () => loadStock(); // 库存无分页，无页码重置
       if (stkCarDeb) stkCarDeb.cancel();
@@ -798,7 +767,7 @@
         st.customers = r.data || [];
         const opts = '<option value="">全部</option>' + st.customers.map((c) =>
           '<option value="' + c.customer_id + '">' + esc(c.company_name) + '</option>').join('');
-        ['cusFCustomer', 'issFCustomer', 'stkFCustomer'].forEach((id) => {
+        ['cusFCustomer', 'stkFCustomer'].forEach((id) => {
           const e = $(hostEl, id); if (e) { e.innerHTML = opts; e.value = (id === 'cusFCustomer' ? st.customerId : ''); }
         });
       } catch (e) { toast(e.message || '加载客户失败', 'error'); }
@@ -1055,51 +1024,6 @@
       } catch (e) { toast(e.message || '加载客户充值记录失败', 'error'); }
     }
 
-    async function loadIssues() {
-      const seq = nextSeq('cusIssues');
-      try {
-        const p = buildParams({ page: sub.issue.page, pageSize: st.pageSize,
-          customer_id: sub.issue.customerId, carrier: sub.issue.carrier,
-          dateFrom: sub.issue.dateFrom, dateTo: sub.issue.dateTo });
-        const r = await API.get(BASE + '/issues?' + p.toString());
-        if (!isCurrent('cusIssues', seq)) return; // 过期响应丢弃
-        sub.issue.total = r.total || 0;
-        const pages = Math.max(1, Math.ceil(sub.issue.total / st.pageSize));
-        const box = $(hostEl, 'cusIssues');
-        const cnt = $(hostEl, 'issCount');
-        if (cnt) cnt.textContent = '共 ' + sub.issue.total + ' 条';
-        if (!box) return;
-        let html = '';
-        if (!r.data || !r.data.length) {
-          html = emptyState('暂无面单领用记录', '暂无数据，点击右上角「+ 面单领用」登记领用');
-        } else {
-          html = '<table class="grid"><thead><tr><th>领用时间</th><th>客户</th><th>快递</th><th class="num">领用数量</th><th>备注</th><th>录入人</th><th style="width:150px" class="ops-head">操作</th></tr></thead><tbody>'
-            + r.data.map((x) => '<tr><td>' + esc(x.issue_time) + '</td><td>' + esc(x.customer_name) + '</td><td>' + esc(x.carrier) + '</td>'
-              + '<td class="num">' + x.quantity + '</td><td>' + esc(x.remark) + '</td><td>' + esc(x.created_by) + '</td>'
-              + '<td class="ops"><button class="mini" data-iedit="' + x.issue_id + '">编辑</button>'
-              + '<button class="mini danger" data-idel="' + x.issue_id + '">删除</button></td></tr>').join('') + '</tbody></table>'
-            + '<div data-rc-pager="iss"></div>';
-        }
-        box.innerHTML = html;
-        // 2026-11-29 分页标准化：统一公共分页组件
-        const issPager = box.querySelector('[data-rc-pager="iss"]');
-        if (issPager) ERP.renderPagination(issPager, {
-          page: sub.issue.page, pages, total: sub.issue.total, pageSize: st.pageSize,
-          onChange: (p, size) => {
-            sub.issue.page = p;
-            if (size !== st.pageSize) { st.pageSize = size; sub.issue.page = 1; }
-            loadIssues();
-          },
-        });
-        box.querySelectorAll('button[data-iedit]').forEach((b) => {
-          b.onclick = () => issueForm(r.data.find((x) => x.issue_id === Number(b.dataset.iedit)));
-        });
-        box.querySelectorAll('button[data-idel]').forEach((b) => {
-          b.onclick = () => delConfirm('该领用记录', BASE + '/issues/' + b.dataset.idel, () => { loadIssues(); loadStock(); });
-        });
-      } catch (e) { toast(e.message || '加载领用记录失败', 'error'); }
-    }
-
     async function loadStock() {
       const seq = nextSeq('cusStock');
       try {
@@ -1112,12 +1036,24 @@
         if (!r.data || !r.data.length) {
           html = emptyState('暂无库存数据', '暂无数据，请先录入客户充值或快递配置');
         } else {
-          html = '<table class="grid"><thead><tr><th>客户</th><th>快递</th><th class="num">累计充值单号</th><th class="num">累计领用单号</th><th class="num">剩余库存</th></tr></thead><tbody>'
+          html = '<table class="grid"><thead><tr><th>客户</th><th>快递</th><th class="num">累计充值单号</th><th class="num">累计领用单号</th><th class="num">剩余库存</th><th style="width:150px" class="ops-head">操作</th></tr></thead><tbody>'
             + r.data.map((x) => '<tr><td>' + esc(x.customer_name) + '</td><td>' + esc(x.carrier) + '</td>'
               + '<td class="num">' + x.total_recharge + '</td><td class="num">' + x.total_issued + '</td>'
-              + '<td class="num"' + (x.remaining < 0 ? ' style="color:#d9534f;font-weight:600"' : '') + '>' + x.remaining + '</td></tr>').join('') + '</tbody></table>';
+              + '<td class="num"' + (x.remaining < 0 ? ' style="color:#d9534f;font-weight:600"' : '') + '>' + x.remaining + '</td>'
+              + '<td class="ops"><button class="mini" data-iview="' + x.link_id + '" data-cname="' + esc(x.customer_name) + '" data-carrier="' + esc(x.carrier) + '">查看</button>'
+              + '<button class="mini primary" data-iadd="' + x.link_id + '" data-cname="' + esc(x.customer_name) + '" data-carrier="' + esc(x.carrier) + '" data-remaining="' + x.remaining + '">领用</button></td></tr>').join('') + '</tbody></table>';
         }
         box.innerHTML = html;
+        // 领用明细查看 / 新增领用（整合自原「面单领用记录」子 Tab）
+        box.querySelectorAll('button[data-iview]').forEach((b) => {
+          b.onclick = () => issueHistoryModal(Number(b.dataset.iview), b.dataset.cname, b.dataset.carrier);
+        });
+        box.querySelectorAll('button[data-iadd]').forEach((b) => {
+          b.onclick = () => issueForm(null, {
+            link_id: Number(b.dataset.iadd), customer_name: b.dataset.cname,
+            carrier: b.dataset.carrier, remaining: Number(b.dataset.remaining),
+          }, loadStock);
+        });
       } catch (e) { toast(e.message || '加载库存统计失败', 'error'); }
     }
 
@@ -2334,33 +2270,109 @@
   }
 
   // ============================================================
-  //  弹窗：面单领用
+  //  弹窗：面单领用（整合自原「面单领用记录」子 Tab，改为从库存行锁定客户+快递）
+  //  ctx: { link_id, customer_name, carrier, remaining } —— 新建时必传（锁定库存行）
+  //  issue: 编辑时传入已有领用记录；onSaved: 保存成功后的刷新回调（默认刷库存）
   // ============================================================
-  function issueForm(issue) {
-    const links = window.__rcLinks || [];
+  function issueForm(issue, ctx, onSaved) {
+    ctx = ctx || {};
+    const remaining = issue && issue.__remaining != null ? issue.__remaining : ctx.remaining;
+    const linkId = issue ? issue.link_id : ctx.link_id;
+    const cname = issue ? issue.customer_name : ctx.customer_name;
+    const carrier = issue ? issue.carrier : ctx.carrier;
+    const refresh = typeof onSaved === 'function' ? onSaved : loadStockFromModal;
+    const hint = (remaining != null)
+      ? '<div class="hint full" style="margin-bottom:6px">客户：<b>' + esc(cname || '') + '</b> · 快递：<b>' + esc(carrier || '') + '</b> · 当前剩余：<b style="color:#1890ff;font-size:15px">' + remaining + '</b> 个</div>'
+      : '';
     modal(issue ? '编辑面单领用' : '录入面单领用',
-      (issue ? '<div class="hint full">' + esc(issue.customer_name) + ' · ' + esc(issue.carrier) + '</div>'
-        : field('客户+快递 *', '<select id="f_link"><option value="">请选择</option>'
-          + links.map((l) => '<option value="' + l.link_id + '">' + esc(l.customer_name) + ' · ' + esc(l.carrier) + '</option>').join('') + '</select>'))
+      hint
       + field('领用时间 *', '<input id="f_time" type="datetime-local" value="' + (issue ? esc(String(issue.issue_time).replace(' ', 'T')) : nowLocal()) + '">')
       + field('领用单号数量 *', '<input id="f_qty" type="number" step="1" min="1" value="' + (issue ? issue.quantity : '') + '">')
+      + field('领用人 *', '<input id="f_issuedby" type="text" placeholder="请输入领用人姓名" value="' + (issue ? esc(issue.issued_by || '') : '') + '">')
       + field('备注', '<textarea id="f_remark">' + esc(issue ? issue.remark : '') + '</textarea>'),
       async (el) => {
         bindTimeBlur(el.querySelector('#f_time')); // ★ 时间框失焦归一（m05626）
         const qty = val(el, 'f_qty'); const time = normalizeTime(val(el, 'f_time'));
+        const issuedBy = val(el, 'f_issuedby');
         if (!(Number.isInteger(Number(qty)) && Number(qty) > 0)) throw new Error('领用数量必须为正整数');
+        if (!issuedBy) throw new Error('领用人必填');
+        if (remaining != null && Number(qty) > remaining) {
+          throw new Error('领用数量超过当前剩余库存（当前剩余 ' + remaining + ' 个）');
+        }
         if (!time) throw new Error('请填写领用时间');
         const tErr = timeCalendarError(time);
         if (tErr) throw new Error(tErr);
-        const body = { quantity: qty, issue_time: time, remark: val(el, 'f_remark') };
+        const body = { quantity: qty, issued_by: issuedBy, issue_time: time, remark: val(el, 'f_remark') };
         if (issue) await API.put(BASE + '/issues/' + issue.issue_id, body);
         else {
-          const lid = val(el, 'f_link'); if (!lid) throw new Error('请选择客户+快递');
-          body.link_id = lid;
+          if (!linkId) throw new Error('未锁定客户+快递，请从库存统计行点击「领用」');
+          body.link_id = linkId;
           await API.post(BASE + '/issues', body);
         }
-        activeRefresh(); toast('已保存');
+        toast('已保存');
+        if (refresh) refresh();
       });
+  }
+  // 弹窗保存后刷新库存表（模块根作用域，非 createCustomer 内部，供 issueForm 回调用）
+  function loadStockFromModal() {
+    const hostEl = window.__rcStockHost;
+    if (!hostEl) return;
+    const box = hostEl.querySelector('#cusStock');
+    if (!box) return;
+    // 触发库存面板的 loadStock：通过重新派发一次客户面板的刷新钩子
+    if (typeof window.__rcStockReload === 'function') window.__rcStockReload();
+  }
+
+  // ============================================================
+  //  弹窗：查看某客户+快递的历史领用记录（含时间范围筛选 + 编辑/删除）
+  // ============================================================
+  async function issueHistoryModal(linkId, customerName, carrier) {
+    const el = document.createElement('div');
+    el.className = 'modal-overlay';
+    el.innerHTML = '<div class="modal wide" style="width:auto;max-width:900px">'
+      + '<div class="modal-head"><span>📋 领用记录 · ' + esc(customerName || '') + ' · ' + esc(carrier || '') + '</span><button class="close" type="button">×</button></div>'
+      + '<div class="modal-body" style="display:block">'
+      + '<div class="rc-toolbar" style="margin-bottom:8px">'
+      + '<label>起始 <input id="hFrom" type="date"></label>'
+      + '<label>结束 <input id="hTo" type="date"></label>'
+      + '<button id="hQuery" class="ghost">查询</button><button id="hReset" class="ghost">重置</button>'
+      + '<button id="hExport" class="ghost">导出明细</button>'
+      + '</div>'
+      + '<div id="hList"></div>'
+      + '</div>'
+      + '<div class="modal-foot"><button class="close" type="button">关 闭</button></div></div>';
+    document.body.appendChild(el);
+    el.querySelectorAll('.close').forEach((b) => { b.onclick = () => el.remove(); });
+    const list = el.querySelector('#hList');
+    const draw = async () => {
+      const from = el.querySelector('#hFrom').value, to = el.querySelector('#hTo').value;
+      const p = buildParams({ link_id: linkId, pageSize: 200000,
+        dateFrom: from ? from + ' 00:00' : '', dateTo: to ? to + ' 23:59' : '' });
+      try {
+        const r = await API.get(BASE + '/issues?' + p.toString());
+        const rows = r.data || [];
+        list.innerHTML = rows.length
+          ? '<table class="grid"><thead><tr><th>领用时间</th><th class="num">领用数量</th><th>领用人</th><th>备注</th><th>录入人</th><th style="width:120px" class="ops-head">操作</th></tr></thead><tbody>'
+            + rows.map((x) => '<tr><td>' + esc(x.issue_time) + '</td><td class="num">' + x.quantity + '</td>'
+              + '<td>' + esc(x.issued_by || '') + '</td><td>' + esc(x.remark) + '</td><td>' + esc(x.created_by) + '</td>'
+              + '<td class="ops"><button class="mini" data-iedit="' + x.issue_id + '">编辑</button>'
+              + '<button class="mini danger" data-idel="' + x.issue_id + '">删除</button></td></tr>').join('') + '</tbody></table>'
+          : emptyState('该客户+快递暂无领用记录', '点击库存统计行的「领用」登记');
+        list.querySelectorAll('button[data-iedit]').forEach((b) => {
+          b.onclick = () => issueForm(rows.find((x) => x.issue_id === Number(b.dataset.iedit)), null, () => { draw(); loadStockFromModal(); });
+        });
+        list.querySelectorAll('button[data-idel]').forEach((b) => {
+          b.onclick = () => delConfirm('该领用记录', BASE + '/issues/' + b.dataset.idel, () => { draw(); loadStockFromModal(); });
+        });
+      } catch (e) { list.innerHTML = emptyState('加载领用记录失败', e.message || '请重试'); }
+    };
+    el.querySelector('#hQuery').onclick = draw;
+    el.querySelector('#hReset').onclick = () => { el.querySelector('#hFrom').value = ''; el.querySelector('#hTo').value = ''; draw(); };
+    el.querySelector('#hExport').onclick = () => doExport({
+      link_id: linkId,
+      dateFrom: el.querySelector('#hFrom').value, dateTo: el.querySelector('#hTo').value,
+    }, 'issues/export', '领用明细_' + (customerName || '') + '_' + (carrier || '') + '.xlsx');
+    await draw();
   }
 
   // ---------- 通用：删除确认 / 二次确认 / 大图查看 ----------

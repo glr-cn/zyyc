@@ -700,6 +700,8 @@ function createIssue(db, body, user) {
     if (!link) throw new Error('客户快递配置不存在或已停用');
     const qty = Number(body.quantity);
     if (!Number.isInteger(qty) || qty <= 0) throw new Error('领用单号数量必须为正整数');
+    const issuedBy = clean(body.issued_by);
+    if (!issuedBy) throw new Error('领用人必填');
     const t = parseTime(body.issue_time);
     // ★ 超额领用拦截（写事务内实时查询，串行化后不会击穿）
     const remaining = getRemaining(db, linkId);
@@ -707,10 +709,10 @@ function createIssue(db, body, user) {
       throw new Error('领用数量超过剩余库存（当前剩余 ' + remaining + ' 个，领用 ' + qty + ' 个）');
     }
     const info = db.prepare(`INSERT INTO ${TABLE_ISSUE}
-      (customer_id,link_id,customer_name,carrier,quantity,issue_time,remark,created_by,created_by_id)
-      VALUES (?,?,?,?,?,?,?,?,?)`)
+      (customer_id,link_id,customer_name,carrier,quantity,issue_time,issued_by,remark,created_by,created_by_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`)
       .run(link.customer_id, linkId, link.customer_name, link.carrier, qty, t,
-        clean(body.remark), operatorName({ user }), user.user_id);
+        issuedBy, clean(body.remark), operatorName({ user }), user.user_id);
     return { issue_id: Number(info.lastInsertRowid), remaining_after: remaining - qty };
   });
 }
@@ -720,15 +722,17 @@ function updateIssue(db, id, body) {
     if (!old) { const e = new Error('领用记录不存在'); e.code = 404; throw e; }
     const qty = Number(body.quantity);
     if (!Number.isInteger(qty) || qty <= 0) throw new Error('领用单号数量必须为正整数');
+    const issuedBy = clean(body.issued_by);
+    if (!issuedBy) throw new Error('领用人必填');
     const t = parseTime(body.issue_time);
     // 编辑同样不允许扣成负数：可用上限 = 当前剩余 + 本条原领用数量（写事务内串行）
     const available = getRemaining(db, old.link_id) + Number(old.quantity);
     if (qty > available) {
       throw new Error('领用数量超过可用库存（当前可领用 ' + available + ' 个，改为 ' + qty + ' 个）');
     }
-    db.prepare(`UPDATE ${TABLE_ISSUE} SET quantity=?,issue_time=?,remark=?,updated_at=datetime('now','localtime') WHERE issue_id=?`)
-      .run(qty, t, clean(body.remark), id);
-    return { before: old, after: { quantity: qty, issue_time: t } };
+    db.prepare(`UPDATE ${TABLE_ISSUE} SET quantity=?,issue_time=?,issued_by=?,remark=?,updated_at=datetime('now','localtime') WHERE issue_id=?`)
+      .run(qty, t, issuedBy, clean(body.remark), id);
+    return { before: old, after: { quantity: qty, issue_time: t, issued_by: issuedBy } };
   });
 }
 function markIssueDeleted(db, id) {

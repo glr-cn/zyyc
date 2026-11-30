@@ -405,9 +405,9 @@ router.get('/issues', (req, res) => {
 router.get('/issues/export', (req, res) => {
   try {
     const { rows } = svc.queryIssues(db, { ...req.query, page: 1, pageSize: 200000, _export: true });
-    const header = ['领用时间', '客户', '快递', '领用数量', '备注', '录入人', '创建时间'];
+    const header = ['领用时间', '客户', '快递', '领用数量', '领用人', '备注', '录入人', '创建时间'];
     const aoa = [header].concat(rows.map((r) => [
-      r.issue_time, r.customer_name, r.carrier, r.quantity, r.remark, r.created_by, r.created_at,
+      r.issue_time, r.customer_name, r.carrier, r.quantity, r.issued_by || '', r.remark, r.created_by, r.created_at,
     ]));
     const ws = xlsx.utils.aoa_to_sheet(aoa);
     ws['!cols'] = header.map((h) => ({ wch: Math.max(10, String(h).length * 2) }));
@@ -427,7 +427,7 @@ router.post('/issues', (req, res) => {
   try {
     const r = svc.createIssue(db, req.body, req.user);
     writeLog(req, { table: svc.TABLE_ISSUE, module: MODULE, action: 'create', targetId: r.issue_id,
-      after: { link_id: req.body.link_id, quantity: req.body.quantity } });
+      after: { link_id: req.body.link_id, quantity: req.body.quantity, issued_by: req.body.issued_by } });
     res.status(201).json({ ok: true, issue_id: r.issue_id, remaining_after: r.remaining_after });
   } catch (e) { return bizError(res, e); }
 });

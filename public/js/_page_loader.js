@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=254'; // 2026-11-30 → 中危三项：seqGuard 竞态拦截(全部加载函数)/loadBoundShops 恒1保护修复/express 强制 shop_id；单条录入与三处软删统一 withImmediateTx
+  const BUILD_VERSION = 'v=255'; // 2026-11-30 → 面单领用整合进库存统计：删独立子Tab/库存表加查看+领用操作列/新增issued_by领用人字段(幂等迁移+必填校验)/领用明细弹窗含时间筛选+编辑删除
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

@@ -104,7 +104,16 @@ async function main() {
   const l1 = await post('/api/recharge/links', { customer_id: 1, carrier: 'E2E申通', current_price: 1 });
   // 6. 客户充值（录单号 100 × 1 = 100）+ 领用
   await post('/api/recharge/records', { scope: 'customer', link_id: l1.link_id, waybill_count: 100, recharge_time: '2026-11-28 09:00' });
-  await post('/api/recharge/issues', { link_id: l1.link_id, quantity: 30, issue_time: '2026-11-28 10:00' });
+  await post('/api/recharge/issues', { link_id: l1.link_id, quantity: 30, issued_by: 'E2E领用人', issue_time: '2026-11-28 10:00' });
+  // 6a. 领用人必填校验 + 明细回读（GET /issues?link_id 支持弹窗按时间筛选）
+  const noIssuer = await fetch(base + '/api/recharge/issues', {
+    method: 'POST', headers: H,
+    body: JSON.stringify({ link_id: l1.link_id, quantity: 1, issue_time: '2026-11-28 10:05' }),
+  });
+  assert.equal(noIssuer.status, 400, '缺 issued_by → 400');
+  assert.match((await noIssuer.json()).error || '', /领用人必填/);
+  const issDetail = await get('/api/recharge/issues?link_id=' + l1.link_id);
+  assert.ok(issDetail.data.some((x) => x.issued_by === 'E2E领用人'), '领用人落库并可回读');
   const stock = await get('/api/recharge/stock');
   const s = stock.data.find((x) => x.link_id === l1.link_id);
   assert.equal(s.total_recharge, 100);
@@ -149,7 +158,7 @@ async function main() {
   const imgBytes = Buffer.from(await imgRes.arrayBuffer());
   assert.equal(imgBytes.slice(0, 8).toString('hex'), '89504e470d0a1a0a', '图片响应体必须是 PNG 魔数（非 JSON 序列化）');
   // 9. 超额领用拦截（剩余 70，领用 71 应 400）
-  const over = await postExpectFail('/api/recharge/issues', { link_id: l1.link_id, quantity: 71, issue_time: '2026-11-28 12:00' });
+  const over = await postExpectFail('/api/recharge/issues', { link_id: l1.link_id, quantity: 71, issued_by: 'E2E领用人', issue_time: '2026-11-28 12:00' });
   assert.match(over.error || over.message || '', /超过剩余库存/, '拦截文案');
   // 10. 软删除 + 回收站（删除领用记录后库存回升）
   await del('/api/recharge/issues/' + (await get('/api/recharge/issues?link_id=' + l1.link_id)).data[0].issue_id);

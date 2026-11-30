@@ -169,6 +169,42 @@ test('软删除迁移：老库补列幂等，默认 0 不影响历史数据', ()
   d.close();
 });
 
+test('领用人迁移：rc_label_issues.issued_by 幂等补列，历史默认空串', () => {
+  const d = freshDb();
+  require('../src/db/migrateRecharge').run(d);
+  // 模拟老库：删掉 issued_by 列（新版 schema 已含，这里回滚到旧形态）
+  d.exec('ALTER TABLE rc_label_issues DROP COLUMN issued_by');
+  const mig = require('../src/db/migrateRechargeIssuedBy');
+  const r1 = mig.run(d);
+  assert.deepEqual(r1.added, ['rc_label_issues.issued_by'], '补齐 issued_by 列');
+  const r2 = mig.run(d);
+  assert.equal(r2.added.length, 0, '重复执行无副作用');
+  const colInfo = d.prepare('PRAGMA table_info(rc_label_issues)').all().find((c) => c.name === 'issued_by');
+  assert.ok(colInfo, 'issued_by 列存在');
+  assert.equal(colInfo.dflt_value, "''", '历史数据默认空串');
+  d.close();
+});
+
+test('领用人必填：createIssue/updateIssue 缺 issued_by 抛错', () => {
+  const d = freshDb();
+  require('../src/db/migrateRecharge').run(d);
+  const svc = require('../src/services/recharge');
+  const user = { user_id: 1, display_name: 'admin' };
+  d.prepare('INSERT INTO rc_customer_carriers (customer_id,customer_name,carrier,current_price) VALUES (?,?,?,?)')
+    .run(1, '测试客户甲', '申通', 1);
+  const lid = d.prepare('SELECT link_id FROM rc_customer_carriers').get().link_id;
+  svc.createRecord(d, { scope: 'customer', link_id: lid, waybill_count: 10, recharge_time: '2026-11-28 09:00' }, null, user);
+  // 缺 issued_by 必须被拦截
+  assert.throws(() => svc.createIssue(d, { link_id: lid, quantity: 1, issue_time: '2026-11-28 10:00' }, user), /领用人必填/);
+  // 带 issued_by 正常落库并可查
+  const r = svc.createIssue(d, { link_id: lid, quantity: 2, issued_by: '赵六', issue_time: '2026-11-28 10:01' }, user);
+  const row = d.prepare('SELECT issued_by FROM rc_label_issues WHERE issue_id=?').get(r.issue_id);
+  assert.equal(row.issued_by, '赵六', 'issued_by 正确落库');
+  // 编辑也必填
+  assert.throws(() => svc.updateIssue(d, r.issue_id, { quantity: 2, issue_time: '2026-11-28 10:01' }), /领用人必填/);
+  d.close();
+});
+
 test('事务串行化：BEGIN IMMEDIATE 包裹领用写入，重复 N 次零残留', () => {
   const d = freshDb();
   require('../src/db/migrateRecharge').run(d);
@@ -184,9 +220,9 @@ test('事务串行化：BEGIN IMMEDIATE 包裹领用写入，重复 N 次零残�
   const lid = d.prepare('SELECT link_id FROM rc_customer_carriers').get().link_id;
   const user = { user_id: 1, display_name: 'admin' };
   svc.createRecord(d, { scope: 'customer', link_id: lid, waybill_count: 1, recharge_time: '2026-11-28 09:00' }, null, user);
-  svc.createIssue(d, { link_id: lid, quantity: 1, issue_time: '2026-11-28 10:00' }, user);
+  svc.createIssue(d, { link_id: lid, quantity: 1, issued_by: '张三', issue_time: '2026-11-28 10:00' }, user);
   assert.equal(svc.getRemaining(d, lid), 0);
-  assert.throws(() => svc.createIssue(d, { link_id: lid, quantity: 1, issue_time: '2026-11-28 10:01' }, user), /超过剩余库存/);
+  assert.throws(() => svc.createIssue(d, { link_id: lid, quantity: 1, issued_by: '张三', issue_time: '2026-11-28 10:01' }, user), /超过剩余库存/);
   assert.equal(d.prepare('SELECT COUNT(*) c FROM rc_label_issues').get().c, 1, '被拦截的领用未落库（无半条残留）');
   d.close();
 });
@@ -286,7 +322,7 @@ test('超额领用拦截 + 软删记录不计入库存（service 层）', () => 
   const user = { user_id: 1, display_name: 'admin' };
   // 充值 100 个单号（单价 1 → 金额反算 100）
   svc.createRecord(d, { scope: 'customer', link_id: lid, waybill_count: 100, recharge_time: '2026-11-28 09:00' }, null, user);
-  const body = { link_id: lid, quantity: 101, issue_time: '2026-11-28 10:00' };
+  const body = { link_id: lid, quantity: 101, issued_by: '李四', issue_time: '2026-11-28 10:00' };
   assert.throws(() => svc.createIssue(d, body, user), /超过剩余库存/, '超额领用被拦截');
   const ok = svc.createIssue(d, { ...body, quantity: 40 }, user);
   assert.equal(ok.remaining_after, 60, '正常领用后剩余 60');
@@ -415,8 +451,8 @@ test('常规仓共享额度池（pool）：懒创建虚拟行 + 手填价回写�
   const plAfter = d.prepare(`SELECT current_price FROM rc_customer_carriers WHERE link_id=?`).get(pl.link_id);
   assert.equal(plAfter.current_price, 0.8, 'current_price 已回写');
   // ③ 库存/领用/超额拦截对虚拟行照常生效（零改动承诺）
-  svc.createIssue(d, { link_id: pl.link_id, quantity: 120, issue_time: '2026-11-28 10:00' }, user);
-  assert.throws(() => svc.createIssue(d, { link_id: pl.link_id, quantity: 31, issue_time: '2026-11-28 10:01' }, user),
+  svc.createIssue(d, { link_id: pl.link_id, quantity: 120, issued_by: '王五', issue_time: '2026-11-28 10:00' }, user);
+  assert.throws(() => svc.createIssue(d, { link_id: pl.link_id, quantity: 31, issued_by: '王五', issue_time: '2026-11-28 10:01' }, user),
     /超过剩余库存/, '150 充 - 120 领 = 30，超 1 个被拦截');
   // ④ pool=1 必须带 customer_id；不带 pool 时 link_id 必填
   assert.throws(() => svc.createRecord(d, { scope: 'customer', pool: '1',
