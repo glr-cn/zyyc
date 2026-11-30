@@ -84,7 +84,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=264'; // 2026-11-30 → 三组公摊升级(m07922)：库内/收货/后勤工时分别按单量占比(>100)分摊到发货组三列，单均成本=(发货+其他+三组公摊)×17÷单量；收货/库内/后勤组加⚠️已分摊Badge；导出同步三列
+  const BUILD_VERSION = 'v=265'; // 2026-11-30 → 导出Excel升级：按钮改下拉(导出汇总/导出详情按天拆分)；改走后端exceljs(前端SheetJS无法上字体色)支持环比红降绿升；新增GET /api/dashboard/export?type=summary|detail
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

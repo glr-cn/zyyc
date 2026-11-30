@@ -12,6 +12,8 @@ const { warehouseExactLikeValue } = require('../utils/likeEscape');
 const round3 = require('../utils/round');
 // ★ 工时费率统一从 utils 引入（与 analytics.js 单一来源，杜绝漂移）
 const { RATE_NORMAL, calcRate } = require('../utils/workhourRate');
+// ★ 看板 Excel 导出（exceljs）：前端 SheetJS 无法设置字体色，环比红绿着色必须走后端
+const { buildSummaryWorkbook, buildDetailWorkbook } = require('../services/dashboardExport');
 
 router.use(auth);
 
@@ -644,11 +646,7 @@ router.get('/summary', (req, res) => {
 
   const { cur, prev } = computePeriods(startDate, endDate, periodType);
 
-  const shipping  = buildShippingList({ req, warehouse, curStart: cur.start,  curEnd: cur.end,  prevStart: prev.start, prevEnd: prev.end });
-  const receiving = buildReceivingList({ req, warehouse, curStart: cur.start,  curEnd: cur.end,  prevStart: prev.start, prevEnd: prev.end });
-  const internal  = buildInternalList({ req, warehouse, curStart: cur.start,  curEnd: cur.end,  prevStart: prev.start, prevEnd: prev.end });
-  const returns   = buildReturnList({ req, warehouse, curStart: cur.start,  curEnd: cur.end,  prevStart: prev.start, prevEnd: prev.end });
-  const logistics = buildLogisticsList({ req, warehouse, curStart: cur.start,  curEnd: cur.end,  prevStart: prev.start, prevEnd: prev.end });
+  const lists = buildAllLists({ req, warehouse, curStart: cur.start, curEnd: cur.end, prevStart: prev.start, prevEnd: prev.end });
 
   res.json({
     warehouse,
@@ -657,12 +655,108 @@ router.get('/summary', (req, res) => {
     prevPeriodLabel: prev.label,
     curRange:  { start: cur.start,  end: cur.end },
     prevRange: { start: prev.start, end: prev.end },
-    shippingList: shipping,
-    receivingList: receiving,
-    internalList: internal,
-    returnList: returns,
-    logisticsList: logistics,
+    shippingList: lists.shippingList,
+    receivingList: lists.receivingList,
+    internalList: lists.internalList,
+    returnList: lists.returnList,
+    logisticsList: lists.logisticsList,
   });
+});
+
+// ========== 导出 Excel ==========
+// GET /api/dashboard/export?type=summary|detail&warehouse=xxx&startDate=xxx&endDate=xxx&periodType=day|week|month
+// · summary：与页面「导出汇总」逐列一致，环比列按正负着色（红降/绿升）
+// · detail ：按天拆分，最左侧加「日期」列，逐日列出各客户/项目明细，环比列同样着色
+function buildAllLists({ req, warehouse, curStart, curEnd, prevStart, prevEnd }) {
+  return {
+    shippingList:  buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEnd }),
+    receivingList: buildReceivingList({ req, warehouse, curStart, curEnd, prevStart, prevEnd }),
+    internalList:  buildInternalList({ req, warehouse, curStart, curEnd, prevStart, prevEnd }),
+    returnList:    buildReturnList({ req, warehouse, curStart, curEnd, prevStart, prevEnd }),
+    logisticsList: buildLogisticsList({ req, warehouse, curStart, curEnd, prevStart, prevEnd }),
+  };
+}
+
+// 从 req.query 解析并校验导出区间（与 /summary 完全一致的默认周期口径）
+function parseExportQuery(req) {
+  const warehouse  = (req.query.warehouse || '').trim();
+  const periodType = ['day', 'week', 'month'].includes(req.query.periodType) ? req.query.periodType : 'month';
+  const now = new Date();
+  let startDate = (req.query.startDate || '').trim();
+  let endDate   = (req.query.endDate   || '').trim();
+  if (!startDate || !endDate) {
+    if (periodType === 'day') { startDate = endDate = ymd(now); }
+    else if (periodType === 'week') {
+      const dayOffset = (now.getDay() + 6) % 7;
+      const mon = new Date(now); mon.setDate(now.getDate() - dayOffset);
+      const sun = new Date(mon); sun.setDate(mon.getDate() + 6);
+      startDate = ymd(mon); endDate = ymd(sun);
+    } else {
+      const first = new Date(now.getFullYear(), now.getMonth(), 1);
+      const last  = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+      startDate = ymd(first); endDate = ymd(last);
+    }
+  }
+  return { warehouse, periodType, startDate, endDate };
+}
+
+function enumerateDays(startDate, endDate) {
+  const days = [];
+  const d = new Date(startDate + 'T00:00:00');
+  const e = new Date(endDate + 'T00:00:00');
+  // 防呆：最多 366 天，避免恶意超长区间拖垮服务
+  let guard = 0;
+  while (d <= e && guard++ < 366) {
+    days.push(ymd(d));
+    d.setDate(d.getDate() + 1);
+  }
+  return days;
+}
+
+router.get('/export', async (req, res) => {
+  try {
+    const type = req.query.type === 'detail' ? 'detail' : 'summary';
+    const { warehouse, periodType, startDate, endDate } = parseExportQuery(req);
+    const { cur, prev } = computePeriods(startDate, endDate, periodType);
+    const isReturn = warehouse === '退货仓';
+    let buf;
+    let suffix;
+
+    if (type === 'detail') {
+      // 逐日：每天用「当日 vs 前一日」算环比，复用全部 5 组 builder（含三组公摊分摊口径）
+      const days = enumerateDays(startDate, endDate);
+      const dayLists = days.map((date) => {
+        const { prev } = computePeriods(date, date, 'day');
+        return {
+          date,
+          lists: buildAllLists({
+            req, warehouse,
+            curStart: date, curEnd: date,
+            prevStart: prev.start, prevEnd: prev.end,
+          }),
+        };
+      });
+      buf = await buildDetailWorkbook({ warehouse, periodText: cur.label, dayLists, isReturnWarehouse: isReturn });
+      suffix = '经营看板_详情_' + startDate + '_' + endDate;
+    } else {
+      const lists = buildAllLists({
+        req, warehouse,
+        curStart: cur.start, curEnd: cur.end,
+        prevStart: prev.start, prevEnd: prev.end,
+      });
+      buf = await buildSummaryWorkbook({ warehouse, periodText: cur.label, lists, isReturnWarehouse: isReturn });
+      suffix = '经营看板_' + (cur.label || startDate);
+    }
+
+    const fname = encodeURIComponent('佐雍云仓数据中心_' + suffix + '.xlsx');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" + fname);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(buf);
+  } catch (e) {
+    if (res.headersSent) return;
+    res.status(500).json({ error: '导出 Excel 失败', detail: String(e && e.message || e) });
+  }
 });
 
 module.exports = router;

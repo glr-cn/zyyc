@@ -29,7 +29,13 @@ function dashboardPage(host) {
         <div class="db-filter-row">
           <div id="dbDatePicker" class="db-date-picker"></div>
           <button id="dbRefresh" class="primary">刷新</button>
-          <button id="dbExportXlsx" class="db-btn-ghost" title="导出当前看板为 Excel">导出 Excel</button>
+          <div class="db-export-wrap" id="dbExportWrap">
+            <button id="dbExportXlsx" class="db-btn-ghost" title="导出当前看板为 Excel">导出 Excel ▾</button>
+            <ul class="db-export-menu" id="dbExportMenu" hidden>
+              <li><button type="button" data-exp="summary">导出汇总</button></li>
+              <li><button type="button" data-exp="detail">导出详情（按天拆分）</button></li>
+            </ul>
+          </div>
           <button id="dbCopyImg" class="db-btn-ghost" title="复制看板为图片到剪贴板">复制为图片</button>
           <span id="dbPeriodLabel" class="db-period-label"></span>
         </div>
@@ -74,7 +80,27 @@ function dashboardPage(host) {
   });
 
   $('dbRefresh').addEventListener('click', load);
-  $('dbExportXlsx').addEventListener('click', exportExcel);
+  // 导出下拉：点触发按钮 toggle；菜单项分别走「导出汇总 / 导出详情」
+  $('dbExportXlsx').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const menu = $('dbExportMenu');
+    menu.hidden = !menu.hidden;
+  });
+  $('dbExportMenu').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-exp]');
+    if (!btn) return;
+    $('dbExportMenu').hidden = true;
+    if (btn.dataset.exp === 'detail') exportExcelDetail();
+    else exportExcel();
+  });
+  // 点击外部 / Esc 关闭（参考 DateRangePicker 的全局 mousedown 范式）
+  const _expOutside = (ev) => {
+    const wrap = $('dbExportWrap');
+    if (wrap && !wrap.contains(ev.target)) $('dbExportMenu').hidden = true;
+  };
+  document.addEventListener('mousedown', _expOutside);
+  const _expEsc = (ev) => { if (ev.key === 'Escape') $('dbExportMenu').hidden = true; };
+  document.addEventListener('keydown', _expEsc);
   $('dbCopyImg').addEventListener('click', copyImage);
 
   // 把 picker 当前值同步到 state（onChange 只会在用户真正操作时触发）
@@ -548,122 +574,43 @@ function dashboardPage(host) {
   }
 
   // ============ 导出 Excel ============
-  function wowStr(v) {
-    if (v == null) return '-';
-    const n = Number(v);
-    if (n === 0) return '0.00%';
-    return (n > 0 ? '↑ ' : '↓ ') + Math.abs(n).toFixed(2) + '%';
+  // ★ 2026-11-30 升级：改走后端 exceljs（前端 SheetJS 社区版无法设置字体色）。
+  //   「导出汇总」逐列等价旧逻辑；「导出详情」按天拆分；环比列红降绿升由后端上色。
+  function exportQuery(type) {
+    // 每次导出前同步 picker 当前值，保证拿到用户最新选择的周期/日期范围
+    syncFromPicker();
+    const q = '?type=' + encodeURIComponent(type)
+      + '&warehouse=' + encodeURIComponent(state.warehouse)
+      + '&periodType=' + encodeURIComponent(state.periodType)
+      + '&startDate=' + encodeURIComponent(state.startDate)
+      + '&endDate=' + encodeURIComponent(state.endDate);
+    return '/dashboard/export' + q;
   }
 
-  async function exportExcel() {
-    if (!state.data) { toast('请先刷新数据再导出', 'warn'); return; }
-    // ★ 懒加载 SheetJS：点导出时才拉取（首屏不加载 430KB 依赖）
-    if (!window.XLSX) {
-      if (!(window.ERP && window.ERP.ensureXlsx)) { toast('导出组件不可用，请刷新页面重试', 'err'); return; }
-      toast('正在加载导出组件…');
-      try {
-        await window.ERP.ensureXlsx();
-      } catch (e) {
-        toast('导出组件加载失败，请检查网络后重试', 'err');
-        return;
-      }
-      if (!window.XLSX) { toast('Excel 导出库未加载', 'err'); return; }
-    }
+  async function doExport(type) {
     const btn = $('dbExportXlsx');
+    const oldText = btn.textContent;
     btn.disabled = true; btn.textContent = '导出中…';
-
-    const d = state.data;
-    // ★ 序号列：与看板四表一致，固定首列，按当前顺序 1..N 编号
-    const shipHeader = ['序号','客户名称','本期单量','上期单量','单量环比','本期发货工时','上期发货工时','工时环比','本期时效','上期时效','时效环比','其他工时','公摊工时(库内)','公摊工时(收货)','公摊工时(后勤)','单均成本(元)'];
-    const recvHeader = ['序号','客户名称','本期箱数','上期箱数','箱数环比','本期收货工时','上期收货工时','工时环比','本期时效','上期时效','时效环比','其他工时','公摊工时','单箱成本(元)'];
-    const intHeader  = ['序号','项目名称','本期数量','上期数量','数量环比','本期工时','上期工时','工时环比','本期时效','上期时效','时效环比','其他工时','单均成本(元)'];
-    const logHeader  = ['序号','项目名称','工时单价(元/小时)','本期工时','上期工时','工时环比','发货总单量','后勤单均成本(元/单)'];
-
-    const periodText = curPeriodText();
-    const aoaSheet = (header, rows) => [
-      [`佐雍云仓数据中心 · 经营看板（${state.warehouse} · ${periodText}）`],
-      header,
-      ...rows,
-    ];
-
-    const aoaShip = aoaSheet(shipHeader, d.shippingList.map((o, i) => [
-      i + 1, o.customer_name || '', num0(o.cur_ship_qty), num0(o.prev_ship_qty), wowStr(o.ship_qty_wow),
-      num2(o.cur_main_hours), num2(o.prev_main_hours), wowStr(o.main_hours_wow),
-      o.cur_efficiency ? num2(o.cur_efficiency) : '-',
-      o.prev_efficiency ? num2(o.prev_efficiency) : '-', wowStr(o.efficiency_wow),
-      num2(o.cur_other_hours), num2(o.cur_shared_internal), num2(o.cur_shared_receiving), num2(o.cur_shared_logistics),
-      o.cur_unit_cost ? num3(o.cur_unit_cost) : '-',
-    ]));
-    const aoaRecv = aoaSheet(recvHeader, d.receivingList.map((o, i) => [
-      i + 1, o.customer_name || '', num0(o.cur_cartons), num0(o.prev_cartons), wowStr(o.cartons_wow),
-      num2(o.cur_main_hours), num2(o.prev_main_hours), wowStr(o.main_hours_wow),
-      o.cur_efficiency ? num2(o.cur_efficiency) : '-',
-      o.prev_efficiency ? num2(o.prev_efficiency) : '-', wowStr(o.efficiency_wow),
-      num2(o.cur_other_hours), num2(o.cur_shared_hours),
-      o.cur_doc_cost ? num3(o.cur_doc_cost) : '-',
-    ]));
-    const aoaInt = aoaSheet(intHeader, d.internalList.map((o, i) => [
-      i + 1, o.project || '', num0(o.cur_qty), num0(o.prev_qty), wowStr(o.qty_wow),
-      num2(o.cur_main_hours), num2(o.prev_main_hours), wowStr(o.main_hours_wow),
-      o.cur_efficiency ? num2(o.cur_efficiency) : '-',
-      o.prev_efficiency ? num2(o.prev_efficiency) : '-', wowStr(o.efficiency_wow),
-      num2(o.cur_other_hours),
-      o.cur_unit_cost ? num3(o.cur_unit_cost) : '-',
-    ]));
-    // ★ 退货仓：退货组导出（列与库内组一致）
-    const aoaRet = aoaSheet(intHeader, (d.returnList || []).map((o, i) => [
-      i + 1, o.project || '', num0(o.cur_qty), num0(o.prev_qty), wowStr(o.qty_wow),
-      num2(o.cur_main_hours), num2(o.prev_main_hours), wowStr(o.main_hours_wow),
-      o.cur_efficiency ? num2(o.cur_efficiency) : '-',
-      o.prev_efficiency ? num2(o.prev_efficiency) : '-', wowStr(o.efficiency_wow),
-      num2(o.cur_other_hours),
-      o.cur_unit_cost ? num3(o.cur_unit_cost) : '-',
-    ]));
-    // 后勤组：单均成本 = 行金额(单价×工时) / 发货组本期总单量（与页面同口径；总单量为 0 → '-'）
-    const logShipQty = (d.shippingList || []).reduce((s, o) => s + (Number(o.cur_ship_qty) || 0), 0);
-    const logAmt = (o) => (Number(o.cost_rate) || 0) * (Number(o.cur_total_hours) || 0);
-    const aoaLog = aoaSheet(logHeader, (d.logisticsList || []).map((o, i) => [
-      i + 1, o.project || '', num2(o.cost_rate),
-      num2(o.cur_total_hours), num2(o.prev_total_hours), wowStr(o.total_hours_wow),
-      num0(logShipQty),
-      logShipQty > 0 ? num3(logAmt(o) / logShipQty) : '-',
-    ]));
-
-    const wb = XLSX.utils.book_new();
-
-    // ★ 列宽/行高配置：客户/项目名完整展示(wch=25)，数值列紧凑(wch=12)
-    // XLSX 社区版不支持字体/底色/对齐，仅 !cols / !rows 可用
-    const fmtSheet = (aoa, name, nameColW, numColW) => {
-      // 第 1 列为序号(窄)，第 2 列为客户/项目名(宽)，其余数值列紧凑
-      const cols = aoa[1].map((_, i) => ({ wch: i === 0 ? 6 : i === 1 ? nameColW : numColW }));
-      const rows = [];
-      rows[0] = { hpt: 28 };  // 标题行（第 1 行）稍大
-      rows[1] = { hpt: 22 };  // 表头行紧凑
-      for (let r = 2; r < aoa.length; r++) rows[r] = { hpt: 18 }; // 数据行紧凑
-      const ws = XLSX.utils.aoa_to_sheet(aoa);
-      ws['!cols'] = cols;
-      ws['!rows'] = rows;
-      XLSX.utils.book_append_sheet(wb, ws, name);
-    };
-    // ★ 退货仓仅导出退货组；普通仓导出标准四组
-    if (state.warehouse === RETURN_WAREHOUSE) {
-      fmtSheet(aoaRet, '退货组', 25, 12);
-    } else {
-      fmtSheet(aoaShip, '发货组', 25, 12);
-      fmtSheet(aoaRecv, '收货组', 25, 12);
-      fmtSheet(aoaInt,  '库内组', 25, 12);
-      fmtSheet(aoaLog,  '后勤组', 20, 12);
+    try {
+      const label = type === 'detail' ? '详情' : '汇总';
+      await API.download(exportQuery(type), '佐雍云仓数据中心_经营看板_' + label + '.xlsx');
+      toast('Excel（' + label + '）已导出', 'ok');
+    } catch (e) {
+      toast('导出失败：' + ((e && e.message) || '请稍后重试'), 'err');
+    } finally {
+      btn.disabled = false; btn.textContent = oldText;
     }
-    // ★ 2026-11-24：导出文件名统一带时间戳 YYMMDDHHMMSS（12位，精确到秒）
-    const _stamp = (window.ERP && ERP.stamp) ? ERP.stamp() : (function () {
-      const d = new Date(), p = (n) => String(n).padStart(2, '0');
-      return String(d.getFullYear()).slice(-2) + p(d.getMonth() + 1) + p(d.getDate()) + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
-    })();
-    XLSX.writeFile(wb, '佐雍云仓数据中心_经营看板_' + (periodText || _todayIso).replace(/[\\/:*?"<>|~ ]/g, '_') + '_' + _stamp + '.xlsx');
-
-    btn.disabled = false; btn.textContent = '导出 Excel';
-    toast('Excel 已导出', 'ok');
   }
+
+  // 导出汇总（沿用现有口径，结构不变；仅改由后端生成以支持环比着色）
+  async function exportExcel() { return doExport('summary'); }
+
+  // 导出详情（按天拆分：范围内每一天、各客户/项目明细，最左侧加日期列）
+  async function exportExcelDetail() {
+    if (!state.startDate || !state.endDate) { toast('请先选择日期范围再导出', 'warn'); return; }
+    return doExport('detail');
+  }
+
 
   // ============ 复制为图片 ============
   // ★ 2026-11-23 Mac 修复：Safari 要求 clipboard.write() 在用户手势同步栈内发起；

@@ -111,8 +111,12 @@ test('看板退货组：退货仓 Tab 仅显示退货组（v124）', () => {
   assert.ok(src.includes("sectionHTML('return', '退货组')"), '退货组区块存在（退货仓用）');
   assert.ok(/sectionsHTMLFor\(warehouse\)/.test(src), '按仓动态分组');
   assert.ok(/safeRender\('return', renderReturn, r\.returnList\)/.test(src), 'load() 渲染 returnList');
-  assert.ok(src.includes('aoaRet'), '导出含退货组 sheet');
+  // 导出已改走后端 exceljs（前端不再有 aoaRet），由下方 service 断言覆盖
+  assert.ok(/data-exp="detail"/.test(src), '前端导出下拉含详情入口');
   // 后端 returnList 按仓统计
   const be = fs.readFileSync(path.join(__dirname, '..', 'src', 'routes', 'dashboard.js'), 'utf8');
-  assert.ok(be.includes('returnList: returns'), '后端 summary 返回 returnList');
+  // ★ 2026-11-30 导出升级：导出走后端 exceljs，退货组 sheet 由 service 生成，前端不再有 aoaRet
+  const svc = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'dashboardExport.js'), 'utf8');
+  assert.ok(svc.includes("name: '退货组'"), '导出 service 含退货组 sheet');
+  assert.ok(be.includes('isReturnWarehouse'), '后端导出按退货仓标记只输出退货组');
 });
