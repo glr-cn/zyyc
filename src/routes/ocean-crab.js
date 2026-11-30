@@ -221,6 +221,8 @@ router.post('/adjustments', menuGate('ocean_crab'), (req, res) => {
     }
     if (!Number.isInteger(qty) || qty <= 0) return res.status(400).json({ error: '数量必须为正整数' });
     if (!reason) return res.status(400).json({ error: '请填写调整原因' });
+    // ★ 自定义原因为自由文本，限长防止超长脏数据（合法落库，无枚举限制）
+    if (reason.length > 200) return res.status(400).json({ error: '调整原因不能超过 200 字' });
 
     // 盘亏不得大于当前账面可用（防止账面变负）
     const agg = db.prepare(

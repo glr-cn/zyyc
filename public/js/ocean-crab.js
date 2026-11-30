@@ -430,7 +430,8 @@
   // 交互三防线：① 两个互斥输入框（盘盈/盘亏）② 实时预览调整后账面可用
   //             ③ 提交前复述完整操作 + 原因必填 + 操作口令后端强校验
   // ============================================================================
-  const ADJ_REASONS = ['运输损耗', '入库差异', '盘点差异', '退货补入', '其他'];
+  // ★ 2026-11-30 业务精简：移除「运输损耗」「其他」，保留 入库差异/盘点差异/退货补入/其他（自定义）…
+  const ADJ_REASONS = ['入库差异', '盘点差异', '退货补入'];
   function openAdjustModal(info) {
     const { product_code, product_name, available, surplus, deficit, book_available } = info;
     const reasonOpts = ADJ_REASONS.map(r => '<option value="' + esc(r) + '">' + esc(r) + '</option>').join('') +
@@ -457,7 +458,7 @@
         '<div style="margin-bottom:12px;">' +
           '<label style="display:block;margin-bottom:4px;">调整原因 <span style="color:#f56c6c;">*</span></label>' +
           '<select id="ocAdjReason" style="width:100%;padding:6px 8px;border:1px solid #dcdfe6;border-radius:4px;">' + reasonOpts + '</select>' +
-          '<input type="text" id="ocAdjReasonCustom" placeholder="请输入自定义原因" ' +
+          '<input type="text" id="ocAdjReasonCustom" placeholder="请输入具体原因" ' +
             'style="display:none;width:100%;margin-top:6px;padding:6px 8px;border:1px solid #dcdfe6;border-radius:4px;">' +
         '</div>' +
         '<div id="ocAdjSummary" style="padding:10px 12px;background:#ecf5ff;border:1px solid #d9ecff;border-radius:4px;color:#606266;line-height:1.7;"></div>' +
@@ -555,8 +556,13 @@
       const c = calc();
       if (!c.type) { errEl.textContent = '请填写盘盈或盘亏数量（二选一）'; return; }
       if (c.after < 0) { errEl.textContent = '盘亏不能大于当前账面可用'; return; }
+      // ★ 选「其他（自定义）…」时，具体原因为必填
       let reason = reasonSel.value === '__custom__' ? reasonCustom.value.trim() : reasonSel.value;
-      if (!reason) { errEl.textContent = '请填写调整原因'; return; }
+      if (!reason) {
+        errEl.textContent = reasonSel.value === '__custom__' ? '请填写具体原因（必填）' : '请填写调整原因';
+        if (reasonSel.value === '__custom__') reasonCustom.focus();
+        return;
+      }
       // 盘亏：校验内联随机验证码（口令已移除）
       if (c.type === 'deficit') {
         if (!/^\d{4}$/.test(codeInput.value.trim()) || codeInput.value.trim() !== shownCode) {
@@ -615,17 +621,64 @@
           '</tbody></table>';
         // 绑定撤销按钮
         box.querySelectorAll('.oc-adj-del').forEach(b => {
-          b.onclick = () => revokeAdjust(Number(b.dataset.id));
+          b.onclick = () => {
+            const rec = rows.find(r => r.id === Number(b.dataset.id));
+            revokeAdjust(rec || { id: Number(b.dataset.id) });
+          };
         });
       } catch (e) {
         box.innerHTML = '<div style="color:#f56c6c;font-size:12px;text-align:center;padding:14px;">加载流水失败：' + esc(e.message || e) + '</div>';
       }
     }
 
-    async function revokeAdjust(id) {
-      if (!confirm('确认撤销这条盘盈/盘亏记录？撤销后账面可用将自动重算。')) return;
+    // ★ 删除流水二次确认：随机 4 位数字验证码（自建高层级弹窗，避免被 .erp-modal 遮挡）
+    function confirmRevoke(rec) {
+      return new Promise((resolve) => {
+        const code = String(Math.floor(1000 + Math.random() * 9000));
+        const desc = rec && rec.adjust_type
+          ? (rec.adjust_type === 'surplus' ? '盘盈 +' : '盘亏 −') + rec.qty + '（原因：' + esc(rec.reason || '-') + '）'
+          : '这条调整流水';
+        const ov = document.createElement('div');
+        ov.className = 'oc-adj-revoke-modal';
+        ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:100001;padding-left:calc(var(--sb-w, 200px) + 4px);box-sizing:border-box;';
+        ov.innerHTML =
+          '<div style="background:#fff;border-radius:8px;padding:20px;width:400px;max-width:94vw;box-shadow:0 12px 40px rgba(0,0,0,.3);">' +
+            '<div style="font-size:15px;font-weight:600;color:#303133;margin-bottom:12px;">撤销流水 · 随机数字验证</div>' +
+            '<p style="color:#606266;font-size:13px;line-height:1.7;margin:0 0 12px;">即将撤销：' + desc + '<br>撤销后账面可用将自动重算，请输入下方验证码确认。</p>' +
+            '<div style="background:#fdf6ec;border:1px solid #faecd8;border-radius:4px;padding:14px;text-align:center;margin-bottom:14px;">' +
+              '<div style="font-size:12px;color:#909399;margin-bottom:6px;">请输入下方 4 位验证码</div>' +
+              '<div style="font-size:28px;font-weight:bold;letter-spacing:12px;color:#e6a23c;font-family:monospace;">' + code + '</div>' +
+            '</div>' +
+            '<input type="text" id="ocRvCode" maxlength="4" inputmode="numeric" placeholder="输入4位验证码" ' +
+              'style="width:100%;padding:8px 10px;border:1px solid #dcdfe6;border-radius:4px;text-align:center;letter-spacing:4px;font-family:monospace;">' +
+            '<div id="ocRvErr" style="color:#f56c6c;font-size:12px;min-height:16px;margin-top:6px;"></div>' +
+            '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px;">' +
+              '<button class="st-btn ghost" type="button" id="ocRvCancel">取消</button>' +
+              '<button class="st-btn primary" type="button" id="ocRvOk">确认撤销</button>' +
+            '</div>' +
+          '</div>';
+        document.body.appendChild(ov);
+        const close = (v) => { ov.remove(); resolve(v); };
+        ov.querySelector('#ocRvCancel').onclick = () => close(false);
+        ov.addEventListener('click', (e) => { if (e.target === ov) close(false); });
+        const input = ov.querySelector('#ocRvCode');
+        const submit = () => {
+          const v = (input.value || '').trim();
+          if (!/^\d{4}$/.test(v)) { ov.querySelector('#ocRvErr').textContent = '请输入 4 位数字验证码'; return; }
+          if (v !== code) { ov.querySelector('#ocRvErr').textContent = '验证码错误，请重新输入'; input.select(); return; }
+          close(true);
+        };
+        ov.querySelector('#ocRvOk').onclick = submit;
+        input.onkeydown = (e) => { if (e.key === 'Enter') submit(); };
+        setTimeout(() => input.focus(), 0);
+      });
+    }
+
+    async function revokeAdjust(rec) {
+      const ok = await confirmRevoke(rec);
+      if (!ok) return;
       try {
-        const res = await window.API.del('/ocean-crab/adjustments/' + id);
+        const res = await window.API.del('/ocean-crab/adjustments/' + rec.id);
         toast('✅ 已撤销，账面可用 ' + res.book_available, 'success');
         // ★ 就地刷新汇总表数字（不重建库存弹窗，否则会连带销毁当前调整弹窗，
         //   无法连续撤销多条）。loadInventoryData 会刷新全局 invSummary。
