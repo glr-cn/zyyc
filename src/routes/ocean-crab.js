@@ -163,19 +163,107 @@ router.post('/inventory/batch-delete', menuGate('ocean_crab'), (req, res) => {
 });
 
 // GET /api/ocean-crab/inventory/summary — 库存汇总（按货物代码）
+// ★ 盘盈盘亏（2026-11-30）：账面可用 = available 卡行数 + 盘盈合计 - 盘亏合计
+//   盘盈/盘亏来自独立流水表 crab_card_adjustments，老 SKU 无记录 COALESCE→0
 router.get('/inventory/summary', menuGate('ocean_crab'), (req, res) => {
   try {
     const rows = db.prepare(
-      `SELECT product_code, product_name,
+      `SELECT inv.product_code, inv.product_name,
               COUNT(*) AS total,
-              SUM(CASE WHEN status='available' THEN 1 ELSE 0 END) AS available,
-              SUM(CASE WHEN status='assigned' THEN 1 ELSE 0 END) AS assigned,
-              SUM(CASE WHEN status='archived' THEN 1 ELSE 0 END) AS archived
-       FROM crab_card_inventory
-       GROUP BY product_code
-       ORDER BY product_code`
+              SUM(CASE WHEN inv.status='available' THEN 1 ELSE 0 END) AS available,
+              SUM(CASE WHEN inv.status='assigned' THEN 1 ELSE 0 END) AS assigned,
+              SUM(CASE WHEN inv.status='archived' THEN 1 ELSE 0 END) AS archived,
+              COALESCE(adj.surplus, 0) AS surplus,
+              COALESCE(adj.deficit, 0) AS deficit,
+              SUM(CASE WHEN inv.status='available' THEN 1 ELSE 0 END)
+                + COALESCE(adj.surplus, 0) - COALESCE(adj.deficit, 0) AS book_available
+       FROM crab_card_inventory inv
+       LEFT JOIN (
+         SELECT product_code,
+                SUM(CASE WHEN adjust_type='surplus' THEN qty ELSE 0 END) AS surplus,
+                SUM(CASE WHEN adjust_type='deficit' THEN qty ELSE 0 END) AS deficit
+         FROM crab_card_adjustments GROUP BY product_code
+       ) adj ON adj.product_code = inv.product_code
+       GROUP BY inv.product_code
+       ORDER BY inv.product_code`
     ).all();
     res.json({ rows });
+  } catch (e) { sendServerError(res, e); }
+});
+
+// GET /api/ocean-crab/adjustments?product_code=xxx — 查某 SKU 的盘盈盘亏流水（最近 100 条）
+router.get('/adjustments', menuGate('ocean_crab'), (req, res) => {
+  try {
+    const { product_code } = req.query;
+    let sql = 'SELECT * FROM crab_card_adjustments WHERE 1=1';
+    const params = [];
+    if (product_code) { sql += ' AND product_code=?'; params.push(product_code); }
+    sql += ' ORDER BY id DESC LIMIT 100';
+    const rows = db.prepare(sql).all(...params);
+    res.json({ rows });
+  } catch (e) { sendServerError(res, e); }
+});
+
+// POST /api/ocean-crab/adjustments — 提交盘盈/盘亏（纯账面记账，写独立流水表，不动实体卡行）
+// body: { product_code, product_name, adjust_type:'surplus'|'deficit', qty, reason }
+// ★ 2026-11-30 调整：移除操作口令校验（业务反馈繁琐）；防误触由前端随机验证码承担
+router.post('/adjustments', menuGate('ocean_crab'), (req, res) => {
+  try {
+    const b = req.body || {};
+    const product_code = String(b.product_code || '').trim();
+    const product_name = String(b.product_name || '').trim();
+    const adjust_type = String(b.adjust_type || '');
+    const qty = Number(b.qty);
+    const reason = String(b.reason || '').trim();
+    if (!product_code) return res.status(400).json({ error: '缺少货物代码' });
+    if (adjust_type !== 'surplus' && adjust_type !== 'deficit') {
+      return res.status(400).json({ error: '调整类型只能是盘盈或盘亏' });
+    }
+    if (!Number.isInteger(qty) || qty <= 0) return res.status(400).json({ error: '数量必须为正整数' });
+    if (!reason) return res.status(400).json({ error: '请填写调整原因' });
+
+    // 盘亏不得大于当前账面可用（防止账面变负）
+    const agg = db.prepare(
+      `SELECT COALESCE(SUM(CASE WHEN status='available' THEN 1 ELSE 0 END),0)
+             + COALESCE((SELECT SUM(CASE WHEN adjust_type='surplus' THEN qty ELSE -qty END)
+                         FROM crab_card_adjustments WHERE product_code=?),0) AS book_available
+       FROM crab_card_inventory WHERE product_code=?`
+    ).get(product_code, product_code);
+    const bookAvailable = agg ? agg.book_available : 0;
+    if (adjust_type === 'deficit' && qty > bookAvailable) {
+      return res.status(400).json({ error: `盘亏数量(${qty})不能大于当前账面可用(${bookAvailable})` });
+    }
+
+    db.prepare(
+      `INSERT INTO crab_card_adjustments (product_code, product_name, adjust_type, qty, reason, operator, operator_id)
+       VALUES (?,?,?,?,?,?,?)`
+    ).run(product_code, product_name, adjust_type, qty, reason,
+      req.user?.username || '', req.user?.user_id || null);
+
+    opLog(req, adjust_type === 'surplus' ? '盘盈' : '盘亏', product_code,
+      `${product_code} ${adjust_type==='surplus'?'+':'-'}${qty}，原因：${reason}，账面可用 ${bookAvailable}→${adjust_type==='surplus'?bookAvailable+qty:bookAvailable-qty}`);
+    res.json({ ok: true, book_available: adjust_type === 'surplus' ? bookAvailable + qty : bookAvailable - qty });
+  } catch (e) { sendServerError(res, e); }
+});
+
+// DELETE /api/ocean-crab/adjustments/:id — 撤销单条盘盈/盘亏流水
+// ★ 删除后该 SKU 的账面可用自动重算（少一条盘盈则减、少一条盘亏则加）
+router.delete('/adjustments/:id', menuGate('ocean_crab'), (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const row = db.prepare('SELECT * FROM crab_card_adjustments WHERE id=?').get(id);
+    if (!row) return res.status(404).json({ error: '流水不存在' });
+    db.prepare('DELETE FROM crab_card_adjustments WHERE id=?').run(id);
+    // 重算账面可用：available 卡行数 + 剩余盘盈 - 剩余盘亏
+    const agg = db.prepare(
+      `SELECT COALESCE(SUM(CASE WHEN status='available' THEN 1 ELSE 0 END),0)
+             + COALESCE((SELECT SUM(CASE WHEN adjust_type='surplus' THEN qty ELSE -qty END)
+                         FROM crab_card_adjustments WHERE product_code=?),0) AS book_available
+       FROM crab_card_inventory WHERE product_code=?`
+    ).get(row.product_code, row.product_code);
+    opLog(req, '撤销盘盈盘亏', row.product_code,
+      `撤销 ${row.adjust_type==='surplus'?'盘盈+':'盘亏-'}${row.qty}，原因：${row.reason}，账面可用=${agg ? agg.book_available : 0}`);
+    res.json({ ok: true, book_available: agg ? agg.book_available : 0 });
   } catch (e) { sendServerError(res, e); }
 });
 

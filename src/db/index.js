@@ -298,6 +298,8 @@ function runMigrations() {
     require('./migrateStocktakes').run(c, { verbose: true });
     // 海洋演义蟹卡：顶级直达主菜单 + 4 张业务表（独立新模块）
     require('./migrateCrabCards').run(c, { verbose: true });
+    // 蟹卡盘盈盘亏：独立流水表（SKU 级账面记账，可追溯可撤销）
+    require('./migrateCrabAdjustments').run(c, { verbose: true });
     // 2026-11-26：盘点单 / 西玛京东单 / 海洋演义蟹卡 顶级菜单 → 单据子菜单
     require('./migrateMoveToDocs').run(c, { verbose: true });
     // 2026-11-26：盘点单改名「盘点单（百世WMS）」+ 独立分组「盘点单管理」（与导入分析同级）

@@ -1,4 +1,4 @@
-﻿/* ============================================================
+/* ============================================================
    海洋演义蟹卡 — 前端页面（布局参考盘点单 stocktake.js）
    ============================================================ */
 (function () {
@@ -252,29 +252,45 @@
 
   function renderInventoryModal() {
     // 汇总表：按货物代码维度，每个代码一行，代码前有单选框可筛选下方明细
-    const summaryTable = '<table class="st-table crab-table" style="margin-bottom:12px;font-size:12px;">' +
+    // ★ 2026-11-30 盘盈盘亏：新增 序号 / 盘盈 / 盘亏 / 操作(编辑) 列
+    //   可用列显示"账面可用"= 原可用 + 盘盈 - 盘亏（CSS title 里给出拆解）
+    const summaryTable = '<table class="st-table crab-table" data-summary="1" style="margin-bottom:12px;font-size:12px;">' +
       '<thead><tr style="background:#f5f7fa;">' +
         '<th style="text-align:center;padding:6px 6px;border-bottom:2px solid #ebeef5;white-space:nowrap;width:32px;"></th>' +
+        '<th style="text-align:center;padding:6px 8px;border-bottom:2px solid #ebeef5;white-space:nowrap;width:44px;">序号</th>' +
         '<th style="text-align:left;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">货物代码</th>' +
         '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">总数</th>' +
         '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">可用</th>' +
+        '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;color:#67c23a;">盘盈</th>' +
+        '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;color:#f56c6c;">盘亏</th>' +
         '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">已分配</th>' +
         '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">已归档</th>' +
         '<th style="text-align:left;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">货物名称</th>' +
+        '<th style="text-align:center;padding:6px 10px;border-bottom:2px solid #ebeef5;white-space:nowrap;">操作</th>' +
       '</tr></thead><tbody>' +
       (invSummary.length === 0
-        ? '<tr><td colspan="7" style="text-align:center;padding:10px;color:#909399;">暂无库存</td></tr>'
-        : invSummary.map(s => {
-            const availColor = s.available > 0 ? '#67c23a' : '#f56c6c';
+        ? '<tr><td colspan="11" style="text-align:center;padding:10px;color:#909399;">暂无库存</td></tr>'
+        : invSummary.map((s, idx) => {
+            const bookAvail = Number(s.book_available != null ? s.book_available : s.available);
+            const availColor = bookAvail > 0 ? '#67c23a' : '#f56c6c';
             const checked = invSelectedCode === s.product_code ? ' checked' : '';
+            const surplus = Number(s.surplus || 0);
+            const deficit = Number(s.deficit || 0);
+            const tip = '原可用 ' + s.available + ' + 盘盈 ' + surplus + ' − 盘亏 ' + deficit + ' = 账面可用 ' + bookAvail;
             return '<tr style="border-bottom:1px solid #ebeef5; cursor:pointer;" data-code="' + esc(s.product_code) + '">' +
               '<td style="padding:6px 6px;text-align:center;white-space:nowrap;"><input type="radio" name="ocInvCodeSelect" value="' + esc(s.product_code) + '"' + checked + ' style="accent-color:#409eff;"></td>' +
+              '<td style="padding:6px 8px;text-align:center;white-space:nowrap;color:#909399;">' + (idx + 1) + '</td>' +
               '<td style="padding:6px 10px;white-space:nowrap;font-weight:500;">' + esc(s.product_code || '未分类') + '</td>' +
               '<td style="padding:6px 10px;text-align:center;white-space:nowrap;">' + s.total + '</td>' +
-              '<td style="padding:6px 10px;text-align:center;white-space:nowrap;color:' + availColor + ';">' + s.available + '</td>' +
+              '<td style="padding:6px 10px;text-align:center;white-space:nowrap;color:' + availColor + ';font-weight:600;" title="' + esc(tip) + '">' + bookAvail + '</td>' +
+              '<td style="padding:6px 10px;text-align:center;white-space:nowrap;color:#67c23a;">' + (surplus > 0 ? '+' + surplus : '0') + '</td>' +
+              '<td style="padding:6px 10px;text-align:center;white-space:nowrap;color:#f56c6c;">' + (deficit > 0 ? '−' + deficit : '0') + '</td>' +
               '<td style="padding:6px 10px;text-align:center;white-space:nowrap;">' + s.assigned + '</td>' +
               '<td style="padding:6px 10px;text-align:center;white-space:nowrap;">' + s.archived + '</td>' +
               '<td style="padding:6px 10px;white-space:nowrap;color:#606266;">' + esc(s.product_name || '-') + '</td>' +
+              '<td style="padding:6px 10px;text-align:center;white-space:nowrap;">' +
+                '<button class="st-btn small ghost oc-adj-edit" data-code="' + esc(s.product_code) + '" data-name="' + esc(s.product_name || '') + '" type="button">✏️ 编辑</button>' +
+              '</td>' +
             '</tr>';
           }).join('')) +
       '</tbody></table>';
@@ -318,7 +334,9 @@
       };
     });
     modal.querySelectorAll('tr[data-code]').forEach(tr => {
-      tr.onclick = () => {
+      tr.onclick = (e) => {
+        // ★ 点「编辑」按钮时不要触发行筛选
+        if (e.target.closest('.oc-adj-edit')) return;
         const code = tr.getAttribute('data-code');
         if (code === invSelectedCode) {
           invSelectedCode = '';  // 再点一次取消筛选
@@ -330,6 +348,23 @@
           r.checked = (r.value === invSelectedCode);
         });
         reloadInvList();
+      };
+    });
+    // ★ 盘盈盘亏「编辑」按钮：打开调整弹窗
+    modal.querySelectorAll('.oc-adj-edit').forEach(b => {
+      b.onclick = (e) => {
+        e.stopPropagation();
+        const code = b.getAttribute('data-code');
+        const name = b.getAttribute('data-name');
+        const s = invSummary.find(x => x.product_code === code) || {};
+        openAdjustModal({
+          product_code: code,
+          product_name: name,
+          available: s.available != null ? s.available : 0,
+          surplus: s.surplus != null ? s.surplus : 0,
+          deficit: s.deficit != null ? s.deficit : 0,
+          book_available: s.book_available != null ? s.book_available : (s.available || 0),
+        });
       };
     });
     const doSearch = async () => {
@@ -388,6 +423,250 @@
       };
     });
     reloadInvList();
+  }
+
+  // ============================================================================
+  // 盘盈盘亏调整弹窗（2026-11-30）
+  // 交互三防线：① 两个互斥输入框（盘盈/盘亏）② 实时预览调整后账面可用
+  //             ③ 提交前复述完整操作 + 原因必填 + 操作口令后端强校验
+  // ============================================================================
+  const ADJ_REASONS = ['运输损耗', '入库差异', '盘点差异', '退货补入', '其他'];
+  function openAdjustModal(info) {
+    const { product_code, product_name, available, surplus, deficit, book_available } = info;
+    const reasonOpts = ADJ_REASONS.map(r => '<option value="' + esc(r) + '">' + esc(r) + '</option>').join('') +
+      '<option value="__custom__">其他（自定义）…</option>';
+
+    const html =
+      '<div style="font-size:13px;color:#606266;line-height:1.8;">' +
+        '<p style="margin:0 0 12px;">货物代码：<b>' + esc(product_code) + '</b>　货物名称：' + esc(product_name || '-') + '</p>' +
+        '<div style="padding:10px 12px;background:#f5f7fa;border-radius:4px;margin-bottom:14px;">' +
+          '当前账面可用 <b style="color:#409eff;font-size:15px;" id="ocAdjBase">' + book_available + '</b>' +
+          ' <span id="ocAdjBreakdown" style="color:#909399;">（原可用 ' + available + ' + 盘盈 ' + surplus + ' − 盘亏 ' + deficit + '）</span>' +
+        '</div>' +
+        '<div style="display:flex;gap:12px;margin-bottom:10px;">' +
+          '<label style="flex:1;color:#67c23a;font-weight:500;">↑ 盘盈数量（实物多了）' +
+            '<input type="number" id="ocAdjSurplus" min="1" step="1" placeholder="填正数，如 5" ' +
+            'style="display:block;width:100%;margin-top:4px;padding:6px 8px;border:1px solid #dcdfe6;border-radius:4px;color:#67c23a;"></label>' +
+          '<label style="flex:1;color:#f56c6c;font-weight:500;">↓ 盘亏数量（实物少了）' +
+            '<input type="number" id="ocAdjDeficit" min="1" step="1" placeholder="填正数，如 3" ' +
+            'style="display:block;width:100%;margin-top:4px;padding:6px 8px;border:1px solid #dcdfe6;border-radius:4px;color:#f56c6c;"></label>' +
+        '</div>' +
+        '<div style="padding:10px 12px;background:#fdf6ec;border:1px solid #faecd8;border-radius:4px;margin-bottom:12px;">' +
+          '调整后账面可用：<b id="ocAdjPreview" style="font-size:16px;color:#409eff;">' + book_available + '</b>' +
+        '</div>' +
+        '<div style="margin-bottom:12px;">' +
+          '<label style="display:block;margin-bottom:4px;">调整原因 <span style="color:#f56c6c;">*</span></label>' +
+          '<select id="ocAdjReason" style="width:100%;padding:6px 8px;border:1px solid #dcdfe6;border-radius:4px;">' + reasonOpts + '</select>' +
+          '<input type="text" id="ocAdjReasonCustom" placeholder="请输入自定义原因" ' +
+            'style="display:none;width:100%;margin-top:6px;padding:6px 8px;border:1px solid #dcdfe6;border-radius:4px;">' +
+        '</div>' +
+        '<div id="ocAdjSummary" style="padding:10px 12px;background:#ecf5ff;border:1px solid #d9ecff;border-radius:4px;color:#606266;line-height:1.7;"></div>' +
+        // ★ 内联二次确认（不依赖全局 prompt，避免被 .erp-modal 高 z-index 遮挡）：
+        //   盘亏时显示随机 4 位验证码（防填反/误触）。2026-11-30 移除操作口令（业务反馈繁琐）
+        '<div id="ocAdjVerifyBox" style="display:none;margin-top:12px;padding:10px 12px;background:#fdf6ec;border:1px solid #faecd8;border-radius:4px;">' +
+          '<div style="font-size:12px;color:#8a6d3b;margin-bottom:6px;">盘亏二次确认 · 请输入下方 4 位验证码</div>' +
+          '<div id="ocAdjCode" style="font-size:26px;font-weight:bold;letter-spacing:12px;color:#e6a23c;font-family:monospace;text-align:center;margin-bottom:8px;">0000</div>' +
+          '<input type="text" id="ocAdjCodeInput" maxlength="4" inputmode="numeric" placeholder="输入4位验证码" ' +
+            'style="width:100%;padding:6px 8px;border:1px solid #dcdfe6;border-radius:4px;text-align:center;letter-spacing:4px;font-family:monospace;">' +
+        '</div>' +
+        '<div id="ocAdjErr" style="color:#f56c6c;font-size:12px;min-height:14px;margin-top:6px;"></div>' +
+        '<div style="margin-top:8px;display:flex;gap:8px;justify-content:flex-end;">' +
+          '<button class="st-btn ghost" type="button" id="ocAdjCancel">取消</button>' +
+          '<button class="st-btn primary" type="button" id="ocAdjSubmit">确认调整</button>' +
+        '</div>' +
+        // ★ 历史调整流水（2026-11-30）：每条后带 [撤销] 按钮，删除后账面可用自动重算
+        '<div style="margin-top:18px;border-top:1px solid #ebeef5;padding-top:14px;">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">' +
+            '<b style="color:#303133;font-size:13px;">历史调整流水</b>' +
+            '<button class="st-btn small ghost" type="button" id="ocAdjReloadFlow">🔄 刷新</button>' +
+          '</div>' +
+          '<div id="ocAdjFlowList" style="max-height:220px;overflow:auto;">' +
+            '<div style="color:#909399;font-size:12px;text-align:center;padding:12px;">加载中…</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    // ★ 独立堆叠弹窗：不能复用 openModal()（它会 closeModal() 清掉所有 .erp-modal，
+    //   连同父级「库存明细」弹窗一起销毁）。这里自建 overlay，仅移除自身。
+    const overlay = document.createElement('div');
+    overlay.className = 'erp-modal oc-adj-modal';
+    overlay.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;z-index:100000;padding-left:calc(var(--sb-w, 200px) + 4px);box-sizing:border-box;';
+    overlay.innerHTML = '<div style="background:#fff;border-radius:8px;padding:20px;width:620px;max-width:calc(100vw - var(--sb-w, 200px) - 32px);max-height:88vh;overflow:auto;position:relative;">' +
+      '<h3 style="margin:0 0 16px;color:#303133;">盘盈盘亏调整</h3>' + html + '</div>';
+    document.body.appendChild(overlay);
+    const modal = overlay;
+    const closeAdj = () => { overlay.remove(); };
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) closeAdj(); });
+    const $ = (id) => modal.querySelector('#' + id);
+    let base = Number(book_available);
+    const sIn = $('ocAdjSurplus'), dIn = $('ocAdjDeficit');
+    const reasonSel = $('ocAdjReason'), reasonCustom = $('ocAdjReasonCustom');
+    const preview = $('ocAdjPreview'), summary = $('ocAdjSummary');
+    const verifyBox = $('ocAdjVerifyBox'), codeEl = $('ocAdjCode'), codeInput = $('ocAdjCodeInput');
+    const errEl = $('ocAdjErr');
+    let shownCode = '';
+
+    // ① 两个输入框互斥：填一个自动清空另一个；盘亏时显示内联验证码
+    sIn.oninput = () => { if (Number(sIn.value) > 0) { dIn.value = ''; refreshVerify(); } update(); };
+    dIn.oninput = () => { if (Number(dIn.value) > 0) { sIn.value = ''; refreshVerify(); } update(); };
+    reasonSel.onchange = () => {
+      reasonCustom.style.display = reasonSel.value === '__custom__' ? 'block' : 'none';
+      update();
+    };
+    reasonCustom.oninput = update;
+
+    function refreshVerify() {
+      const c = calc();
+      if (c.type === 'deficit') {
+        shownCode = String(Math.floor(1000 + Math.random() * 9000));
+        codeEl.textContent = shownCode;
+        codeInput.value = '';
+        verifyBox.style.display = 'block';
+      } else {
+        verifyBox.style.display = 'none';
+        shownCode = '';
+      }
+    }
+
+    function calc() {
+      const s = Math.max(0, parseInt(sIn.value, 10) || 0);
+      const d = Math.max(0, parseInt(dIn.value, 10) || 0);
+      return { type: s > 0 ? 'surplus' : (d > 0 ? 'deficit' : ''), qty: s > 0 ? s : d, after: base + s - d };
+    }
+    function update() {
+      const c = calc();
+      preview.textContent = c.after;
+      preview.style.color = c.after < 0 ? '#f56c6c' : '#409eff';
+      if (!c.type) {
+        summary.innerHTML = '<span style="color:#909399;">请填写盘盈或盘亏数量（二选一），并选好原因。</span>';
+        return;
+      }
+      const reason = reasonSel.value === '__custom__'
+        ? (reasonCustom.value.trim() || '（未填写）') : reasonSel.value;
+      const verb = c.type === 'surplus' ? '盘盈 +' + c.qty : '盘亏 −' + c.qty;
+      const warn = c.after < 0 ? ' <b style="color:#f56c6c;">⚠️ 调整后为负，不允许提交！</b>' : '';
+      summary.innerHTML = '即将提交：货物代码 <b>' + esc(product_code) + '</b>　' + verb +
+        '　账面可用 <b>' + base + '</b> → <b style="color:#409eff;">' + c.after + '</b>　原因：' + esc(reason) + warn;
+    }
+
+    $('ocAdjCancel').onclick = closeAdj;
+    $('ocAdjSubmit').onclick = async () => {
+      errEl.textContent = '';
+      const c = calc();
+      if (!c.type) { errEl.textContent = '请填写盘盈或盘亏数量（二选一）'; return; }
+      if (c.after < 0) { errEl.textContent = '盘亏不能大于当前账面可用'; return; }
+      let reason = reasonSel.value === '__custom__' ? reasonCustom.value.trim() : reasonSel.value;
+      if (!reason) { errEl.textContent = '请填写调整原因'; return; }
+      // 盘亏：校验内联随机验证码（口令已移除）
+      if (c.type === 'deficit') {
+        if (!/^\d{4}$/.test(codeInput.value.trim()) || codeInput.value.trim() !== shownCode) {
+          errEl.textContent = '验证码错误，请重新输入 4 位验证码'; codeInput.select(); return;
+        }
+      }
+      try {
+        const res = await window.API.post('/ocean-crab/adjustments', {
+          product_code, product_name, adjust_type: c.type, qty: c.qty, reason,
+        });
+        toast('✅ 调整成功，账面可用 ' + res.book_available, 'success');
+        closeAdj();
+        // 盘盈/盘亏改变的是汇总表数据，必须重新拉 summary 并重建整个库存弹窗
+        // （reloadInvList 只刷新明细表，汇总表的 盘盈/盘亏/可用 列会陈旧）
+        await loadInventoryData({ status: invStatusFilter, keyword: invFilterCode, product_code: invSelectedCode, page: invPage });
+        renderInventoryModal();
+      } catch (e) {
+        errEl.textContent = '调整失败：' + (e.message || e);
+      }
+    };
+    // 回车键快捷提交
+    [sIn, dIn, codeInput].forEach(inp => {
+      inp.onkeydown = (e) => { if (e.key === 'Enter') $('ocAdjSubmit').click(); };
+    });
+
+    // ---------- 历史调整流水：加载 / 渲染 / 撤销 ----------
+    async function loadFlowList() {
+      const box = $('ocAdjFlowList');
+      try {
+        const res = await window.API.get('/ocean-crab/adjustments', { product_code });
+        const rows = res.rows || [];
+        if (!rows.length) {
+          box.innerHTML = '<div style="color:#909399;font-size:12px;text-align:center;padding:14px;">该 SKU 暂无调整流水</div>';
+          return;
+        }
+        box.innerHTML = '<table style="width:100%;border-collapse:collapse;font-size:12px;">' +
+          '<thead><tr style="background:#f5f7fa;color:#606266;">' +
+            '<th style="padding:6px 8px;text-align:left;">类型</th>' +
+            '<th style="padding:6px 8px;text-align:center;">数量</th>' +
+            '<th style="padding:6px 8px;text-align:left;">原因</th>' +
+            '<th style="padding:6px 8px;text-align:left;">操作人</th>' +
+            '<th style="padding:6px 8px;text-align:left;">时间</th>' +
+            '<th style="padding:6px 8px;text-align:center;">操作</th>' +
+          '</tr></thead><tbody>' +
+          rows.map(r => {
+            const isSurplus = r.adjust_type === 'surplus';
+            return '<tr style="border-bottom:1px solid #f0f2f5;">' +
+              '<td style="padding:6px 8px;color:' + (isSurplus ? '#67c23a' : '#f56c6c') + ';">' + (isSurplus ? '↑盘盈' : '↓盘亏') + '</td>' +
+              '<td style="padding:6px 8px;text-align:center;font-weight:600;">' + (isSurplus ? '+' : '−') + r.qty + '</td>' +
+              '<td style="padding:6px 8px;">' + esc(r.reason || '-') + '</td>' +
+              '<td style="padding:6px 8px;color:#909399;">' + esc(r.operator || '-') + '</td>' +
+              '<td style="padding:6px 8px;color:#909399;font-size:11px;">' + esc(r.created_at || '') + '</td>' +
+              '<td style="padding:6px 8px;text-align:center;"><button class="st-btn small ghost oc-adj-del" data-id="' + r.id + '" style="color:#f56c6c;">撤销</button></td>' +
+            '</tr>';
+          }).join('') +
+          '</tbody></table>';
+        // 绑定撤销按钮
+        box.querySelectorAll('.oc-adj-del').forEach(b => {
+          b.onclick = () => revokeAdjust(Number(b.dataset.id));
+        });
+      } catch (e) {
+        box.innerHTML = '<div style="color:#f56c6c;font-size:12px;text-align:center;padding:14px;">加载流水失败：' + esc(e.message || e) + '</div>';
+      }
+    }
+
+    async function revokeAdjust(id) {
+      if (!confirm('确认撤销这条盘盈/盘亏记录？撤销后账面可用将自动重算。')) return;
+      try {
+        const res = await window.API.del('/ocean-crab/adjustments/' + id);
+        toast('✅ 已撤销，账面可用 ' + res.book_available, 'success');
+        // ★ 就地刷新汇总表数字（不重建库存弹窗，否则会连带销毁当前调整弹窗，
+        //   无法连续撤销多条）。loadInventoryData 会刷新全局 invSummary。
+        await loadInventoryData({ status: invStatusFilter, keyword: invFilterCode, product_code: invSelectedCode, page: invPage });
+        // 同步弹窗内 base 及显示文字
+        const s2 = (invSummary || []).find(x => x.product_code === product_code);
+        if (s2) {
+          base = Number(s2.book_available != null ? s2.book_available : s2.available);
+          const baseEl = $('ocAdjBase'); if (baseEl) baseEl.textContent = base;
+          const bdEl = $('ocAdjBreakdown');
+          if (bdEl) bdEl.textContent = '（原可用 ' + s2.available + ' + 盘盈 ' + (s2.surplus||0) + ' − 盘亏 ' + (s2.deficit||0) + '）';
+          update();
+        }
+        patchSummaryCells();
+        await loadFlowList();
+      } catch (e) {
+        toast('❌ 撤销失败：' + (e.message || e), 'error');
+      }
+    }
+
+    // 就地更新汇总表的 可用/盘盈/盘亏 三列（保持弹窗不关闭）
+    function patchSummaryCells() {
+      const table = document.querySelector('.erp-modal .crab-table[data-summary="1"]');
+      if (!table) return;
+      const s = (invSummary || []).find(x => x.product_code === product_code);
+      if (!s) return;
+      // 汇总表列顺序：0 radio / 1 序号 / 2 货物代码 / 3 总数 / 4 可用 / 5 盘盈 / 6 盘亏 / 7 已分配 / 8 已归档 / 9 名称 / 10 操作
+      const row = Array.from(table.querySelectorAll('tbody tr')).find(tr => tr.getAttribute('data-code') === product_code);
+      if (!row) return;
+      const tds = row.querySelectorAll('td');
+      const bookAvail = Number(s.book_available != null ? s.book_available : s.available);
+      const surplus = Number(s.surplus || 0), deficit = Number(s.deficit || 0);
+      if (tds[4]) { tds[4].textContent = bookAvail; tds[4].style.color = bookAvail > 0 ? '#67c23a' : '#f56c6c'; }
+      if (tds[5]) tds[5].textContent = surplus > 0 ? '+' + surplus : '0';
+      if (tds[6]) tds[6].textContent = deficit > 0 ? '−' + deficit : '0';
+    }
+
+    $('ocAdjReloadFlow').onclick = loadFlowList;
+    loadFlowList();
+    update();
+    setTimeout(() => sIn.focus(), 0);
   }
 
   // 重新加载并渲染当前页（搜索 / 筛选 / 翻页共用）
