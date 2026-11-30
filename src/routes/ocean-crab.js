@@ -38,12 +38,14 @@ function opLog(req, action, target = '', detail = '') {
 // 库存管理
 // ============================================================================
 
-// GET /api/ocean-crab/inventory?product_code=xxx&status=available&page=1&pageSize=20&keyword=xxx
+// GET /api/ocean-crab/inventory?product_code=xxx&status=available&page=1&pageSize=20&keyword=xxx&startDate=&endDate=
 // ★ 分页：默认 pageSize=20，前端打开弹窗时只拉 20 条，翻页时再请求下一页，提升大库存加载速度
 // 搜索 keyword 匹配卡号/货物代码/货物名称（后端做 LIKE，搜索范围覆盖全量数据）
+// ★ 入库时间范围（2026-11-30）：startDate/endDate 为 YYYY-MM-DD，过滤 created_at
+//   起始日 00:00:00、结束日 23:59:59；created_at 已是本地时间字符串，直接字符串比较即可
 router.get('/inventory', menuGate('ocean_crab'), (req, res) => {
   try {
-    const { product_code, status, keyword } = req.query;
+    const { product_code, status, keyword, startDate, endDate } = req.query;
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(500, Math.max(1, Number(req.query.pageSize) || 20));
     const offset = (page - 1) * pageSize;
@@ -57,6 +59,8 @@ router.get('/inventory', menuGate('ocean_crab'), (req, res) => {
       const k = `%${escLike(keyword)}%`;
       params.push(k, k, k);
     }
+    if (startDate) { base += ' AND created_at >= ?'; params.push(startDate + ' 00:00:00'); }
+    if (endDate) { base += ' AND created_at <= ?'; params.push(endDate + ' 23:59:59'); }
 
     const { cnt } = db.prepare(`SELECT COUNT(*) AS cnt ${base}`).get(...params);
     const rows = db.prepare(
@@ -71,7 +75,7 @@ router.get('/inventory', menuGate('ocean_crab'), (req, res) => {
 // ★ 按当前查询条件导出全量卡号（不受分页限制，一次拉全）
 router.get('/inventory/export', menuGate('ocean_crab'), async (req, res) => {
   try {
-    const { product_code, status, keyword } = req.query;
+    const { product_code, status, keyword, startDate, endDate } = req.query;
     let base = `FROM crab_card_inventory WHERE 1=1`;
     const params = [];
     if (product_code) { base += ' AND product_code=?'; params.push(product_code); }
@@ -81,6 +85,8 @@ router.get('/inventory/export', menuGate('ocean_crab'), async (req, res) => {
       const k = `%${escLike(keyword)}%`;
       params.push(k, k, k);
     }
+    if (startDate) { base += ' AND created_at >= ?'; params.push(startDate + ' 00:00:00'); }
+    if (endDate) { base += ' AND created_at <= ?'; params.push(endDate + ' 23:59:59'); }
     const rows = db.prepare(
       `SELECT card_no, product_code, product_name, status, created_at ${base} ORDER BY id ASC`
     ).all(...params);

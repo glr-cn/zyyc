@@ -216,8 +216,10 @@
   let invPage = 1;          // 当前页码
   let invPageSize = 20; // 每页条数（2026-11-29 分页标准化：支持条数下拉 20~1000）
   let invTotal = 0;         // 总条数（后端返回）
+  let invDateRange = null;  // 入库时间范围 {startDate,endDate}（null=不限）
+  let invDrp = null;        // 库存明细的 DateRangePicker 实例
 
-  // 拉取一页卡号：status=状态筛选, keyword=搜索, page=页码, product_code=代码筛选
+  // 拉取一页卡号：status=状态筛选, keyword=搜索, page=页码, product_code=代码筛选, 日期范围
   async function loadInventoryData(opts) {
     opts = opts || {};
     const params = new URLSearchParams();
@@ -226,6 +228,8 @@
     if (opts.status && opts.status !== 'all') params.set('status', opts.status);
     if (opts.keyword) params.set('keyword', opts.keyword);
     if (opts.product_code) params.set('product_code', opts.product_code);
+    if (opts.startDate) params.set('startDate', opts.startDate);
+    if (opts.endDate) params.set('endDate', opts.endDate);
     const res = await window.API.get('/ocean-crab/inventory?' + params.toString());
     inventoryList = res.rows;        // 当前页数据（20条）
     invTotal = res.total || 0;       // 全量总数
@@ -236,11 +240,12 @@
 
   async function openInventoryModal() {
     try {
-      // 打开弹窗时默认「仅可用」状态 + 第 1 页 + 未选代码
+      // 打开弹窗时默认「仅可用」状态 + 第 1 页 + 未选代码 + 不限日期
       invFilterCode = '';
       invSelectedCode = '';
       invStatusFilter = 'available';
       invPage = 1;
+      invDateRange = null;
       selectedInvIds.clear();
       await loadInventoryData({ status: invStatusFilter, keyword: '', product_code: '', page: 1 });
     } catch (e) {
@@ -315,16 +320,40 @@
       summaryTable +
       '<div style="margin-bottom:10px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">' +
         '<button id="ocInvExport" class="st-btn ghost" type="button" style="background:#e1f3d8;border-color:#a3d977;color:#529b2e;">⬇ 导出（按查询条件）</button>' +
-        '<button id="ocInvClear" class="st-btn ghost" type="button" style="background:#fef0f0;border-color:#fbc4c4;color:#f56c6c;">🗑 清空库存</button>' +
         '<span style="flex:1;"></span>' +
+        '<label style="font-size:13px;color:#606266;">入库时间：</label>' +
+        '<div id="ocInvDrpSlot" style="display:inline-block;"></div>' +
         '<label for="ocInvCode" style="font-size:13px;color:#606266;">搜索：</label>' +
-        '<input type="text" id="ocInvCode" class="st-input" placeholder="卡号/货物代码/名称" value="' + esc(invFilterCode) + '" style="padding:5px 8px; width:220px;">' +
+        '<input type="text" id="ocInvCode" class="st-input" placeholder="卡号/货物代码/名称" value="' + esc(invFilterCode) + '" style="padding:5px 8px; width:180px;">' +
         '<button id="ocInvSearch" class="st-btn" type="button">🔍 查询</button>' +
       '</div>' +
       '<div id="ocInvList" style="max-height:420px; overflow:auto;"></div>' +
       '<div id="ocInvPager" style="margin-top:10px; padding:8px 12px; background:#f5f7fa; border-radius:4px; display:flex; gap:12px; align-items:center; justify-content:center;"></div>';
 
     const modal = openModal('📦 蟹卡库存明细', body, true);
+    // ★ 让 DateRangePicker 日历浮层不被弹窗底部裁剪（与归档记录弹窗同款方案）
+    modal.style.overflow = 'visible';
+    modal.style.maxHeight = '94vh';
+
+    // ★ 入库时间范围选择器（与归档记录完全一致：今天/昨天快捷 + 日/周/月切换）
+    const drpSlot = modal.querySelector('#ocInvDrpSlot');
+    if (window.DateRangePicker && drpSlot) {
+      invDrp = new window.DateRangePicker({
+        mount: drpSlot,
+        mode: 'day',
+        startDate: '',
+        endDate: '',
+        onChange: (v) => {
+          invDateRange = (v.startDate && v.endDate) ? { startDate: v.startDate, endDate: v.endDate } : null;
+          invPage = 1;  // ★ 切换日期范围 → 重置第 1 页
+          selectedInvIds.clear();
+          reloadInvList();
+        },
+      });
+      const panel = drpSlot.querySelector('.drp-panel');
+      if (panel) panel.style.zIndex = '200';
+    }
+
     modal.querySelector('#ocInvFile').onchange = (e) => handleImportInventory(e.target.files[0], e.target);
     modal.querySelector('#ocInvTpl').onclick = downloadInventoryTemplate;
     // 汇总表代码筛选：点击行或 radio 均触发
@@ -370,6 +399,11 @@
     });
     const doSearch = async () => {
       invFilterCode = (modal.querySelector('#ocInvCode').value || '').trim();
+      // 读取日期组件当前值（点查询时也同步一次，防止组件值变化未触发 onChange）
+      if (invDrp) {
+        const v = invDrp.getValue();
+        invDateRange = (v.startDate && v.endDate) ? { startDate: v.startDate, endDate: v.endDate } : null;
+      }
       invPage = 1;  // 搜索 / 筛选变化时回到第 1 页
       selectedInvIds.clear();
       await reloadInvList();
@@ -377,43 +411,28 @@
     modal.querySelector('#ocInvSearch').onclick = doSearch;
     modal.querySelector('#ocInvCode').onkeydown = (e) => { if (e.key === 'Enter') doSearch(); };
     modal.querySelector('#ocInvRefresh').onclick = async () => {
-      invFilterCode = ''; invPage = 1;
+      invFilterCode = ''; invPage = 1; invDateRange = null;
       modal.querySelector('#ocInvCode').value = '';
+      if (invDrp) invDrp.setValue({ startDate: '', endDate: '', mode: 'day' }, true);
       await reloadInvList();
     };
-    modal.querySelector('#ocInvClose').onclick = closeModal;
+    modal.querySelector('#ocInvClose').onclick = () => {
+      if (invDrp && invDrp.destroy) invDrp.destroy();
+      invDrp = null;
+      closeModal();
+    };
     modal.querySelector('#ocInvExport').onclick = async () => {
       try {
         const p = new URLSearchParams();
         if (invStatusFilter && invStatusFilter !== 'all') p.set('status', invStatusFilter);
         if (invFilterCode) p.set('keyword', invFilterCode);
         if (invSelectedCode) p.set('product_code', invSelectedCode);
+        if (invDateRange) { p.set('startDate', invDateRange.startDate); p.set('endDate', invDateRange.endDate); }
         const url = '/ocean-crab/inventory/export' + (p.toString() ? '?' + p.toString() : '');
         toast('⏳ 正在导出，请稍候...', 'info');
         await window.API.download(url);
         toast('✅ 导出完成', 'success');
       } catch (e) { toast('导出失败：' + (e.message || e), 'error'); }
-    };
-    // 清空库存：随机4位数字验证码 + 操作口令（双重确认，后端强校验 opPassword）
-    modal.querySelector('#ocInvClear').onclick = async () => {
-      const codeOk = window.ERP && typeof window.ERP.promptNumericCode === 'function'
-        ? await window.ERP.promptNumericCode('清空全部库存明细 · 随机数字验证',
-            '⚠️ 此操作将清空所有"可用"状态的卡号，已分配/已归档的因有外键关联不可清空。请输入下方随机验证码确认。')
-        : confirm('⚠️ 确认清空全部可用卡号？此操作不可恢复。');
-      if (!codeOk) return;
-      const pwd = await askOpPwd('清空库存 · 口令确认');
-      if (!pwd) return;
-      try {
-        const res = await window.API.del('/ocean-crab/inventory/clear', { opPassword: pwd });
-        if (res.msg) { toast(res.msg, 'info'); return; }
-        toast('✅ 已清空 ' + res.deleted + ' 条可用卡号', 'success');
-        selectedInvIds.clear();
-        await reloadInvList();
-      } catch (e) {
-        const msg = e.message || '';
-        if (msg.includes('确认口令')) toast('❌ ' + msg, 'error');
-        else toast('❌ 清空失败：' + msg, 'error');
-      }
     };
     modal.querySelectorAll('input[name="ocInvStatus"]').forEach(r => {
       r.onchange = async () => {
@@ -726,7 +745,11 @@
   // 重新加载并渲染当前页（搜索 / 筛选 / 翻页共用）
   async function reloadInvList() {
     try {
-      await loadInventoryData({ status: invStatusFilter, keyword: invFilterCode, product_code: invSelectedCode, page: invPage });
+      await loadInventoryData({
+        status: invStatusFilter, keyword: invFilterCode, product_code: invSelectedCode,
+        startDate: invDateRange && invDateRange.startDate, endDate: invDateRange && invDateRange.endDate,
+        page: invPage,
+      });
       renderInvList();
       // 更新汇总表 radio 的选中状态（不重建整个 modal body）
       const radios = document.querySelectorAll('[name="ocInvCodeSelect"]');
