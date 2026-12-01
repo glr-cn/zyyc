@@ -85,7 +85,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=285'; // 2026-12-01 → 西玛京东单:城市后缀前置到清洗阶段生成 city 字段(地址末3字),打印标题直接读 city,旧会话迁移兜底
+  const BUILD_VERSION = 'v=286'; // 2026-12-01 → 西玛京东单:打印标题地址后缀最强兜底(现场抓取任意地址slice(-3))+console.log排查日志;同步升app.html壳版本v=106破缓存
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

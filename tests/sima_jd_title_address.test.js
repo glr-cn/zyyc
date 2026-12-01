@@ -1,9 +1,8 @@
 // 西玛京东单「拣货单表头城市后缀」回归：
 //  · 清洗阶段(Excel 导入 + cleanAndCalculate)就生成 city 字段 = 原始收货人地址末 3 字
-//  · 打印标题直接读取清洗数据的 city（打印环节不再 slice(-3)）
-//  · 地址为空 → city 为空 → 标题不显示后缀
-//  · 旧会话一次性迁移补 city；纯前端展示，不改导入模板列、不写库
-//  · 版本号 >= v=285 强制刷新浏览器缓存
+//  · 打印标题用最强兜底 titleAddressSuffix：现场扫描 rows/cleanedRows/rawRows/province 任意地址 slice(-3)
+//  · 地址为空 → 无后缀；纯前端展示，不改导入模板列、不写库
+//  · 版本号 >= v=286 强制刷新浏览器缓存（含 app.html 壳版本破缓存）
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -26,11 +25,11 @@ test('cleanAndCalculate 把 city 带进清洗数据 cleanedRows', () => {
     '后续行补写 city');
 });
 
-test('打印标题直接读 city 字段，打印环节不再 slice(-3)', () => {
-  assert.match(src, /function titleAddressSuffix\(rows\)/, '函数存在');
-  assert.match(src, /const c = clean\(r\.city\);[\s\S]{0,120}if \(c\) return c;/,
-    '优先直接返回清洗好的 city');
-  assert.match(src, /const addrSuffix = titleAddressSuffix\(rows\);/, 'buildPrintHtml 计算后缀');
+test('打印标题用最强兜底现场抓取任意地址 slice(-3) 并拼到标题', () => {
+  assert.match(src, /function titleAddressSuffix\(rows, fallbackLabel\)/, '函数存在(带兜底参数)');
+  assert.match(src, /return v\.slice\(-3\)/, '现场 slice(-3) 截取');
+  assert.match(src, /r\['收件人地址'\]|r\['收货地址'\]/, '兜底扫描中文地址列');
+  assert.match(src, /const addrSuffix = titleAddressSuffix\(rows, provinceLabel\)/, 'buildPrintHtml 计算后缀');
   assert.match(src, /class="title">\$\{esc\(provinceLabel \|\| ''\)\} \$\{label\}\$\{addrSuffix \? '（' \+ esc\(addrSuffix\) \+ '）' : ''\}/,
     'title 把后缀拼到标题右侧并括号包裹；addrSuffix 为空则不显示');
 });
@@ -49,5 +48,7 @@ test('纯前端展示：不改导入模板列、不写库', () => {
 test('版本号已提升以强制刷新浏览器缓存', () => {
   const m = loader.match(/const BUILD_VERSION = 'v=(\d+)'/);
   assert.ok(m, '存在 BUILD_VERSION');
-  assert.ok(Number(m[1]) >= 285, '版本号 >= v=285');
+  assert.ok(Number(m[1]) >= 286, '版本号 >= v=286');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public/app.html'), 'utf8');
+  assert.match(html, /_page_loader\.js\?v=106/, 'app.html 壳版本升到 v=106 破缓存');
 });

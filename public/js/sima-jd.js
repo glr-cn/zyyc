@@ -295,39 +295,67 @@
     });
   }
 
-  // ★ 打印表头地址后缀：直接读取清洗阶段算好的 city 字段（末 3 字）
-  //   打印环节不再做 slice(-3)，只取当前批次第一条有效数据的 city。
-  //   兼容旧会话：若清洗数据没有 city，才回退用 raw_province 现算一次。
-  function titleAddressSuffix(rows) {
+  // ★★ 打印表头地址后缀（2026-12-01 三次修复·最强兜底）★★
+  //   不再依赖清洗阶段传递的 city 字段——直接在打印渲染时现场抓取任意可用地址并 slice(-3)。
+  //   数据源优先级：当前打印批次 rows → cleanedRows → rawRows → province 全局变量。
+  //   字段优先级：city → receiver_address → raw_province → province → 中文地址列名。
+  function titleAddressSuffix(rows, fallbackLabel) {
     const clean = (v) => String(v == null ? '' : v).trim();
+    // 从一条记录里挖出任何可能是「地址/城市」的值
+    const pickAddr = (r) => {
+      if (!r || typeof r !== 'object') return '';
+      const candidates = [
+        r.city, r.receiver_address, r.raw_province, r.province,
+        r['收件人地址'], r['收货地址'], r['收件地址'], r.address, r.addr,
+      ];
+      for (const c of candidates) {
+        const v = clean(c);
+        if (v) return v;
+      }
+      return '';
+    };
+    const suffixOf = (addr) => {
+      const v = clean(addr);
+      if (!v) return '';
+      return v.slice(-3); // ★ 用户明确要求 String.slice(-3)
+    };
+    // 1) 当前打印批次
     if (rows && rows.length) {
       for (const r of rows) {
-        const c = clean(r.city);
-        if (c) return c;
-      }
-      // 旧会话兜底：清洗数据缺 city 时，从保留的原始地址现算一次
-      for (const r of rows) {
-        const addr = clean(r.receiver_address);
-        if (addr) return addr.slice(-3);
+        const addr = pickAddr(r);
+        if (addr) { const s = suffixOf(addr); if (s) return s; }
       }
     }
-    // 再兜底：从 rawRows 的 city / raw_province 取
-    for (const r of rawRows) {
-      const c = clean(r.city);
-      if (c) return c;
-      const addr = clean(r.raw_province);
-      if (addr) return addr.slice(-3);
+    // 2) 全局清洗数据
+    for (const r of (cleanedRows || [])) {
+      const addr = pickAddr(r);
+      if (addr) { const s = suffixOf(addr); if (s) return s; }
     }
+    // 3) 全局原始数据
+    for (const r of (rawRows || [])) {
+      const addr = pickAddr(r);
+      if (addr) { const s = suffixOf(addr); if (s) return s; }
+    }
+    // 4) province 全局变量兜底
+    if (province) { const s = suffixOf(province); if (s) return s; }
+    // 5) provinceLabel 兜底（归档打印时全局变量为空，标题左侧标签常是城市名）
+    if (fallbackLabel) { const s = suffixOf(fallbackLabel); if (s) return s; }
     return '';
   }
 
   // ---------- 打印 ----------
   function buildPrintHtml(rows, pickType, provinceLabel, sheetNo, printTime) {
+    // ★★ 排查日志：看清打印数据第一行到底有没有地址/city 字段
+    console.log('[sima打印] 打印数据第一行:', rows && rows[0]);
+    console.log('[sima打印] 打印行数:', rows && rows.length, 'pickType:', pickType, 'provinceLabel:', provinceLabel, 'sheetNo:', sheetNo);
     if (!rows.length) return '';
     const PAGE_SIZE = 50;
     const ROW_H_MM = 4.6;
     const label = pickType === 'whole' ? '整箱拣货单' : '拆零拣货单';
-    const addrSuffix = titleAddressSuffix(rows);
+    const addrSuffix = titleAddressSuffix(rows, provinceLabel);
+    // ★★ 排查日志：后缀函数返回值 + 数据源快照
+    console.log('[sima打印] 后缀返回值:', addrSuffix);
+    console.log('[sima打印] 数据源快照 cleanedRows[0]:', cleanedRows && cleanedRows[0], 'rawRows[0]:', rawRows && rawRows[0], 'province:', province);
     const sumAllocated = rows.reduce((s, r) => s + r.allocated, 0);
     const sumBoxes = rows.reduce((s, r) => s + r.whole_boxes, 0);
     const sumPartial = rows.reduce((s, r) => s + r.partial_qty, 0);
