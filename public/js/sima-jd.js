@@ -352,8 +352,14 @@
     console.log('[sima打印] 打印数据第一行:', rows && rows[0]);
     console.log('[sima打印] 打印行数:', rows && rows.length, 'pickType:', pickType, 'provinceLabel:', provinceLabel, 'sheetNo:', sheetNo);
     if (!rows.length) return '';
-    const PAGE_SIZE = 50;
-    const ROW_H_MM = 4.6;
+    // ★ 2026-12-01 用户要求：每页固定 40 行，不能超过；行高自适应填满 A4
+    const PAGE_SIZE = 40;
+    // 自适应行高：A4 297mm − @page 上下 margin(10+8) = 279mm 可用高度；
+    // 扣除标题/汇总行/表头/页脚固定占用（实测约 34mm），剩余均分给 40 行。
+    // ×0.97 安全余量抵消 Chrome 打印引擎 mm→物理像素约 2~3% 换算膨胀，防止溢出到第 41 行。
+    const AVAIL_BODY_MM = 279;
+    const FIXED_OVERHEAD_MM = 34;
+    const ROW_H_MM = Math.floor(((AVAIL_BODY_MM - FIXED_OVERHEAD_MM) / PAGE_SIZE) * 0.97 * 1000) / 1000;
     const label = pickType === 'whole' ? '整箱拣货单' : '拆零拣货单';
     const addrSuffix = titleAddressSuffix(rows, provinceLabel);
     // ★★ 排查日志：后缀函数返回值 + 数据源快照
