@@ -85,7 +85,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=288'; // 2026-12-01 → 西玛京东单:打印每页固定40行(硬上限不能超)+行高自适应按可用高度/40计算带0.97安全余量防溢出
+  const BUILD_VERSION = 'v=289'; // 2026-12-01 → 西玛京东单:行高预算计入页脚防溢出到第二页+拣货库位/货物代码字号加大2px并加粗
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {

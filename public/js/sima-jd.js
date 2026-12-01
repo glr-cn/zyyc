@@ -352,14 +352,21 @@
     console.log('[sima打印] 打印数据第一行:', rows && rows[0]);
     console.log('[sima打印] 打印行数:', rows && rows.length, 'pickType:', pickType, 'provinceLabel:', provinceLabel, 'sheetNo:', sheetNo);
     if (!rows.length) return '';
-    // ★ 2026-12-01 用户要求：每页固定 40 行，不能超过；行高自适应填满 A4
+    // ★ 2026-12-01 用户要求：每页固定 40 行（硬上限），行高自适应，且页脚必须与表格同页
+    //   上次页脚被挤到第二页的根因：算行高时漏算了每行 td 的上下边框(0.3mm×2=0.6mm)，
+    //   40 行累计多出约 24mm，把页脚顶出去了。这次把「标题/汇总/表头/页脚 + 每行边框」全部计入预算。
     const PAGE_SIZE = 40;
-    // 自适应行高：A4 297mm − @page 上下 margin(10+8) = 279mm 可用高度；
-    // 扣除标题/汇总行/表头/页脚固定占用（实测约 34mm），剩余均分给 40 行。
-    // ×0.97 安全余量抵消 Chrome 打印引擎 mm→物理像素约 2~3% 换算膨胀，防止溢出到第 41 行。
-    const AVAIL_BODY_MM = 279;
-    const FIXED_OVERHEAD_MM = 34;
-    const ROW_H_MM = Math.floor(((AVAIL_BODY_MM - FIXED_OVERHEAD_MM) / PAGE_SIZE) * 0.97 * 1000) / 1000;
+    const AVAIL_BODY_MM = 279;   // A4 297mm − @page 上10mm − 下8mm
+    const TITLE_MM = 13;         // .title：24px 字 + padding 2mm×2 + margin-bottom 2mm
+    const HEADER_MM = 6;         // .header-row：12px 汇总行 + margin-bottom 2mm
+    const THEAD_MM = 6;          // thead：height 5mm + 上下边框
+    const FOOTER_MM = 9;         // .ftr：height 5mm + margin-top 3mm + 余量（页脚必须留在本页）
+    const CELL_BORDER_MM = 0.6;  // 每行 td 上下边框各 0.3mm
+    const SAFETY = 0.94;         // Chrome 打印 mm→物理像素膨胀的安全系数
+    const FIXED_MM = TITLE_MM + HEADER_MM + THEAD_MM + FOOTER_MM;
+    // 每行的「总占高」= (可用高度 - 固定占用) / 40 × 安全系数；行高(line-height)再扣掉边框
+    const rowTotalMm = ((AVAIL_BODY_MM - FIXED_MM) / PAGE_SIZE) * SAFETY;
+    const ROW_H_MM = Math.floor((rowTotalMm - CELL_BORDER_MM) * 1000) / 1000;
     const label = pickType === 'whole' ? '整箱拣货单' : '拆零拣货单';
     const addrSuffix = titleAddressSuffix(rows, provinceLabel);
     // ★★ 排查日志：后缀函数返回值 + 数据源快照
@@ -378,7 +385,8 @@
     let pagesHtml = '';
     for (let p = 0; p < pages.length; p++) {
       const pageRows = pages[p];
-      const heads = ['序号', '拣货库位', '货物代码'];
+      // ★ 拣货库位、货物代码两列用 .em 类：字号加大(+2px)并加粗
+      const heads = ['序号', '<span class="em">拣货库位</span>', '<span class="em">货物代码</span>'];
       if (pickType === 'whole') heads.push('分配数', '箱规', '整箱数量');
       else heads.push('箱规', '拆零数量');
       heads.push('拣货确认', '货品名称');
@@ -389,8 +397,8 @@
         const stripeClass = idx % 2 === 0 ? '' : ' stripe';
         const cells = [
           (p * PAGE_SIZE + idx + 1),
-          esc(r.location),
-          esc(r.goods_code),
+          '<span class="em">' + esc(r.location) + '</span>',
+          '<span class="em">' + esc(r.goods_code) + '</span>',
         ];
         if (pickType === 'whole') {
           cells.push(numText(r.allocated), numText(r.box_qty), numText(r.whole_boxes));
@@ -441,6 +449,8 @@
   .print-tbl { width: 100%; border-collapse: collapse; font-size: 10px; }
   .print-tbl th, .print-tbl td { border: 0.3mm solid #000; padding: 0 1mm; text-align: center; vertical-align: middle; }
   .print-tbl th { font-weight: 700; background: #f0f0f0; height: 5mm; }
+  /* 拣货库位、货物代码：字号加大 2px(10px→12px)并加粗 */
+  .print-tbl .em { font-size: 12px; font-weight: 700; }
   .print-tbl tr.stripe td { background: #f3f6fb; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .ftr { position: relative; height: 5mm; font-size: 11px; font-weight: 700; margin-top: 3mm; }
   .ftr-person { position: absolute; left: 0; }
