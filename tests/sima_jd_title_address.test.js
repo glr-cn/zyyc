@@ -28,10 +28,19 @@ test('cleanAndCalculate 把 city 带进清洗数据 cleanedRows', () => {
 test('打印标题用最强兜底现场抓取任意地址 slice(-3) 并拼到标题', () => {
   assert.match(src, /function titleAddressSuffix\(rows, fallbackLabel\)/, '函数存在(带兜底参数)');
   assert.match(src, /return v\.slice\(-3\)/, '现场 slice(-3) 截取');
-  assert.match(src, /r\['收件人地址'\]|r\['收货地址'\]/, '兜底扫描中文地址列');
+  assert.match(src, /r\['收货人地址'\]|r\['收件人地址'\]|r\['收货地址'\]/, '兜底扫描中文地址列');
   assert.match(src, /const addrSuffix = titleAddressSuffix\(rows, provinceLabel\)/, 'buildPrintHtml 计算后缀');
-  assert.match(src, /class="title">\$\{esc\(provinceLabel \|\| ''\)\} \$\{label\}\$\{addrSuffix \? '（' \+ esc\(addrSuffix\) \+ '）' : ''\}/,
-    'title 把后缀拼到标题右侧并括号包裹；addrSuffix 为空则不显示');
+  assert.match(src, /class="title">\$\{esc\(\(provinceLabel && addrSuffix/,
+    'title 把后缀拼到标题右侧并括号包裹；城市前缀与后缀重复时去重；addrSuffix 为空则不显示');
+});
+
+test('★根因修复：Excel 真实表头「收货人地址」在 province 别名中，且排在宽泛「地址」之前', () => {
+  const m = src.match(/key: 'province',\s*label: '收件人地址',\s*aliases: \[([^\]]+)\]/);
+  assert.ok(m, '存在 province 列定义');
+  const aliases = m[1];
+  assert.ok(aliases.indexOf('收货人地址') !== -1, '别名必须包含 Excel 真实表头「收货人地址」');
+  assert.ok(aliases.indexOf('收货人地址') < aliases.indexOf("'地址'"),
+    '「收货人地址」必须排在宽泛「地址」之前，否则会被 L 列「面单图片地址」抢占');
 });
 
 test('旧会话一次性迁移补 city，确保肉眼可见', () => {
@@ -48,7 +57,7 @@ test('纯前端展示：不改导入模板列、不写库', () => {
 test('版本号已提升以强制刷新浏览器缓存', () => {
   const m = loader.match(/const BUILD_VERSION = 'v=(\d+)'/);
   assert.ok(m, '存在 BUILD_VERSION');
-  assert.ok(Number(m[1]) >= 286, '版本号 >= v=286');
+  assert.ok(Number(m[1]) >= 287, '版本号 >= v=287');
   const html = fs.readFileSync(path.join(__dirname, '..', 'public/app.html'), 'utf8');
-  assert.match(html, /_page_loader\.js\?v=106/, 'app.html 壳版本升到 v=106 破缓存');
+  assert.match(html, /_page_loader\.js\?v=107/, 'app.html 壳版本升到 v=107 破缓存');
 });

@@ -12,7 +12,9 @@
     { key: 'goods_name', label: '货品名称',   aliases: ['货品名称', '货物名称', '品名', '中文名称'] },
     { key: 'allocated',  label: '分配数',     aliases: ['分配数', '分配', '数量', 'qty', 'quantity'] },
     { key: 'box_qty',    label: '箱规',       aliases: ['箱规', '规格', '每箱', '每箱数量'] },
-    { key: 'province',   label: '收件人地址', aliases: ['收件人地址', '收货地址', '地址', '收件地址', 'province', '城市'] },
+    // 2026-12-01 修复：Excel 真实表头是「收货人地址」(O列)，旧别名缺它导致精确匹配失败、
+    // 被 L 列「面单图片地址」用宽泛的「地址」别名抢先命中 → 地址列读空。加入完整别名并置于前列。
+    { key: 'province',   label: '收件人地址', aliases: ['收货人地址', '收件人地址', '收货地址', '收件地址', '收件人详细地址', '收货人详细地址', '客户地址', '地址', 'province', '城市'] },
     { key: 'sheet_no',   label: '工单号',   aliases: ['工单号', '工作单号', '单号', '订单号', 'sheetno', 'sheet_no'] },
   ];
 
@@ -306,7 +308,8 @@
       if (!r || typeof r !== 'object') return '';
       const candidates = [
         r.city, r.receiver_address, r.raw_province, r.province,
-        r['收件人地址'], r['收货地址'], r['收件地址'], r.address, r.addr,
+        // 2026-12-01 补齐 Excel 真实表头名「收货人地址」，兼容旧会话里保留的原始列
+        r['收货人地址'], r['收件人地址'], r['收货地址'], r['收件地址'], r.address, r.addr,
       ];
       for (const c of candidates) {
         const v = clean(c);
@@ -398,7 +401,7 @@
 
       pagesHtml += `
         <div class="page">
-          <div class="title">${esc(provinceLabel || '')} ${label}${addrSuffix ? '（' + esc(addrSuffix) + '）' : ''}</div>
+          <div class="title">${esc((provinceLabel && addrSuffix && String(provinceLabel).slice(-3) === addrSuffix) ? '' : (provinceLabel || ''))} ${label}${addrSuffix ? '（' + esc(addrSuffix) + '）' : ''}</div>
           <div class="header-row">
             <div class="hdr-summary">
               行数 <b>${sumRows}</b>　件数 <b>${numText(sumAllocated)}</b>
