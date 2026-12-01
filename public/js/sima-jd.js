@@ -1,4 +1,4 @@
-﻿/* ============================================================
+/* ============================================================
    Sima-JD 拣货系统 — 西玛京东单拣货
    页面注入：window.ERP_PAGES.sima_jd = createPage()
    ============================================================ */
@@ -101,6 +101,18 @@
       filterType = d.filterType || 'whole';
       province = d.province || '';
       sheet_no = d.sheet_no || '';
+      // ★ 一次性迁移旧会话：补上清洗阶段新增的 city 字段（末 3 字），确保「肉眼可见后缀」
+      let migrated = false;
+      for (const r of rawRows) {
+        if (!r.city && r.raw_province) { r.city = r.raw_province.slice(-3); migrated = true; }
+      }
+      for (const r of cleanedRows) {
+        if (!r.city) {
+          const addr = String(r.receiver_address || '').trim();
+          if (addr) { r.city = addr.slice(-3); migrated = true; }
+        }
+      }
+      if (migrated) saveSession();
       return cleanedRows.length > 0;
     } catch (e) { return false; }
   }
@@ -201,10 +213,13 @@
         const box_qty = colMap.box_qty >= 0 ? toNum(row[colMap.box_qty]) : 0;
         const rawProvince = colMap.province >= 0 ? String(row[colMap.province] || '').trim() : '';
         const rawSheet = colMap.sheet_no >= 0 ? String(row[colMap.sheet_no] || '').trim() : '';
+        // ★ 2026-12-01 清洗阶段就计算城市后缀：原始「收货人地址」末 3 字，随清洗数据一起存入会话/归档
+        const city = rawProvince ? rawProvince.slice(-3) : '';
 
         rawRows.push({
           location, goods_code, goods_name, allocated, box_qty,
           raw_province: rawProvince, raw_sheet: rawSheet,
+          city: city,
         });
       }
 
@@ -238,11 +253,14 @@
           goods_name: r.goods_name,
           allocated: 0,
           box_qty: 0,
-          // ★ 保留原始收货人地址：打印表头按 String.slice(-3) 动态取最后 3 个字
+          // ★ 清洗数据明确带 city 字段：原始收货人地址末 3 字（如「四川省 成都市」→「成都市」）
+          city: r.city || (r.raw_province ? r.raw_province.slice(-3) : ''),
+          // 兼容上一版字段：保留原始地址全文
           receiver_address: r.raw_province || '',
         };
       }
       merged[key].allocated += r.allocated;
+      if (!merged[key].city && r.raw_province) merged[key].city = r.raw_province.slice(-3);
       if (!merged[key].receiver_address && r.raw_province) merged[key].receiver_address = r.raw_province;
       if (r.box_qty && !merged[key].box_qty) merged[key].box_qty = r.box_qty;
       if (r.goods_name && !merged[key].goods_name) merged[key].goods_name = r.goods_name;
@@ -277,23 +295,28 @@
     });
   }
 
-  // ★ 打印表头地址后缀：取当前打印批次第一条有效数据的原始收货人地址，截取最后 3 个字
-  //   e.g. "四川省 成都市" -> "成都市"。纯展示逻辑，不入库、不改导入模板。
+  // ★ 打印表头地址后缀：直接读取清洗阶段算好的 city 字段（末 3 字）
+  //   打印环节不再做 slice(-3)，只取当前批次第一条有效数据的 city。
+  //   兼容旧会话：若清洗数据没有 city，才回退用 raw_province 现算一次。
   function titleAddressSuffix(rows) {
-    const pick = (addr) => {
-      const s = String(addr == null ? '' : addr).trim();
-      return s ? s.slice(-3) : '';
-    };
+    const clean = (v) => String(v == null ? '' : v).trim();
     if (rows && rows.length) {
       for (const r of rows) {
-        const s = pick(r.receiver_address);
-        if (s) return s;
+        const c = clean(r.city);
+        if (c) return c;
+      }
+      // 旧会话兜底：清洗数据缺 city 时，从保留的原始地址现算一次
+      for (const r of rows) {
+        const addr = clean(r.receiver_address);
+        if (addr) return addr.slice(-3);
       }
     }
-    // 兼容旧 session（cleanedRows 里还没有 receiver_address 字段）：回退到 rawRows
+    // 再兜底：从 rawRows 的 city / raw_province 取
     for (const r of rawRows) {
-      const s = pick(r.raw_province);
-      if (s) return s;
+      const c = clean(r.city);
+      if (c) return c;
+      const addr = clean(r.raw_province);
+      if (addr) return addr.slice(-3);
     }
     return '';
   }

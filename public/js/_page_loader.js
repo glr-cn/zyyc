@@ -85,7 +85,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=284'; // 2026-12-01 → 西玛京东单:整箱/拆零拣货单标题旁动态显示当前批次收货人地址最后3字(String.slice(-3)),纯前端展示不改库/不改导入模板
+  const BUILD_VERSION = 'v=285'; // 2026-12-01 → 西玛京东单:城市后缀前置到清洗阶段生成 city 字段(地址末3字),打印标题直接读 city,旧会话迁移兜底
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {
