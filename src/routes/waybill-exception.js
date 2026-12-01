@@ -12,6 +12,7 @@ const { menuGate, readonlyGate } = require('../middleware/rbac');
 const { sendServerError } = require('../utils/errorResponse');
 const multer = require('multer');
 const svc = require('../services/waybillException');
+const flow = require('../services/waybillExceptionFlow');
 const { escLike } = require('../utils/likeEscape');
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
@@ -32,34 +33,83 @@ function nowStr() {
 // 静态路径（必须在 /:id 之前）
 // ============================================================================
 
-// GET /list —— 筛选/排序/分页；支持 role 视图（cs=客服 wh=仓库 rt=退货 all=全部）
+// ---------- 列表筛选条件公共构造（list / export / summary 复用） ----------
+function buildWhere(query) {
+  const { keyword, status, role, tab, sla, doneToday } = query;
+  let where = 'WHERE 1=1', params = [];
+  if (status) { where += ' AND status=?'; params.push(status); }
+  if (keyword) {
+    where += ` AND (waybill_no LIKE ? ESCAPE char(92) OR customer LIKE ? ESCAPE char(92)
+      OR warehouse LIKE ? ESCAPE char(92) OR carrier LIKE ? ESCAPE char(92)
+      OR inbound_no LIKE ? ESCAPE char(92) OR return_reg_no LIKE ? ESCAPE char(92)
+      OR reship_no LIKE ? ESCAPE char(92))`;
+    const k = `%${escLike(keyword)}%`;
+    params.push(k, k, k, k, k, k, k);
+  }
+  // 角色视图只控制「字段可编辑权限」，不再按 pending_wh 过滤记录：
+  // 新流程由显式状态驱动，客服需要看到自己登记的待核实单、以及处理中/已完结的单（填入库单号/补发单号闭环）。
+  // 旧版 `if (role === 'cs') where += ' AND pending_wh=1'` 会把 set_reason 置 pending_wh=0 的记录全部隐藏，
+  // 导致「导入/粘贴成功但列表为空」。记录范围统一由「报表 Tab（tab）+ SLA 卡片（sla）」筛选。
+  // 报表 Tab：tracking=持续跟踪（未完结），done=已完结
+  if (tab === 'tracking') {
+    where += ` AND (finished_at='' OR finished_at IS NULL)`;
+  } else if (tab === 'done') {
+    where += ` AND finished_at<>'' AND finished_at IS NOT NULL`;
+    if (doneToday === '1') where += ` AND substr(finished_at,1,10)=date('now','localtime')`;
+  }
+  // SLA 卡片过滤：warning=剩余≤24h未完结，overdue=超时未完结
+  if (sla === 'warning' || sla === 'overdue') {
+    const hours = sla === 'warning' ? 24 : 0;
+    if (sla === 'overdue') {
+      where += ` AND (finished_at='' OR finished_at IS NULL) AND sla_start_at<>''
+        AND datetime(sla_start_at, '+' || (CASE exception_reason WHEN '仓内拦截' THEN 72 WHEN '仓外拦截' THEN 168 WHEN '虚假路由' THEN 168 ELSE COALESCE(sla_days,0)*24 END) || ' hours') < datetime('now','localtime')`;
+    } else {
+      where += ` AND (finished_at='' OR finished_at IS NULL) AND sla_start_at<>''
+        AND datetime(sla_start_at, '+' || (CASE exception_reason WHEN '仓内拦截' THEN 72 WHEN '仓外拦截' THEN 168 WHEN '虚假路由' THEN 168 ELSE COALESCE(sla_days,0)*24 END) || ' hours') >= datetime('now','localtime')
+        AND datetime(sla_start_at, '+' || (CASE exception_reason WHEN '仓内拦截' THEN 72 WHEN '仓外拦截' THEN 168 WHEN '虚假路由' THEN 168 ELSE COALESCE(sla_days,0)*24 END) || ' hours') <= datetime('now','localtime','+24 hours')`;
+    }
+  }
+  return { where, params };
+}
+
+// GET /list —— 筛选/排序/分页；支持 tab/sla 卡片联动过滤
 router.get('/list', (req, res) => {
   try {
-    const { keyword, status, role } = req.query;
     const page = Math.max(1, Number(req.query.page) || 1);
-    const pageSize = Math.min(1000, Math.max(1, Number(req.query.pageSize) || 50));
+    const pageSize = Math.min(5000, Math.max(1, Number(req.query.pageSize) || 5000));
     const sort = String(req.query.sort || 'updated_at');
     const order = String(req.query.order || 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
-    const sortable = ['ship_time', 'customer', 'warehouse', 'carrier', 'waybill_no', 'inbound_no', 'status', 'updated_at', 'id'];
+    const sortable = ['ship_time', 'customer', 'warehouse', 'carrier', 'waybill_no', 'inbound_no', 'status',
+      'updated_at', 'id', 'registered_at', 'sla_start_at', 'finished_at', 'exception_type', 'exception_reason'];
     const sortCol = sortable.includes(sort) ? sort : 'updated_at';
-
-    let where = 'WHERE 1=1', params = [];
-    if (status) { where += ' AND status=?'; params.push(status); }
-    if (keyword) {
-      where += ` AND (waybill_no LIKE ? ESCAPE char(92) OR customer LIKE ? ESCAPE char(92)
-        OR warehouse LIKE ? ESCAPE char(92) OR carrier LIKE ? ESCAPE char(92)
-        OR inbound_no LIKE ? ESCAPE char(92) OR return_reg_no LIKE ? ESCAPE char(92))`;
-      const k = `%${escLike(keyword)}%`;
-      params.push(k, k, k, k, k, k);
-    }
-    if (role === 'cs') where += ' AND pending_wh=1'; // 客服视图：待仓库处理优先
+    const { where, params } = buildWhere(req.query);
 
     const { cnt } = db.prepare(`SELECT COUNT(*) AS cnt FROM waybill_exception ${where}`).get(...params);
     const rows = db.prepare(
       `SELECT * FROM waybill_exception ${where} ORDER BY ${sortCol} ${order}, id DESC LIMIT ? OFFSET ?`
     ).all(...params, pageSize, (page - 1) * pageSize);
-    res.json({ rows, total: cnt, page, pageSize });
+    const now = Date.now();
+    res.json({ rows: rows.map((r) => flow.withSla(r, now)), total: cnt, page, pageSize });
   } catch (e) { sendServerError(res, e); }
+});
+
+// GET /summary —— 4 张预警卡片数字（与 /list 同一 SLA 口径）
+router.get('/summary', (req, res) => {
+  try { res.json(flow.getSummary(db)); }
+  catch (e) { sendServerError(res, e); }
+});
+
+// POST /action —— 显式流转动作（register/set_reason/fill_inbound/fill_reship/return_register）
+router.post('/action', (req, res) => {
+  try {
+    const { waybill_no, action, payload, _role } = req.body || {};
+    const { operator, role: userRole } = actor(req);
+    // 与 batch-upsert 一致：前端视图角色（客服/仓库/退货）决定动作权限白名单
+    const role = String(_role || '').trim() || userRole;
+    if (!flow.PATCH_FIELDS[role]) return res.status(400).json({ error: '未知角色：' + role });
+    const r = flow.applyFlowAction(db, waybill_no, action, payload, { operator, role });
+    res.json({ ok: true, ...r });
+  } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
 // GET /poll —— 实时刷新：返回上次 since 之后有变更的记录（签名比对）
@@ -70,30 +120,21 @@ router.get('/poll', (req, res) => {
     const params = since ? [since] : [];
     const limit = 500;
     const rows = db.prepare(
-      `SELECT id, waybill_no, status, inbound_no, return_reg_no, return_sign_status, updated_at
-       FROM waybill_exception ${where} ORDER BY updated_at ASC LIMIT ?`
+      `SELECT * FROM waybill_exception ${where} ORDER BY updated_at ASC LIMIT ?`
     ).all(...params, limit);
     const maxUpdated = db.prepare('SELECT MAX(updated_at) AS m FROM waybill_exception').get().m || '';
-    res.json({ rows, since: maxUpdated });
+    const now = Date.now();
+    res.json({ rows: rows.map((r) => flow.withSla(r, now)), since: maxUpdated, summary: flow.getSummary(db, now) });
   } catch (e) { sendServerError(res, e); }
 });
 
 // GET /export —— 导出 Excel（当前筛选条件全量）
 router.get('/export', async (req, res) => {
   try {
-    const { keyword, status, role } = req.query;
-    let where = 'WHERE 1=1', params = [];
-    if (status) { where += ' AND status=?'; params.push(status); }
-    if (keyword) {
-      where += ` AND (waybill_no LIKE ? ESCAPE char(92) OR customer LIKE ? ESCAPE char(92)
-        OR warehouse LIKE ? ESCAPE char(92) OR carrier LIKE ? ESCAPE char(92)
-        OR inbound_no LIKE ? ESCAPE char(92) OR return_reg_no LIKE ? ESCAPE char(92))`;
-      const k = `%${escLike(keyword)}%`;
-      params.push(k, k, k, k, k, k);
-    }
-    if (role === 'cs') where += ' AND pending_wh=1';
+    const { where, params } = buildWhere(req.query);
     const rows = db.prepare(`SELECT * FROM waybill_exception ${where} ORDER BY id ASC`).all(...params);
-    const buf = await svc.buildExportBuffer(rows);
+    const now = Date.now();
+    const buf = await svc.buildExportBuffer(rows.map((r) => flow.withSla(r, now)));
     const d = new Date();
     const p = (n) => String(n).padStart(2, '0');
     const fname = `面单异常-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.xlsx`;
@@ -181,19 +222,15 @@ router.post('/warehouse-entry', (req, res) => {
 
 // POST /batch-upsert —— Excel 式批量粘贴录入（幂等；按快递单号合并，快递单号为空忽略）
 // 每行是一个对象；role 决定可写字段白名单。新行自动建，重复单号覆盖更新，绝不产生重复行。
+// 新流程：客服行带 exception_type → register；仓库行带 exception_reason → set_reason；
+//         客服行带 inbound_no → fill_inbound；带 reship_no → fill_reship；退货行 → return_register；
+//         其余按角色普通字段补丁写入（PATCH_FIELDS）。
 router.post('/batch-upsert', (req, res) => {
   try {
     const { rows: inputRows, role: roleName } = req.body || {};
     if (!Array.isArray(inputRows) || !inputRows.length) return res.status(400).json({ error: '无数据行' });
     const role = String(roleName || '').trim();
-    // 各角色可写字段（快递单号必填，作为唯一键）
-    const WRITABLE = {
-      '客服': ['ship_time', 'customer', 'warehouse', 'carrier', 'status'],
-      '仓库': ['customer', 'warehouse', 'carrier', 'inbound_no', 'remark'],
-      '退货': ['sign_status', 'sign_time', 'remark', 'return_sign_status'],
-    };
-    const writable = WRITABLE[role];
-    if (!writable) return res.status(400).json({ error: '未知角色：' + role });
+    if (!flow.PATCH_FIELDS[role]) return res.status(400).json({ error: '未知角色：' + role });
     const { operator } = actor(req);
     let created = 0, updated = 0, skipped = 0;
     const errors = [];
@@ -202,32 +239,40 @@ router.post('/batch-upsert', (req, res) => {
       const no = String((raw && raw.waybill_no) || '').trim();
       if (!no) { skipped++; continue; } // 快递单号为空 → 忽略该行
       try {
-        const existing = db.prepare('SELECT * FROM waybill_exception WHERE waybill_no=?').get(no);
-        const data = { waybill_no: no };
-        for (const f of writable) {
-          if (raw[f] != null) data[f] = String(raw[f]).trim();
+        const existing = db.prepare('SELECT status FROM waybill_exception WHERE waybill_no=?').get(no);
+        const payload = { waybill_no: no };
+        const patchKeys = flow.PATCH_FIELDS[role];
+        for (const f of patchKeys) {
+          if (raw[f] != null && String(raw[f]).trim()) payload[f] = String(raw[f]).trim();
         }
-        // 仓库录入：pending_wh=0（已登记）；新建默认状态仓内拦截
-        if (role === '仓库') {
-          data.pending_wh = 0;
-          if (!existing) data.status = '仓内拦截';
+        let action = null;
+        const reason = String(raw.exception_reason || '').trim();
+        const inbound = String(raw.inbound_no || '').trim();
+        const reship = String(raw.reship_no || '').trim();
+        const regNo = String(raw.return_reg_no || '').trim();
+        if (!existing && role === '客服' && payload.exception_type) {
+          action = 'register';
+        } else if (role === '仓库' && reason) {
+          action = 'set_reason'; payload.exception_reason = reason;
+        } else if (role === '客服' && inbound && ['仓内拦截处理中', '虚假路由处理中'].includes(existing && existing.status)) {
+          action = 'fill_inbound'; payload.inbound_no = inbound;
+        } else if (role === '客服' && reship && existing && existing.status === '虚假路由处理中') {
+          action = 'fill_reship'; payload.reship_no = reship;
+        } else if (role === '退货' && existing && existing.status === '仓外拦截处理中' && (regNo || payload.return_sign_status)) {
+          action = 'return_register'; payload.return_reg_no = regNo;
+          payload.return_sign_status = payload.return_sign_status || '待签收';
         }
-        // 客服导入：新建时才写状态（不覆盖人工状态）
-        if (role === '客服' && !existing && !data.status) data.status = '仓库发运';
 
-        // 退货：必须关联存在的「出仓拦截中」记录；已存在的更新签收信息
-        if (role === '退货') {
-          if (!existing) { skipped++; errors.push(no + '：未找到该快递单号'); continue; }
-          if (existing.status !== '出仓拦截中' && existing.status !== '退件签收') {
-            skipped++; errors.push(no + '：非出仓拦截中记录'); continue;
-          }
+        if (action) {
+          flow.applyFlowAction(db, no, action, payload, { operator, role });
+        } else {
+          // 无状态流转：幂等普通字段补丁（不写状态；新建仅客服可建，默认待仓库核实）
+          svc.upsert(db, { ...payload, ...(existing ? {} : { status: '待仓库核实' }) }, {
+            role, operator, action: 'batch_edit',
+            logFields: Object.keys(payload).filter((k) => k !== 'waybill_no'),
+          });
         }
-
-        const r = svc.upsert(db, data, {
-          role, operator, action: role === '仓库' ? 'warehouse_entry' : (role === '退货' ? 'return_register' : 'import'),
-          logFields: Object.keys(data).filter((k) => k !== 'waybill_no'),
-        });
-        if (r.created) created++; else updated++;
+        if (existing) updated++; else created++;
       } catch (e) {
         skipped++; errors.push(no + '：' + e.message);
       }
@@ -244,8 +289,8 @@ router.post('/batch-update', (req, res) => {
     if (!fields || typeof fields !== 'object') return res.status(400).json({ error: '无更新字段' });
     const roleName = String(role || '').trim();
     const allowedByRole = {
-      '客服': ['sign_time', 'sign_status', 'status', 'remark'],
-      '仓库': ['inbound_no', 'customer', 'warehouse', 'carrier', 'status', 'remark', 'pending_wh'],
+      '客服': ['sign_time', 'sign_status', 'exception_type', 'inbound_no', 'reship_no', 'remark'],
+      '仓库': ['customer', 'warehouse', 'carrier', 'exception_reason', 'remark', 'pending_wh'],
       '退货': ['return_reg_no', 'return_sign_status', 'sign_time', 'remark'],
     };
     const allowed = allowedByRole[roleName] || [];
@@ -337,8 +382,8 @@ router.put('/:id', (req, res) => {
     const fields = req.body || {};
     const roleName = String(fields._role || '').trim();
     const allowedByRole = {
-      '客服': ['sign_time', 'sign_status', 'status', 'remark', 'customer', 'warehouse', 'carrier'],
-      '仓库': ['inbound_no', 'customer', 'warehouse', 'carrier', 'status', 'remark', 'pending_wh'],
+      '客服': ['sign_time', 'sign_status', 'exception_type', 'inbound_no', 'reship_no', 'remark', 'customer', 'warehouse', 'carrier'],
+      '仓库': ['customer', 'warehouse', 'carrier', 'exception_reason', 'remark', 'pending_wh'],
       '退货': ['return_reg_no', 'return_sign_status', 'sign_time', 'remark'],
     };
     const allowed = allowedByRole[roleName] || [];

@@ -11,6 +11,8 @@
 // ============================================================================
 
 const FINGERPRINT_NAME = 'waybill_exception_module_20261130';
+// 2026-12-01：异常处理工作台 v2 —— 显式动作驱动状态机 + SLA + 留痕
+const V2_FINGERPRINT_NAME = 'waybill_exception_module_20261201_v2';
 
 const MAIN_SQL = `
 CREATE TABLE IF NOT EXISTS waybill_exception (
@@ -27,6 +29,13 @@ CREATE TABLE IF NOT EXISTS waybill_exception (
   return_reg_no    TEXT NOT NULL DEFAULT '',         -- 退件登记号（冗余展示）
   return_sign_status TEXT NOT NULL DEFAULT '',       -- 退件签收状态
   return_sign_time TEXT NOT NULL DEFAULT '',         -- 退件签收时间
+  exception_type   TEXT NOT NULL DEFAULT '',         -- 异常类型：未揽收/未中转（客服填）
+  exception_reason TEXT NOT NULL DEFAULT '',         -- 异常原因：仓内拦截/仓外拦截/虚假路由（仓库填）
+  registered_at    TEXT NOT NULL DEFAULT '',         -- 登记时间（客服录入时刻）
+  sla_start_at     TEXT NOT NULL DEFAULT '',         -- SLA 起算时刻（仓库定原因时刻）
+  sla_days         INTEGER NOT NULL DEFAULT 0,       -- 本次 SLA 天数：3/7
+  finished_at      TEXT NOT NULL DEFAULT '',         -- 完结时刻（填关联单号时刻）
+  reship_no        TEXT NOT NULL DEFAULT '',         -- 补发单号（虚假路由闭环）
   pending_wh       INTEGER NOT NULL DEFAULT 0,       -- 1=未匹配仓库登记，待仓库处理
   remark           TEXT NOT NULL DEFAULT '',         -- 备注
   operator         TEXT NOT NULL DEFAULT '',         -- 最后操作人
@@ -83,6 +92,74 @@ function markApplied(db) {
   ensureFingerprint(db);
   db.prepare("INSERT OR IGNORE INTO _erp_migrations (name, applied_at) VALUES (?, datetime('now','localtime'))")
     .run(FINGERPRINT_NAME);
+}
+function markAppliedV2(db) {
+  ensureFingerprint(db);
+  db.prepare("INSERT OR IGNORE INTO _erp_migrations (name, applied_at) VALUES (?, datetime('now','localtime'))")
+    .run(V2_FINGERPRINT_NAME);
+}
+function isV2Applied(db) {
+  ensureFingerprint(db);
+  return !!db.prepare('SELECT 1 FROM _erp_migrations WHERE name=?').get(V2_FINGERPRINT_NAME);
+}
+
+// v2 新增字段（全部幂等 ALTER TABLE，不重建表、不丢数据）
+const V2_COLUMNS = [
+  "exception_type   TEXT NOT NULL DEFAULT ''",
+  "exception_reason TEXT NOT NULL DEFAULT ''",
+  "registered_at    TEXT NOT NULL DEFAULT ''",
+  "sla_start_at     TEXT NOT NULL DEFAULT ''",
+  "sla_days         INTEGER NOT NULL DEFAULT 0",
+  "finished_at      TEXT NOT NULL DEFAULT ''",
+  "reship_no        TEXT NOT NULL DEFAULT ''",
+];
+
+function runV2Migration(db, log) {
+  if (isV2Applied(db)) { log('v2 迁移已应用过，跳过'); return; }
+  try {
+    for (const def of V2_COLUMNS) {
+      const col = def.split(/\s+/)[0];
+      if (!columnExists(db, 'waybill_exception', col)) {
+        db.exec(`ALTER TABLE waybill_exception ADD COLUMN ${def}`);
+        log('v2 新列已追加：' + col);
+      }
+    }
+    // 旧数据状态映射（动作驱动状态机；历史行只迁移一次）
+    const rows = db.prepare('SELECT id, status, return_sign_status, inbound_no, pending_wh, created_at, updated_at FROM waybill_exception').all();
+    const map = db.prepare('UPDATE waybill_exception SET status=?, exception_reason=?, registered_at=?, sla_start_at=?, sla_days=?, finished_at=? WHERE id=?');
+    let mapped = 0;
+    for (const r of rows) {
+      const old = String(r.status || '').trim();
+      const retSign = String(r.return_sign_status || '').trim();
+      let status = '', reason = '', slaDays = 0, finished = '', slaStart = '';
+      if (old === '退件签收' || retSign.includes('签收')) {
+        status = '退件入库'; finished = r.updated_at || '';
+      } else if (old === '已入库' && String(r.inbound_no || '').trim()) {
+        status = '已入库'; finished = r.updated_at || '';
+      } else if (old === '客户正常签收' || old === '拦截失败') {
+        status = old; finished = r.updated_at || ''; // 历史归档，保留原值只读
+      } else if (old === '出仓拦截中') {
+        status = '仓外拦截处理中'; reason = '仓外拦截'; slaDays = 7; slaStart = r.updated_at || '';
+      } else if (old === '仓内拦截' && !String(r.inbound_no || '').trim()) {
+        status = '仓内拦截处理中'; reason = '仓内拦截'; slaDays = 3; slaStart = r.updated_at || '';
+      } else {
+        status = '待仓库核实';
+      }
+      const registered = r.created_at || '';
+      map.run(status, reason, registered, slaStart, slaDays, finished, r.id);
+      mapped++;
+    }
+    log('v2 旧数据映射完成：' + mapped + ' 行');
+    // 新索引
+    try {
+      db.exec('CREATE INDEX IF NOT EXISTS idx_we_finished ON waybill_exception(finished_at)');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_we_sla_start ON waybill_exception(sla_start_at)');
+    } catch (e) { log('v2 索引跳过：' + e.message); }
+    markAppliedV2(db);
+  } catch (e) {
+    console.warn('[waybill-exception] v2 迁移异常（已容错跳过）：', e.message);
+    log('v2 迁移异常，已跳过：' + e.message);
+  }
 }
 
 function run(db, { verbose = false } = {}) {
@@ -148,6 +225,9 @@ function run(db, { verbose = false } = {}) {
       log('菜单步骤异常，已跳过：' + e.message);
     }
   }
+
+  // 3. v2 字段 + 旧数据映射（在菜单步骤之后，独立于旧指纹；失败不阻断迁移链）
+  runV2Migration(db, log);
 
   if (!changed) log('所有表已存在，无变更');
   return { changed };

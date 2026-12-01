@@ -11,6 +11,8 @@ const xlsx = require('xlsx');
 const ExcelJS = require('exceljs');
 
 const STATUSES = ['仓内拦截', '已入库', '已揽收', '出仓拦截中', '客户正常签收', '拦截失败', '退件签收'];
+// 新流程状态（显式动作驱动，见 services/waybillExceptionFlow.js）
+const STATUSES_V2 = ['待仓库核实', '仓内拦截处理中', '仓外拦截处理中', '虚假路由处理中', '已入库', '退件入库', '已补发'];
 
 // ---------- 表头别名（客服导入字段） ----------
 const HEADER_ALIASES = {
@@ -83,6 +85,7 @@ function upsert(db, data, { role = '', operator = '', action = '', logFields = [
   if (!existing) {
     const cols = ['waybill_no', 'ship_time', 'customer', 'warehouse', 'carrier', 'inbound_no', 'status',
       'sign_time', 'sign_status', 'return_reg_no', 'return_sign_status', 'return_sign_time',
+      'exception_type', 'exception_reason', 'registered_at', 'sla_start_at', 'sla_days', 'finished_at', 'reship_no',
       'pending_wh', 'remark', 'operator', 'operator_role'];
     const vals = cols.map((c) => data[c] == null ? '' : data[c]);
     const r = db.prepare(
@@ -95,6 +98,7 @@ function upsert(db, data, { role = '', operator = '', action = '', logFields = [
     id = existing.id;
     const allowed = ['ship_time', 'customer', 'warehouse', 'carrier', 'inbound_no', 'status',
       'sign_time', 'sign_status', 'return_reg_no', 'return_sign_status', 'return_sign_time',
+      'exception_type', 'exception_reason', 'registered_at', 'sla_start_at', 'sla_days', 'finished_at', 'reship_no',
       'pending_wh', 'remark'];
     const sets = [], vals = [];
     for (const c of allowed) {
@@ -198,7 +202,8 @@ function nextReturnRegNo(db) {
 }
 
 // ---------- 导出 Excel（全文本，numFmt='@'） ----------
-const EXPORT_HEADER = ['发货时间', '客户', '仓库', '快递公司', '快递单号', '入库单号', '当前状态',
+const EXPORT_HEADER = ['发货时间', '客户', '仓库', '快递公司', '快递单号', '异常类型', '异常原因', '登记时间',
+  'SLA 截止', '剩余时间', '当前状态', '入库单号', '补发单号',
   '退件登记号', '退件签收状态', '签收时间', '备注', '操作人', '更新时间'];
 async function buildExportBuffer(rows) {
   const wb = new ExcelJS.Workbook();
@@ -213,11 +218,15 @@ async function buildExportBuffer(rows) {
   };
   addRow(EXPORT_HEADER, true);
   for (const r of rows) {
-    addRow([r.ship_time, r.customer, r.warehouse, r.carrier, r.waybill_no, r.inbound_no, r.status,
-      r.return_reg_no, r.return_sign_status, r.sign_time, r.remark, r.operator, r.updated_at], false);
+    addRow([r.ship_time, r.customer, r.warehouse, r.carrier, r.waybill_no, r.exception_type,
+      r.exception_reason, r.registered_at, r.deadline, r.remaining_text, r.status,
+      r.inbound_no, r.reship_no, r.return_reg_no, r.return_sign_status, r.sign_time,
+      r.remark, r.operator, r.updated_at], false);
   }
-  ws.columns = [{ width: 18 }, { width: 16 }, { width: 14 }, { width: 14 }, { width: 22 }, { width: 18 },
-    { width: 14 }, { width: 18 }, { width: 14 }, { width: 18 }, { width: 24 }, { width: 12 }, { width: 20 }];
+  ws.columns = [{ width: 18 }, { width: 16 }, { width: 14 }, { width: 14 }, { width: 22 },
+    { width: 12 }, { width: 12 }, { width: 20 }, { width: 20 }, { width: 18 },
+    { width: 18 }, { width: 18 }, { width: 18 }, { width: 18 }, { width: 14 },
+    { width: 18 }, { width: 24 }, { width: 12 }, { width: 20 }];
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
@@ -238,6 +247,6 @@ async function buildTemplateBuffer() {
 }
 
 module.exports = {
-  STATUSES, HEADER_ALIASES, resolveCol, calcStatus, writeLog, upsert,
+  STATUSES, STATUSES_V2, HEADER_ALIASES, resolveCol, calcStatus, writeLog, upsert,
   parseImportExcel, nextReturnRegNo, buildExportBuffer, buildTemplateBuffer,
 };
