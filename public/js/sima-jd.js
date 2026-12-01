@@ -238,9 +238,12 @@
           goods_name: r.goods_name,
           allocated: 0,
           box_qty: 0,
+          // ★ 保留原始收货人地址：打印表头按 String.slice(-3) 动态取最后 3 个字
+          receiver_address: r.raw_province || '',
         };
       }
       merged[key].allocated += r.allocated;
+      if (!merged[key].receiver_address && r.raw_province) merged[key].receiver_address = r.raw_province;
       if (r.box_qty && !merged[key].box_qty) merged[key].box_qty = r.box_qty;
       if (r.goods_name && !merged[key].goods_name) merged[key].goods_name = r.goods_name;
     }
@@ -274,12 +277,34 @@
     });
   }
 
+  // ★ 打印表头地址后缀：取当前打印批次第一条有效数据的原始收货人地址，截取最后 3 个字
+  //   e.g. "四川省 成都市" -> "成都市"。纯展示逻辑，不入库、不改导入模板。
+  function titleAddressSuffix(rows) {
+    const pick = (addr) => {
+      const s = String(addr == null ? '' : addr).trim();
+      return s ? s.slice(-3) : '';
+    };
+    if (rows && rows.length) {
+      for (const r of rows) {
+        const s = pick(r.receiver_address);
+        if (s) return s;
+      }
+    }
+    // 兼容旧 session（cleanedRows 里还没有 receiver_address 字段）：回退到 rawRows
+    for (const r of rawRows) {
+      const s = pick(r.raw_province);
+      if (s) return s;
+    }
+    return '';
+  }
+
   // ---------- 打印 ----------
   function buildPrintHtml(rows, pickType, provinceLabel, sheetNo, printTime) {
     if (!rows.length) return '';
     const PAGE_SIZE = 50;
     const ROW_H_MM = 4.6;
     const label = pickType === 'whole' ? '整箱拣货单' : '拆零拣货单';
+    const addrSuffix = titleAddressSuffix(rows);
     const sumAllocated = rows.reduce((s, r) => s + r.allocated, 0);
     const sumBoxes = rows.reduce((s, r) => s + r.whole_boxes, 0);
     const sumPartial = rows.reduce((s, r) => s + r.partial_qty, 0);
@@ -322,7 +347,7 @@
 
       pagesHtml += `
         <div class="page">
-          <div class="title">${esc(provinceLabel || '')} ${label}</div>
+          <div class="title">${esc(provinceLabel || '')} ${label}${addrSuffix ? '（' + esc(addrSuffix) + '）' : ''}</div>
           <div class="header-row">
             <div class="hdr-summary">
               行数 <b>${sumRows}</b>　件数 <b>${numText(sumAllocated)}</b>

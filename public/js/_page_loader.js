@@ -85,7 +85,7 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=283'; // 2026-11-30 → 面单异常纯表格无感录入:删「+新增一行」按钮与「暂无数据」提示,底部固定15行空白网格逐格可录入,粘贴超出自动追加行,Enter→下一行同列/Tab→右邻,填完单号即转正式行,非本角色列灰色只读且粘贴隔离
+  const BUILD_VERSION = 'v=284'; // 2026-12-01 → 西玛京东单:整箱/拆零拣货单标题旁动态显示当前批次收货人地址最后3字(String.slice(-3)),纯前端展示不改库/不改导入模板
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   ERP.ensurePageScript = function (pageId) {
