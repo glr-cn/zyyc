@@ -269,29 +269,43 @@ function buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEn
     });
   }
 
-  // ========== 三组公摊工时（库内/收货/后勤）→ 发货客户 按比例分摊 ==========
-  // ★ m07922：拆成三个独立公摊来源，各自按发货客户单量占比分摊；
-  //   规则：单量 > 100 才参与；分摊结果分别挂到三个 shared_* 字段，
-  //   cur_shared_hours 保留为三者合计（兼容旧字段/导出）；
-  //   并同步重算 cur_total_hours / cur_cost / cur_unit_cost 及其 prev 系列 + unit_cost_wow。
+  // ========== 公摊工时 → 发货客户（仅参考，不计入成本）==========
+  // ★ 理论计算口径（2026-12-04）：单均成本只看发货组自身工时(main+other)，
+  //   三组公摊列全部为参考展示，不进 total_hours / cost / unit_cost，避免重复计费。
+  // ★ 库内/后勤：按发货客户单量占比分摊（单量 > 100 才参与），仅供展示。
+  // ★ 收货口径变更（2026-12-04）：不再把收货公摊池按单量平摊给所有发货客户，
+  //   改为取该客户在收货组的实际总工时(main+other+shared)直接填入；
+  //   发货客户在收货组无记录时该项为 0。结果分别挂到三个 shared_* 字段，
+  //   cur_shared_hours 保留为三者合计（兼容旧字段/导出）。
   const pools = {
     internal:   { cur: fetchSharedPool({ req, warehouse, startDate: curStart,  endDate: curEnd,  workType: '库内' }),
                   prev: fetchSharedPool({ req, warehouse, startDate: prevStart, endDate: prevEnd, workType: '库内' }) },
-    receiving:  { cur: fetchSharedPool({ req, warehouse, startDate: curStart,  endDate: curEnd,  workType: '收货' }),
-                  prev: fetchSharedPool({ req, warehouse, startDate: prevStart, endDate: prevEnd, workType: '收货' }) },
     logistics:  { cur: fetchSharedPool({ req, warehouse, startDate: curStart,  endDate: curEnd,  workType: '后勤' }),
                   prev: fetchSharedPool({ req, warehouse, startDate: prevStart, endDate: prevEnd, workType: '后勤' }) },
   };
+  // 收货组按货主聚合实际总工时（main+other+shared），键为 customer_id
+  const recvHoursByCust = (startDate, endDate) => {
+    const rows = fetchArchivedRows({ req, warehouse, workType: '收货', startDate, endDate });
+    const map = new Map();
+    for (const o of aggregateByCustomer(rows)) {
+      const cid = o.customer_id != null ? Number(o.customer_id) : -1;
+      map.set(cid, round3(o.main_hours + o.other_hours + o.shared_hours));
+    }
+    return map;
+  };
+  const recvCurMap  = recvHoursByCust(curStart,  curEnd);
+  const recvPrevMap = recvHoursByCust(prevStart, prevEnd);
+  const recvHours = (map, cid) => map.get(cid != null ? Number(cid) : -1) || 0;
   const curQualSumQty  = out.filter(o => o.cur_ship_qty  > 100).reduce((s, o) => s + o.cur_ship_qty,  0);
   const prevQualSumQty = out.filter(o => o.prev_ship_qty > 100).reduce((s, o) => s + o.prev_ship_qty, 0);
   const alloc = (pool, qty, qualSum) =>
     (pool > 0 && qualSum > 0 && qty > 100) ? round3(pool * (qty / qualSum)) : 0;
   for (const o of out) {
     const curInt   = alloc(pools.internal.cur,  o.cur_ship_qty,  curQualSumQty);
-    const curRec   = alloc(pools.receiving.cur, o.cur_ship_qty,  curQualSumQty);
+    const curRec   = recvHours(recvCurMap,  o.customer_id);
     const curLog   = alloc(pools.logistics.cur, o.cur_ship_qty,  curQualSumQty);
     const prevInt  = alloc(pools.internal.prev,  o.prev_ship_qty, prevQualSumQty);
-    const prevRec  = alloc(pools.receiving.prev, o.prev_ship_qty, prevQualSumQty);
+    const prevRec  = recvHours(recvPrevMap, o.customer_id);
     const prevLog  = alloc(pools.logistics.prev, o.prev_ship_qty, prevQualSumQty);
 
     o.cur_shared_internal  = curInt;
@@ -303,8 +317,9 @@ function buildShippingList({ req, warehouse, curStart, curEnd, prevStart, prevEn
     o.cur_shared_hours  = round3(curInt  + curRec  + curLog);
     o.prev_shared_hours = round3(prevInt + prevRec + prevLog);
 
-    const curTotal  = round3(o.cur_main_hours + o.cur_other_hours + o.cur_shared_hours);
-    const prevTotal = round3(o.prev_main_hours + o.prev_other_hours + o.prev_shared_hours);
+    // 总工时/成本/单均成本不叠加公摊列（公摊仅供展示，避免重复计费）
+    const curTotal  = round3(o.cur_main_hours + o.cur_other_hours);
+    const prevTotal = round3(o.prev_main_hours + o.prev_other_hours);
     const curCost   = round3(curTotal  * RATE_NORMAL);
     const prevCost  = round3(prevTotal * RATE_NORMAL);
     const curUC     = o.cur_ship_qty  > 0 ? round3(curCost  / o.cur_ship_qty)  : 0;

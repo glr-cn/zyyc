@@ -1,6 +1,6 @@
-// 锁定「单均成本(元)」正确数值（含公摊工时 + 费率17 + 除零保护）
-// 场景取自用户截图：货主A 主519 + 其他39 + 库内公摊43.57，单量19972
-//   单均成本 = (519+39+43.57) × 17 ÷ 19972 = 0.512
+// 锁定「单均成本(元)」正确数值（理论口径：只看发货组自身工时 + 费率17 + 除零保护）
+// 场景取自用户截图：货主A 主519 + 其他39 + 库内公摊43.57(仅参考)，单量19972
+//   单均成本 = (519+39) × 17 ÷ 19972 = 0.475  ← 2026-12-04 口径变更：公摊不进成本
 // 本测试回归保护「纯减法清理填写次数/平均成本」不得误伤单均成本。
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -58,21 +58,21 @@ function call(handler, query) {
   return { body, statusCode: res.statusCode };
 }
 
-test('单均成本：含公摊工时43.57+费率17，=(519+39+43.57)*17/19972=0.512', () => {
+test('单均成本：理论口径不含公摊43.57，=(519+39)*17/19972=0.475', () => {
   setup();
   add('龙湖仓','发货',1,'货主A','2026-11-20',519,19972,39);
-  add('龙湖仓','库内',null,'','2026-11-20',43.57,0); // 库内公摊来源
+  add('龙湖仓','库内',null,'','2026-11-20',43.57,0); // 库内公摊来源（仅参考）
   const out = call(freshHandler(), {
     warehouse:'龙湖仓', periodType:'day', startDate:'2026-11-20', endDate:'2026-11-20',
   });
   const a = out.body.shippingList.find((o)=>o.customer_name==='货主A');
   assert.ok(a, '货主A 在发货组');
-  assert.equal(a.cur_shared_hours, 43.57, '公摊工时 43.57 已分摊进该客户');
-  assert.equal(a.cur_total_hours, 519 + 39 + 43.57, '总工时 = 主+其他+公摊');
-  assert.equal(a.cur_cost, Math.round((519+39+43.57)*17*1000)/1000, '总成本 = 总工时 × 费率17');
-  const expected = Math.round(((519+39+43.57)*17/19972)*1000)/1000;
-  assert.equal(a.cur_unit_cost, expected, '★ 单均成本 = 含公摊总成本 ÷ 单量 = 0.512');
-  assert.equal(a.cur_unit_cost, 0.512, '数值锁定 0.512');
+  assert.equal(a.cur_shared_internal, 43.57, '公摊工时 43.57 仅展示在该列');
+  assert.equal(a.cur_total_hours, 519 + 39, '总工时 = 主+其他，不含公摊');
+  assert.equal(a.cur_cost, Math.round((519+39)*17*1000)/1000, '总成本 = 发货自身总工时 × 费率17');
+  const expected = Math.round(((519+39)*17/19972)*1000)/1000;
+  assert.equal(a.cur_unit_cost, expected, '★ 单均成本 = 发货自身总成本 ÷ 单量');
+  assert.equal(a.cur_unit_cost, 0.475, '数值锁定 0.475');
 });
 
 test('单均成本：总单量=0 时除零保护，返回0（非Infinity/NaN）', () => {
