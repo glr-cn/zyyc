@@ -1084,7 +1084,8 @@ function createWorkhoursPage(warehouse, opts) {
         try {
           // ★ 已删除货主不参与新录入关联（excludeDeleted=1）；历史归档数据的展示走后端
           //   LEFT JOIN customers 保留原名，与本下拉无关，不受影响。
-          const cResp = await API.get('/customers/options?warehouse=' + encodeURIComponent(state.warehouse) + '&excludeDeleted=1');
+          // ★ excludePaused=1：暂停/终止客户不再出现在新工时下拉（历史展示仍带【已退仓】后缀）
+          const cResp = await API.get('/customers/options?warehouse=' + encodeURIComponent(state.warehouse) + '&excludeDeleted=1&excludePaused=1');
           state.customers = cResp.data || [];
           // 下拉框 options 异步刷新（重渲染整个表格太浪费，只更新 select option）
           const selects = document.querySelectorAll('#whBody select[data-if="customer_name"], #whBody select[data-if="customer"]');
@@ -1960,6 +1961,7 @@ function createWorkhoursPage(warehouse, opts) {
       const workType = cur.work_type;
       // 客户下拉：按当前仓库过滤（warehouse 参数），只显示本仓货主，杜绝跨仓越权。
       // ★ excludeDeleted=1：已删除货主不参与关联选择；历史归档仍保留（下方占位项兜底）。
+      // 编辑历史工时：暂停客户需可选（历史行可能关联停用客户），故不带 excludePaused
       const owners = (await API.get('/customers/options?warehouse=' + encodeURIComponent(state.warehouse) + '&excludeDeleted=1')).data || [];
       // 兜底：编辑历史工时（或缺口预选）若关联客户不在本仓下拉中（跨仓历史/纯文本），补只读占位项保留原值，绝不丢历史。
       const presetName = cur.customer_name;

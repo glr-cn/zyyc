@@ -132,11 +132,13 @@ function calcRow(name, raw) {
 // 客户关联解析：优先按 customer_id，其次按 customer_name（兼容历史纯文本/旧客户端）。
 // 返回 { customer_id, customer_name, status } 或 null。仅发货/收货使用。
 // opts.includeDeleted=true：编辑历史工时保留已删除客户关联时使用（新增一律 exclude）。
+// opts.allowInactive=true：编辑历史工时允许暂停/终止客户；新增一律拒绝（在下方统一拦截）。
 function resolveCustomer(db, b, opts = {}) {
   if (!db) return null;
   let row = null;
   if (b.customer_id != null && b.customer_id !== '') {
     row = db.prepare('SELECT * FROM customers WHERE customer_id=?').get(b.customer_id);
+    if (row && !opts.allowInactive && row.coop_status !== '合作中') return null;
     if (row) return {
       customer_id: row.customer_id,
       customer_name: row.short_name || row.company_name, // 下拉显示名=简称优先，与 /options 的 owner_name 一致
@@ -146,7 +148,9 @@ function resolveCustomer(db, b, opts = {}) {
   }
   if (b.customer_name) {
     row = db.prepare(
-      'SELECT * FROM customers WHERE (company_name=? OR short_name=?)' + (opts.includeDeleted ? '' : ' AND is_deleted=0')
+      'SELECT * FROM customers WHERE (company_name=? OR short_name=?)'
+      + (opts.includeDeleted ? '' : ' AND is_deleted=0')
+      + (opts.allowInactive ? '' : " AND coop_status='合作中'")
     ).get(b.customer_name, b.customer_name);
     if (row) return {
       customer_id: row.customer_id,
@@ -189,7 +193,7 @@ function validateByType(name, b, db, opts = {}) {
 
   if (name === '发货') {
     if (!b.customer_name && (b.customer_id == null || b.customer_id === '')) return '客户名称必填';
-    const cust = resolveCustomer(db, b);
+    const cust = resolveCustomer(db, b, opts.customerOpts);
     if (!cust) return '客户名称在客户表中不存在（强制关联）';
     if (!opts.allowInactiveCust && (cust.status === '已删除' || cust.status === '停用'))
       return '不能选择「' + cust.status + '」客户录入新工时';
@@ -210,7 +214,7 @@ function validateByType(name, b, db, opts = {}) {
       return '发货单量、工时、备注至少填写一项（单量为 0 时需填写工时或备注）';
   } else if (name === '收货') {
     if (!b.customer_name && (b.customer_id == null || b.customer_id === '')) return '客户名称必填';
-    const cust = resolveCustomer(db, b);
+    const cust = resolveCustomer(db, b, opts.customerOpts);
     if (!cust) return '客户名称在客户表中不存在（强制关联）';
     if (!opts.allowInactiveCust && (cust.status === '已删除' || cust.status === '停用'))
       return '不能选择「' + cust.status + '」客户录入新工时';

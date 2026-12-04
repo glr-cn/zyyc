@@ -400,7 +400,9 @@ router.get('/', (req, res) => {
     const rows = db.prepare(`
       SELECT * FROM (
         SELECT w.work_id, w.warehouse, w.work_type, w.customer_id,
-               COALESCE(cl.company_name, w.customer_name) AS customer_name,
+               CASE WHEN cl.customer_id IS NOT NULL AND cl.is_deleted=0 AND cl.coop_status<>'合作中'
+                    THEN COALESCE(cl.company_name, w.customer_name) || '【已退仓】'
+                    ELSE COALESCE(cl.company_name, w.customer_name) END AS customer_name,
                w.unit, w.date, w.ship_orders, w.cartons, w.tons, w.cubic, w.pallets, w.workload, w.project,
                w.main_hours, w.other_hours, w.shared_hours, w.total_hours,
                w.efficiency, w.unit_cost, w.doc_cost, w.remark, w.owner_user_id,
@@ -451,7 +453,9 @@ router.get('/', (req, res) => {
   const total = db.prepare(`SELECT COUNT(*) c FROM work_hours w ${JOIN} ${whereSql}`).get(...params).c;
   const rows = db
     .prepare(`SELECT w.*,
-                     COALESCE(cl.company_name, w.customer_name) AS customer_name,
+                     CASE WHEN cl.customer_id IS NOT NULL AND cl.is_deleted=0 AND cl.coop_status<>'合作中'
+                          THEN COALESCE(cl.company_name, w.customer_name) || '【已退仓】'
+                          ELSE COALESCE(cl.company_name, w.customer_name) END AS customer_name,
                      ${STATUS} AS customer_status
                 FROM work_hours w ${JOIN} ${whereSql}
                ORDER BY w.date DESC, w.work_id DESC LIMIT ? OFFSET ?`)
@@ -893,7 +897,7 @@ router.put('/:id', (req, res) => {
   const effCustId = b.customer_id !== undefined ? b.customer_id : old.customer_id;
   const effCustName = b.customer_name != null ? b.customer_name : old.customer_name;
   const cust = (workType === '发货' || workType === '收货')
-    ? svc.resolveCustomer(db, { customer_id: effCustId, customer_name: effCustName }, { includeDeleted: true })
+    ? svc.resolveCustomer(db, { customer_id: effCustId, customer_name: effCustName }, { includeDeleted: true, allowInactive: true })
     : null;
   // 「客户未变更」：新 id 与旧 id 一致；或旧记录无 id 时名字一致（历史纯文本）。
   const custUnchanged = !!(cust && (
@@ -903,7 +907,7 @@ router.put('/:id', (req, res) => {
   const err = svc.validateByType(workType, {
     ...b, warehouse: old.warehouse,
     customer_name: cust ? cust.customer_name : effCustName, customer_id: cust ? cust.customer_id : effCustId,
-  }, db, { allowInactiveCust: custUnchanged });
+  }, db, { allowInactiveCust: custUnchanged, customerOpts: { includeDeleted: true, allowInactive: true } });
   if (err) return res.status(400).json({ error: err });
   const merged = {
     warehouse: old.warehouse, // 仓库不可变：始终沿用库内原值

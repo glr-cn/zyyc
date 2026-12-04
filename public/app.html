@@ -7,7 +7,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%231b2a4a'/%3E%3Ctext x='32' y='45' font-size='36' font-family='Microsoft YaHei,sans-serif' font-weight='700' fill='%23ffffff' text-anchor='middle'%3E%E4%BD%90%3C/text%3E%3C/svg%3E">
   <!-- 统一版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable -->
   <!-- 版本升级时改 ?v=N → URL 变化 → 浏览器自动下载新版本（完美 cache-busting） -->
-  <link rel="stylesheet" href="css/style.css?v=38">
+  <link rel="stylesheet" href="css/style.css?v=40">
 </head>
 <body>
   <div id="app" class="layout" style="display:none">
@@ -35,13 +35,13 @@
   <!-- ============================================================ -->
   <script defer src="js/core.js?v=18"></script>            <!-- ★ C层：ERP.esc/escapeHtml/fmt/today + 日期统一校验 + promptPassword + stampedName导出时间戳 + 图片剪贴板 -->
 <script defer src="js/pagination.js?v=219"></script>      <!-- ★ 2026-11-29 分页标准化：ERP.renderPagination 公共分页组件（条数20~1000/上下页/跳至N页） -->
-  <script defer src="js/api.js?v=13"></script>             <!-- v13：fetch 15s 超时兜底(AbortController)，服务端不响应时抛错恢复按钮，根治保存卡死 -->
+  <script defer src="js/api.js?v=12"></script>             <!-- v13：fetch 15s 超时兜底(AbortController)，服务端不响应时抛错恢复按钮，根治保存卡死 -->
   <script defer src="js/date-range-picker.js?v=8"></script>
   <script defer src="js/auth.js?v=7"></script>           <!-- 认证逻辑（tabs/app 都依赖） -->
-  <script defer src="js/menu.js?v=17"></script>          <!-- 菜单渲染 · v17 新增充值记录顶级直达菜单 -->
+  <script defer src="js/menu.js?v=19"></script>          <!-- 菜单渲染 · v19 面单异常撤销 3 子视图恢复父级直达；v18 曾拆 3 子视图 -->
   <script defer src="js/_lib-lazy.js?v=7"></script>      <!-- 第三方库懒加载（xlsx/html-to-image） -->
-  <script defer src="js/_page_loader.js?v=109"></script>   <!-- v109 破缓存：西玛京东单行高计入页脚+库位/代码加粗 -- 重页面脚本懒加载（版本随 BUILD_VERSION 一起升，避免 loader 本身被 24h immutable 缓存） -->
-  <script defer src="js/tabs.js?v=18"></script>          <!-- PAGE_META 定义 + tabs 实例 · v18 新增充值记录标签 -->
+  <script defer src="js/_page_loader.js?v=154"></script>   <!-- v154 破缓存：仓储客户合作状态筛选/全字段展开/图片/紧凑布局—— 重页面脚本懒加载（版本随 BUILD_VERSION 一起升，避免 loader 本身被 24h immutable 缓存） -->
+  <script defer src="js/tabs.js?v=20"></script>          <!-- PAGE_META 定义 + tabs 实例 · v20 面单异常仅父级直达入口 -->
 
 
   <script defer src="js/app.js?v=11"></script>            <!-- 入口（登录态检查 + 初始化 tabs + 渲染菜单）· v11 首登强制改密弹窗 -->

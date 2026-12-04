@@ -109,6 +109,17 @@ CREATE TABLE IF NOT EXISTS warehouse_sort_config (
   PRIMARY KEY (warehouse, customer_id)
 );
 
+-- 客户资质图片（营业执照等）：一个客户多张，BLOB 存 DB
+CREATE TABLE IF NOT EXISTS customer_images (
+  image_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+  customer_id INTEGER NOT NULL REFERENCES customers(customer_id) ON DELETE CASCADE,
+  image_blob  BLOB NOT NULL,
+  image_mime  TEXT NOT NULL,
+  image_name  TEXT,
+  uploaded_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_cust_img_customer ON customer_images(customer_id);
+
 -- 导入订单
 CREATE TABLE IF NOT EXISTS orders (
   order_id       INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -24,14 +24,64 @@
     return role === '管理员' || role === '超级管理员';
   }
 
+  // ★ 营业执照图片：后端 /customers/images/:id 受鉴权，<img src> 无法带 token，
+  //   沿用充值凭证图范式：fetch + API.headers() → blob → objectURL。
+  const _custImgCache = new Map(); // image_id -> objectURL（会话内复用）
+  async function custImageUrl(imageId) {
+    if (!imageId) return null;
+    if (_custImgCache.has(imageId)) return _custImgCache.get(imageId);
+    try {
+      const res = await fetch(API.base + '/customers/images/' + encodeURIComponent(imageId) + '?t=' + Date.now(), {
+        headers: API.headers(),
+      });
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      if (!blob || blob.size === 0) return null;
+      const url = URL.createObjectURL(blob);
+      _custImgCache.set(imageId, url);
+      return url;
+    } catch (e) { return null; }
+  }
+  function hydrateCustImages(container) {
+    if (!container) return;
+    container.querySelectorAll('img[data-cust-img]').forEach(async (img) => {
+      const url = await custImageUrl(img.dataset.custImg);
+      if (url) img.src = url;
+    });
+  }
+
+  // 列表全展开字段：编辑弹窗里的业务字段全部铺到表格（用户要求“都展现出来”）
+  const FIELD_COLS = [
+    { key: 'customer_code', label: '货主代码' },
+    { key: 'company_name', label: '公司全称' },
+    { key: 'warehouse', label: '所在仓库', wh: true },
+    { key: 'short_name', label: '客户简称' },
+    { key: 'contact_person', label: '联系人' },
+    { key: 'phone', label: '联系电话' },
+    { key: 'address', label: '客户地址' },
+    { key: 'erp_version', label: 'ERP版本' },
+    { key: 'product_type', label: '产品类型' },
+    { key: 'ecommerce_platform', label: '电商平台' },
+    { key: 'product_count', label: '商品种类数' },
+    { key: 'payment_account', label: '打款账户' },
+    { key: 'prepaid_price', label: '预充单价', num: true },
+    { key: 'cutoff_time', label: '截单时间' },
+    { key: 'logistics_control', label: '物流公司控制' },
+    { key: 'expiry_mgmt', label: '效期管理' },
+    { key: 'coop_status', label: '合作状态', badge: true },
+    { key: 'remark', label: '备注' },
+  ];
+  const COOP_FILTERS = [['合作中', '合作中'], ['暂停', '暂停'], ['all', '全部']];
+
   function createPage(cfg) {
-    const state = { page: 1, pages: 1, q: '', pageSize: 20, warehouse: WAREHOUSES[0] };
+    const state = { page: 1, pages: 1, q: '', pageSize: 20, warehouse: WAREHOUSES[0], coop: '合作中' };
     let host = null;
     const $ = (id) => host && host.querySelector('#' + id);
 
     function query() {
       const p = new URLSearchParams({
         customer_type: cfg.type, q: state.q, page: state.page, pageSize: state.pageSize,
+        coop_status: state.coop,
       });
       if (cfg.withWarehouse) p.set('warehouse', state.warehouse);  // 后端 LIKE '%仓名%'
       return '/customers?' + p.toString();
@@ -45,7 +95,14 @@
       const rows = r.data || [];
       const total = r.total || 0;
       state.pages = Math.ceil(total / state.pageSize) || 1;
-      const colCount = cfg.withWarehouse ? 9 : 8;
+      const fields = FIELD_COLS.filter((f) => !f.wh || cfg.withWarehouse);
+      // 仓储客户：每仓独立排序列，全部业务字段 + 分仓序号 + 操作
+      const sortCols = cfg.withWarehouse
+        ? WAREHOUSES.map((w) => ({ key: 'sort_' + w, label: w + '排序', whSort: w }))
+        : [{ key: 'sort_order', label: '排序号', sort: true }];
+      const cols = [...fields, ...sortCols, { key: 'ops', label: '操作' }];
+      const colCount = cols.length;
+      const wrapClass = cfg.withWarehouse ? 'cust-grid-wrap' : '';
       host.innerHTML = `
         ${cfg.withWarehouse ? `
         <div class="tabs wh-tabs" id="whTabs">
@@ -54,6 +111,9 @@
         <div class="toolbar">
           <input id="searchInput" placeholder="搜索货主代码/公司全称/简称/联系人/电话" value="${esc(state.q)}">
           <button id="searchBtn">搜索</button>
+          <label class="coop-filter">合作状态
+            <select id="coopFilter">${COOP_FILTERS.map(([v, l]) => `<option value="${v}" ${state.coop === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          </label>
           <button id="addBtn" class="primary">+ 新增客户</button>
           <span class="toolbar-spacer"></span>
           <button id="exportBtn" class="ghost">⬇ 导出当前筛选</button>
@@ -61,14 +121,12 @@
           <button id="importBtn">导入 Excel</button>
           <input type="file" id="fileInput" accept=".xlsx,.xls" hidden>
         </div>
-        <table class="grid">
-          <thead><tr>
-            <th>排序号</th><th>货主代码</th><th>公司全称</th>
-            ${cfg.withWarehouse ? '<th>所在仓库</th>' : ''}
-            <th>客户简称</th><th>截单时间</th><th>预充单价</th><th>合作状态</th><th>操作</th>
-          </tr></thead>
-          <tbody>${rows.length ? rows.map(rowHtml).join('') : `<tr><td colspan="${colCount}" class="empty">暂无数据</td></tr>`}</tbody>
+        <div class="${wrapClass}">
+        <table class="grid cust-grid${cfg.withWarehouse ? ' compact' : ''}">
+          <thead><tr>${cols.map((c) => `<th>${esc(c.label)}</th>`).join('')}</tr></thead>
+          <tbody>${rows.length ? rows.map((r) => rowHtml(r, fields, sortCols)).join('') : `<tr><td colspan="${colCount}" class="empty">暂无数据</td></tr>`}</tbody>
         </table>
+        </div>
         <div class="pager" id="custPager"></div>`;
       bind();          // 事件必须在 DOM 渲染后绑定
       bindRows(rows);
@@ -83,36 +141,29 @@
       });
     }
 
-    function rowHtml(r) {
-      const badge = r.coop_status === '合作中'
-        ? '<span class="badge ok">合作中</span>'
-        : `<span class="badge off">${esc(r.coop_status || '')}</span>`;
-      // 删除按钮：仅管理员可见；已物理删除的行不会出现在列表中，
-      // 非「合作中」行（暂停/终止）走「恢复」回归合作，删除按钮照常可用（由后端关联校验兜底）
+    function rowHtml(r, fields, sortCols) {
+      // 删除按钮：仅管理员可见；后端 roleGate 另有二次校验，防止绕过前端直调接口
       const delBtn = canDelete()
         ? `<button id="del_${r.customer_id}" class="danger">删除</button>`
         : '';
-      // ★ 列表页 sort 单元格：纯文本展示，不可编辑（编辑入口已收敛至详情页）
-      // 后端已按 COALESCE(wsc.sort_order, c.sort_order, 9999) 排序
-      let sortDisplay;
-      const so = cfg.withWarehouse
-        ? (r.warehouse_sort_order != null ? r.warehouse_sort_order : (r.sort_order || 9999))
-        : (r.sort_order || 9999);
-      sortDisplay = (so !== 9999)
-        ? esc(so)
-        : '<span style="color:#aaa">-</span>';
-      const sortCell = `<td class="num">${sortDisplay}</td>`;
+      const cell = (f) => {
+        const v = r[f.key];
+        if (f.badge) return `<td>${v === '合作中'
+          ? '<span class="badge ok">合作中</span>'
+          : `<span class="badge off">${esc(v || '')}</span>`}</td>`;
+        if (f.num) return `<td class="num">${num(v)}</td>`;
+        return `<td>${esc(v == null ? '' : v)}</td>`;
+      };
+      const sortCell = (c) => {
+        const so = c.whSort
+          ? (r.warehouse_sorts && r.warehouse_sorts[c.whSort] != null ? r.warehouse_sorts[c.whSort] : (r.sort_order || 9999))
+          : (r.sort_order || 9999);
+        return `<td class="num">${so !== 9999 && so != null ? esc(so) : '<span style="color:#aaa">-</span>'}</td>`;
+      };
       return `<tr>
-        ${sortCell}
-        <td>${esc(r.customer_code || '')}</td>
-        <td>${esc(r.company_name || '')}</td>
-        ${cfg.withWarehouse ? `<td>${esc(r.warehouse || '')}</td>` : ''}
-        <td>${esc(r.short_name || '')}</td>
-        <td>${esc(r.cutoff_time || '')}</td>
-        <td class="num">${num(r.prepaid_price)}</td>
-        <td>${badge}</td>
+        ${fields.map(cell).join('')}
+        ${sortCols.map(sortCell).join('')}
         <td class="ops">
-          <button id="view_${r.customer_id}">查看</button>
           <button id="edit_${r.customer_id}">编辑</button>
           <button id="toggle_${r.customer_id}">${r.coop_status === '合作中' ? '暂停' : '恢复'}</button>
           ${delBtn}
@@ -131,6 +182,8 @@
           load();
         });
       }
+      // 合作状态筛选：默认合作中，暂停客户默认隐藏；全部视图后端把暂停排最后
+      if ($('coopFilter')) $('coopFilter').onchange = (e) => { state.coop = e.target.value; state.page = 1; load(); };
       $('searchBtn').onclick = () => { state.q = $('searchInput').value.trim(); state.page = 1; load(); };
       $('searchInput').onkeydown = (e) => {
         if (e.key === 'Enter') { state.q = e.target.value.trim(); state.page = 1; load(); }
@@ -153,7 +206,7 @@
         loading.innerHTML = '<div class="page-loading-inner">正在生成 Excel…</div>';
         document.body.appendChild(loading);
         try {
-          const p = new URLSearchParams({ customer_type: cfg.type });
+          const p = new URLSearchParams({ customer_type: cfg.type, coop_status: state.coop });
           if (cfg.withWarehouse) p.set('warehouse', state.warehouse);
           if (state.q) p.set('q', state.q);
           await API.download('/customers/export?' + p.toString(), `${cfg.title}_${state.warehouse || '全部'}_${new Date().toISOString().slice(0, 10)}.xlsx`);
@@ -171,11 +224,9 @@
 
     function bindRows(rows) {
       rows.forEach((row) => {
-        const v = $('view_' + row.customer_id);
         const ed = $('edit_' + row.customer_id);
         const tg = $('toggle_' + row.customer_id);
         const del = $('del_' + row.customer_id);
-        if (v) v.onclick = () => openModal('view', row);
         if (ed) ed.onclick = () => openModal('edit', row);
         if (tg) tg.onclick = () => toggle(row);
         if (del) del.onclick = () => confirmDelete(row);
@@ -297,6 +348,14 @@
             ${sortSectionHtml}
 
             <label class="field full">备注<textarea id="f_remark" ${d}>${esc(v.remark || '')}</textarea></label>
+            <div class="form-section full">营业执照 / 附件图片${v.customer_id ? '' : '（保存客户后可上传）'}</div>
+            <div class="field full cust-images" id="custImages">
+              <div class="cust-img-list" id="custImgList"></div>
+              <label class="cust-upload" id="custUploadWrap" style="${v.customer_id ? '' : 'display:none'}">
+                <input type="file" id="custImgInput" accept="image/*" multiple hidden>
+                <button type="button" id="custImgAddBtn">+ 上传图片</button>
+              </label>
+            </div>
             <div id="f_err" class="err full"></div>
           </div>
           <div class="modal-foot">
@@ -322,6 +381,53 @@
       }
 
       if (!isView) modal.querySelector('#saveBtn').onclick = () => save(mode, v.customer_id, modal);
+      // 附件图片：异步渲染 + 上传/删除（仅已有客户；新增客户保存后重新打开即可上传）
+      if (v.customer_id) {
+        renderCustImages(modal, v.customer_id);
+        const imgInput = modal.querySelector('#custImgInput');
+        const addBtn = modal.querySelector('#custImgAddBtn');
+        if (addBtn && imgInput) {
+          addBtn.onclick = () => imgInput.click();
+          imgInput.onchange = async () => {
+            const files = Array.from(imgInput.files || []);
+            imgInput.value = '';
+            if (!files.length) return;
+            const fd = new FormData();
+            files.forEach((f) => fd.append('images', f));
+            addBtn.disabled = true; addBtn.textContent = '上传中…';
+            try {
+              await API.upload('/customers/' + v.customer_id + '/images', fd);
+              renderCustImages(modal, v.customer_id);
+            } catch (ex) { alert('上传失败：' + ex.message); }
+            finally { addBtn.disabled = false; addBtn.textContent = '+ 上传图片'; }
+          };
+        }
+      }
+    }
+
+    async function renderCustImages(modal, customerId) {
+      const list = modal.querySelector('#custImgList');
+      if (!list) return;
+      try {
+        const r = await API.get('/customers/' + customerId + '/images');
+        const imgs = r.data || [];
+        list.innerHTML = imgs.length
+          ? imgs.map((im) => `<div class="cust-img-item">
+              <img data-cust-img="${esc(im.image_id)}" alt="${esc(im.image_name || '附件')}" title="${esc(im.image_name || '')}">
+              <button type="button" class="cust-img-del" data-img-id="${esc(im.image_id)}" title="删除图片">×</button>
+            </div>`).join('')
+          : '<span class="muted">暂无附件图片</span>';
+        hydrateCustImages(list);
+        list.querySelectorAll('.cust-img-del').forEach((btn) => {
+          btn.onclick = async () => {
+            if (!confirm('确认删除该图片？')) return;
+            try {
+              await API.del('/customers/images/' + btn.dataset.imgId);
+              renderCustImages(modal, customerId);
+            } catch (ex) { alert('删除失败：' + ex.message); }
+          };
+        });
+      } catch (ex) { list.innerHTML = '<span class="muted">图片加载失败</span>'; }
     }
 
     function collect(modal) {
@@ -458,6 +564,8 @@
 
     return function mount(pageHost) {
       host = pageHost;
+      // 仓储客户：全展开字段多，页面加紧凑/禁换行类；加载慢时再逐档收紧（CSS 媒体查询按宽度）
+      if (cfg.withWarehouse) host.classList.add('cust-wide-page');
       load();
     };
   }

@@ -18,20 +18,27 @@ function fetchRows(req) {
   const q = [];
   const p = [];
   const scope = ownerScope(req);
-  if (scope.sql) { q.push(scope.sql); p.push(...scope.params); }
+  // ownerScope 产出 owner_user_id；本次 JOIN customers 后必须限定 w. 前缀，避免列名歧义
+  if (scope.sql) { q.push(scope.sql.replace(/\bowner_user_id\b/g, 'w.owner_user_id')); p.push(...scope.params); }
   const warehouse = (req.query.warehouse || '').trim();
-  if (warehouse) { q.push('warehouse = ?'); p.push(warehouse); }
+  if (warehouse) { q.push('w.warehouse = ?'); p.push(warehouse); }
   const workType = (req.query.work_type || '').trim();
-  if (workType) { q.push('work_type = ?'); p.push(workType); }
+  if (workType) { q.push('w.work_type = ?'); p.push(workType); }
   const from = (req.query.from || '').trim();
-  if (from) { q.push('date >= ?'); p.push(from); }
+  if (from) { q.push('w.date >= ?'); p.push(from); }
   const to = (req.query.to || '').trim();
-  if (to) { q.push('date <= ?'); p.push(to); }
+  if (to) { q.push('w.date <= ?'); p.push(to); }
   const w = q.length ? 'WHERE ' + q.join(' AND ') : '';
+  // 暂停/终止客户的历史工时仍展示，客户名加【已退仓】后缀（仅展示层，不改库）；
+  // 新客户关联已被拦截，本 JOIN 只影响历史记录。
   return db
     .prepare(
-      `SELECT warehouse,work_type,customer_name,ship_orders,cartons,main_hours,other_hours,shared_hours,date
-       FROM work_hours ${w}`
+      `SELECT w.warehouse,w.work_type,
+              CASE WHEN c.customer_id IS NOT NULL AND c.coop_status<>'合作中' AND c.is_deleted=0
+                   THEN COALESCE(w.customer_name,c.short_name,c.company_name) || '【已退仓】'
+                   ELSE COALESCE(w.customer_name,c.short_name,c.company_name) END AS customer_name,
+              w.ship_orders,w.cartons,w.main_hours,w.other_hours,w.shared_hours,w.date
+       FROM work_hours w LEFT JOIN customers c ON c.customer_id = w.customer_id ${w}`
     )
     .all(...p);
 }

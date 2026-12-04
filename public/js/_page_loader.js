@@ -31,7 +31,7 @@
     stocktake_detail: 'js/stocktake.js', // 内部详情标签，与主页面共用脚本（同一文件只加载一次）
     sima_jd:          'js/sima-jd.js',
     ocean_crab:       'js/ocean-crab.js',
-    waybill_exception: 'js/waybill-exception.js', // 面单异常（三角色协作实时表格）
+    waybill_exception: 'js/waybill-exception.js', // 面单异常（容器父级，可直达）
     // 工时（4 个仓 pageId 共用同一 workhours.js）
     wh_lh:          'js/workhours.js',
     wh_jx:          'js/workhours.js',
@@ -85,25 +85,48 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=289'; // 2026-12-01 → 西玛京东单:行高预算计入页脚防溢出到第二页+拣货库位/货物代码字号加大2px并加粗
+  const BUILD_VERSION = 'v=334'; // 2026-12-04 → 仓储客户：合作状态筛选/全字段展开/资质图片/紧凑布局/暂停客户拦截
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
+  // 面单异常页依赖 RevoGrid（ESM Web Component）：先加载适配器注册 <revo-grid>，再加载页面脚本
+  const PRELOAD = {
+    'js/waybill-exception.js': [
+      ['js/vendor/revogrid-adapter.js?v=334', 'module'],
+      ['js/waybill-exception.grid.js?v=334', 'script'],
+    ],
+  };
+
   ERP.ensurePageScript = function (pageId) {
     const src = MAP[pageId];
     if (!src) return Promise.resolve();        // 核心脚本（tabs/app/menu/api/auth/drp）不走这里
     if (_loaded.has(src)) return Promise.resolve();
     if (_promises[src]) return _promises[src];  // 加载中，直接复用 Promise
-
-    _promises[src] = new Promise((resolve, reject) => {
+    const version = src === 'js/workhours.js' ? 'v=47' : BUILD_VERSION;
+    const deps = PRELOAD[src] || [];
+    const loadOne = (s, type) => {
+      if (_loaded.has(s)) return Promise.resolve();
+      if (_promises[s]) return _promises[s];
+      _promises[s] = new Promise((res, rej) => {
+        const el = document.createElement('script');
+        el.src = s;
+        el.dataset.pageSrc = s;
+        if (type === 'module') el.type = 'module';
+        el.async = true;
+        el.onload = () => { _loaded.add(s); res(); };
+        el.onerror = () => rej(new Error('依赖脚本加载失败：' + s));
+        document.head.appendChild(el);
+      }).finally(() => { delete _promises[s]; });
+      return _promises[s];
+    };
+    _promises[src] = Promise.all(deps.map(d => loadOne(d[0], d[1]))).then(() => new Promise((resolve, reject) => {
       const el = document.createElement('script');
-      el.src = src + '?' + (src === 'js/workhours.js' ? 'v=46' : BUILD_VERSION);       // ★ 固定版本号 → 浏览器缓存 24h（v=46: 第四批漏网修复 input[type=date] badInput 拦截）
+      el.src = src + '?' + version;
       el.dataset.pageSrc = src;
-      el.async = true;  // 异步注入
+      el.async = true;
       el.onload = () => { _loaded.add(src); resolve(); };
       el.onerror = () => reject(new Error('页面脚本加载失败：' + src));
       document.head.appendChild(el);
-    }).finally(() => { delete _promises[src]; });
-
+    }));
     return _promises[src];
   };
 })();

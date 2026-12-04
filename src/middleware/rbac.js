@@ -75,4 +75,12 @@ function menuGate(...paths) {
   };
 }
 
-module.exports = { ownerScope, readonlyGate, roleGate, ensureOwn, menuGate, hasMenuPerm };
+// 仅超级管理员：roleGate 的超管短路会让白名单内的普通管理员也通过，此处严格只认 role_code='super_admin'。
+function superAdminOnly(req, res, next) {
+  const u = req.user;
+  if (!u) return res.status(401).json({ error: '未登录' });
+  if (u.role_code !== 'super_admin') return res.status(403).json({ error: '仅超级管理员可操作' });
+  next();
+}
+
+module.exports = { ownerScope, readonlyGate, roleGate, ensureOwn, menuGate, hasMenuPerm, superAdminOnly };

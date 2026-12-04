@@ -16,7 +16,23 @@ const { setWarehouseSortPosition } = require('../services/warehouseSort');
 const XLSX = require('xlsx');
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
+const uploadImages = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 20 } });
 const CUSTOMER_TYPES = ['仓储客户', '共享单号', '快运物流'];
+
+// 图片魔数校验（与充值凭证图同口径，BLOB 按检测出的 mime 入库）
+function validImage(buf) {
+  if (!buf || buf.length < 8) return null;
+  const sig = buf.slice(0, 8).toString('hex');
+  if (sig.startsWith('ffd8ff')) return 'image/jpeg';
+  if (sig.startsWith('89504e470d0a1a0a')) return 'image/png';
+  if (sig.startsWith('474946383761') || sig.startsWith('474946383961')) return 'image/gif';
+  if (sig.startsWith('52494646') && buf.slice(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  if (buf.slice(0, 2).toString('hex') === '424d') return 'image/bmp';
+  return null;
+}
+function imageMeta(row) {
+  return { image_id: row.image_id, image_name: row.image_name, image_mime: row.image_mime, uploaded_at: row.uploaded_at };
+}
 
 router.use(auth);
 router.use(readonlyGate); // 查看者仅可查看，禁止新增/编辑/导入
@@ -27,7 +43,8 @@ router.use(readonlyGate); // 查看者仅可查看，禁止新增/编辑/导入
 const TYPE_PATH = { 仓储客户: 'cust_wh', 共享单号: 'cust_shared', 快运物流: 'cust_express' };
 router.use((req, res, next) => {
   // 公共端点放行：导入/模板/active/options（工时·订单下拉用，行内已按 owner 隔离）
-  if (req.path === '/import' || req.path === '/template' || req.path === '/active' || req.path === '/options') return next();
+  if (req.path === '/import' || req.path === '/template' || req.path === '/active' || req.path === '/options'
+      || /^\/images\/\d+$/.test(req.path)) return next();
   let type = (req.query && req.query.customer_type) || (req.body && req.body.customer_type) || '';
   // 注意：router.use 中间件里 req.params 恒为 {}（Express 不为 use 填充路由参数），
   // 带 :id 的 PUT/DELETE 必须从相对路径解析 id 回查行内 customer_type；
@@ -101,7 +118,10 @@ router.get('/', (req, res) => {
   const q = (req.query.q || '').trim();
   const type = req.query.customer_type || '';
   const wh = req.query.warehouse || '';
-  const coop = req.query.coop_status || '';
+  // 默认只看合作中；coop_status=all 显示全部（合作中在前、暂停/终止排最后）
+  const coopRaw = req.query.coop_status;
+  const coop = coopRaw === undefined || coopRaw === '' ? '合作中' : String(coopRaw);
+  const coopAll = coop === 'all';
   const page = Math.max(1, parseInt(req.query.page || '1', 10));
   const pageSize = Math.min(100, Math.max(1, parseInt(req.query.pageSize || '20', 10)));
 
@@ -123,7 +143,7 @@ router.get('/', (req, res) => {
     if (!CUSTOMER_TYPES.includes(type)) return res.status(400).json({ error: '客户类型非法' });
     where.push('c.customer_type = ?'); params.push(type);
   }
-  if (coop) { where.push('c.coop_status = ?'); params.push(coop); }
+  if (coop && coop !== 'all') { where.push('c.coop_status = ?'); params.push(coop); }
   if (q) {
     where.push('(c.company_name LIKE ? ESCAPE char(92) OR c.short_name LIKE ? ESCAPE char(92) OR c.customer_code LIKE ? ESCAPE char(92) OR c.contact_person LIKE ? ESCAPE char(92) OR c.phone LIKE ? ESCAPE char(92) OR c.erp_version LIKE ? ESCAPE char(92))');
     const like = '%' + escLike(q) + '%';
@@ -132,13 +152,29 @@ router.get('/', (req, res) => {
   const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
   const total = db.prepare(`SELECT COUNT(*) c FROM customers c ${joinWsc} ${whereSql}`).get(...params).c;
   // 分仓排序优先：wsc.sort_order → c.sort_order → 9999
-  const orderSql = wh
-    ? 'ORDER BY COALESCE(wsc.sort_order, c.sort_order, 9999) ASC, c.customer_id DESC'
-    : 'ORDER BY c.sort_order ASC, c.customer_id DESC';
+  // 全部视图：合作中在前，暂停客户统一排最后（状态键最优先）
+  const orderSql = (coopAll ? 'ORDER BY CASE WHEN c.coop_status = \'合作中\' THEN 0 ELSE 1 END ASC, ' : 'ORDER BY ')
+    + (wh
+      ? 'COALESCE(wsc.sort_order, c.sort_order, 9999) ASC, c.customer_id DESC'
+      : 'c.sort_order ASC, c.customer_id DESC');
   const rows = db.prepare(
     `SELECT c.* ${wh ? ', COALESCE(wsc.sort_order, c.sort_order, 9999) AS warehouse_sort_order' : ''}
      FROM customers c ${joinWsc} ${whereSql} ${orderSql} LIMIT ? OFFSET ?`
   ).all(...params, pageSize, (page - 1) * pageSize);
+  // 列表页需要每仓独立排序号（全展开列），一次查询注入，避免 N+1
+  if (rows.length) {
+    const ids = rows.map((r) => r.customer_id);
+    const ph = ids.map(() => '?').join(',');
+    const allSorts = db.prepare(
+      `SELECT customer_id, warehouse, sort_order FROM warehouse_sort_config WHERE customer_id IN (${ph}) AND sort_order < 9999`
+    ).all(...ids);
+    rows.forEach((r) => {
+      const map = {};
+      WAREHOUSES.forEach((w) => { map[w] = null; });
+      allSorts.filter((s) => s.customer_id === r.customer_id).forEach((s) => { map[s.warehouse] = s.sort_order; });
+      r.warehouse_sorts = map;
+    });
+  }
   res.json({ data: rows, total, page, pageSize });
 });
 
@@ -247,6 +283,8 @@ router.get('/options', (req, res) => {
   const params = [];
   // ★ 已删除货主不参与新录入关联（工时/调拨单传 excludeDeleted=1）
   if (String(req.query.excludeDeleted || '') === '1') where.push('c.is_deleted = 0');
+  // 新工时关联：暂停/终止客户不再可选（编辑历史记录不受此限制，见 workhours resolveCustomer）
+  if (String(req.query.excludePaused || '') === '1') where.push("c.coop_status = '合作中'");
 
   // ★ SQL 参数顺序：JOIN ON 的 ? 必须先 push（和 GET / 列表同理）
   let joinWsc = '';
@@ -311,7 +349,7 @@ router.get('/export', (req, res) => {
   const scope = ownerScope(req);
   if (scope.sql) { where.push(scope.sql.replace(/customers\./g, 'c.')); params.push(...scope.params); }
   where.push('c.customer_type = ?'); params.push(type);
-  if (coop) { where.push('c.coop_status = ?'); params.push(coop); }
+  if (coop && coop !== 'all') { where.push('c.coop_status = ?'); params.push(coop); }
   if (q) {
     where.push('(c.company_name LIKE ? ESCAPE char(92) OR c.short_name LIKE ? ESCAPE char(92) OR c.customer_code LIKE ? ESCAPE char(92) OR c.contact_person LIKE ? ESCAPE char(92) OR c.phone LIKE ? ESCAPE char(92) OR c.erp_version LIKE ? ESCAPE char(92))');
     const like = '%' + escLike(q) + '%';
@@ -558,6 +596,7 @@ router.get('/:id', (req, res) => {
   if (!ensureOwn(req, r)) return res.status(403).json({ error: '无权访问他人负责的客户' });
   // 注入所有仓的独立排序配置，供详情页多仓 sort_order 回填
   enrichWithWarehouseSorts(r);
+  r.images = db.prepare('SELECT * FROM customer_images WHERE customer_id=? ORDER BY image_id').all(r.customer_id).map(imageMeta);
   res.json({ data: r });
 });
 
@@ -738,6 +777,80 @@ router.post('/:id/restore', roleGate('管理员', '超级管理员'), (req, res)
   const row = db.prepare('SELECT * FROM customers WHERE customer_id=?').get(old.customer_id);
   writeAudit(req, 'restore', old.customer_id, old, row);
   res.json({ data: row });
+});
+
+// ---------- 客户资质图片（营业执照等） ----------
+// BLOB 入 DB，列表只返回元数据，看图走受鉴权的 /customers/images/:imageId。
+function customerExists(id) {
+  return !!db.prepare('SELECT 1 FROM customers WHERE customer_id=? AND is_deleted=0').get(id);
+}
+
+router.post('/:id/images', roleGate('管理员', '超级管理员'), uploadImages.array('images'), (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: '客户编号非法' });
+  if (!customerExists(id)) return res.status(404).json({ error: '客户不存在' });
+  const old = db.prepare('SELECT * FROM customers WHERE customer_id=?').get(id);
+  if (!ensureOwn(req, old)) return res.status(403).json({ error: '无权操作他人负责的客户' });
+  const files = Array.isArray(req.files) ? req.files : [];
+  if (!files.length) return res.status(400).json({ error: '请选择图片' });
+  const prepared = [];
+  try {
+    for (const file of files) {
+      const mime = validImage(file.buffer);
+      if (!mime) throw new Error('图片格式不支持，请上传 JPG/PNG/GIF/WEBP/BMP');
+      prepared.push({ blob: file.buffer, mime, name: String(file.originalname || '').slice(0, 255) });
+    }
+  } catch (e) {
+    return res.status(400).json({ error: e.message });
+  }
+  const insert = db.prepare(`INSERT INTO customer_images (customer_id, image_blob, image_mime, image_name)
+    VALUES (?,?,?,?)`);
+  db.exec('BEGIN');
+  try {
+    const ids = prepared.map((p) => insert.run(id, p.blob, p.mime, p.name).lastInsertRowid);
+    db.exec('COMMIT');
+    writeAudit(req, 'update', id, { images: 'before' }, { images: 'added', count: ids.length });
+    res.json({ data: { added: ids.length, images: ids.map((iid) => imageMeta(db.prepare('SELECT * FROM customer_images WHERE image_id=?').get(iid))) } });
+  } catch (e) {
+    db.exec('ROLLBACK');
+    sendServerError(res, e);
+  }
+});
+
+router.get('/:id/images', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: '客户编号非法' });
+  if (!customerExists(id)) return res.status(404).json({ error: '客户不存在' });
+  const old = db.prepare('SELECT * FROM customers WHERE customer_id=?').get(id);
+  if (!ensureOwn(req, old)) return res.status(403).json({ error: '无权操作他人负责的客户' });
+  const rows = db.prepare('SELECT * FROM customer_images WHERE customer_id=? ORDER BY image_id').all(id);
+  res.json({ data: rows.map(imageMeta) });
+});
+
+router.get('/images/:imageId', (req, res) => {
+  const iid = Number(req.params.imageId);
+  if (!Number.isInteger(iid) || iid <= 0) return res.status(400).json({ error: '图片编号非法' });
+  const row = db.prepare(`SELECT i.image_blob, i.image_mime, c.customer_id, c.owner_user_id
+    FROM customer_images i JOIN customers c ON c.customer_id = i.customer_id WHERE i.image_id=?`).get(iid);
+  if (!row || !row.image_blob || !row.image_blob.length) return res.status(404).json({ error: '图片不存在' });
+  if (!ensureOwn(req, row)) return res.status(403).json({ error: '无权访问该图片' });
+  // node:sqlite 返回 BLOB 为 Uint8Array，Express4 res.send 需 Buffer，否则裂图（同充值凭证图）
+  res.setHeader('Content-Type', row.image_mime || 'application/octet-stream');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Pragma', 'no-cache');
+  res.send(Buffer.from(row.image_blob));
+});
+
+router.delete('/images/:imageId', roleGate('管理员', '超级管理员'), (req, res) => {
+  const iid = Number(req.params.imageId);
+  if (!Number.isInteger(iid) || iid <= 0) return res.status(400).json({ error: '图片编号非法' });
+  const row = db.prepare(`SELECT i.customer_id, c.owner_user_id FROM customer_images i
+    JOIN customers c ON c.customer_id = i.customer_id WHERE i.image_id=?`).get(iid);
+  if (!row) return res.status(404).json({ error: '图片不存在' });
+  if (!ensureOwn(req, row)) return res.status(403).json({ error: '无权操作该图片' });
+  db.prepare('DELETE FROM customer_images WHERE image_id=?').run(iid);
+  writeAudit(req, 'update', row.customer_id, { images: 'before' }, { images: 'deleted', image_id: iid });
+  res.json({ data: { image_id: iid, deleted: true } });
 });
 
 // 审计：统一走全局日志服务工厂（★ C层：消除手写 wrapper 重复）

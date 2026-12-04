@@ -230,6 +230,7 @@ function runMigrations() {
     require('./migrateWorkhoursSubmitter').run(c);
     require('./migrateWorkhoursWorkload').run(c);
     require('./migrateCustomersDefaultUnit').run(c);
+    require('./migrateCustomerImages').run(c, { verbose: true });
     require('./migrateCustomersRemoveUnique').run(c, { verbose: true });
     require('./migrateWscRemoveFk').run(c, { verbose: true });
     require('./migrateRemoveStockMenus').run(c, { verbose: true });
@@ -334,6 +335,12 @@ function runMigrations() {
 
     // 2026-11-30：面单异常模块（三角色协作实时表格 + 幂等 upsert + 留痕）
     require('./migrateWaybillException').run(c, { verbose: true });
+    // 2026-12-02：撤销面单异常 3 个子视图，恢复父级菜单直达（失败不阻断迁移链）
+    try {
+      require('../../scripts/migrateWaybillDirectMenu').run(c, (m) => console.log(m));
+    } catch (e) {
+      console.error('[db-migrate] ⚠️ 面单异常菜单恢复失败（不阻断）：', e.message);
+    }
     require('./migrateRolesCleanup').run(c);
     console.log('[db-migrate] ✅ 全部迁移完成');
   } catch (e) {
