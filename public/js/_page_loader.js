@@ -85,14 +85,14 @@
 
   // 版本号：配合 Express 静态资源 Cache-Control: public, max-age=86400, immutable
   // 版本不变 → 浏览器 24h disk cache；版本变 → URL 变浏览器自动下载
-  const BUILD_VERSION = 'v=334'; // 2026-12-04 → 仓储客户：合作状态筛选/全字段展开/资质图片/紧凑布局/暂停客户拦截
+  const BUILD_VERSION = 'v=340'; // 2026-12-05 → 面单异常：已有值改动/删除加随机4位验证码（空白格/Excel导入不校验）
 
   // 返回 Promise：该 page 对应的 JS 文件已注入并执行完毕
   // 面单异常页依赖 RevoGrid（ESM Web Component）：先加载适配器注册 <revo-grid>，再加载页面脚本
   const PRELOAD = {
     'js/waybill-exception.js': [
-      ['js/vendor/revogrid-adapter.js?v=334', 'module'],
-      ['js/waybill-exception.grid.js?v=334', 'script'],
+      ['js/vendor/revogrid-adapter.js?v=340', 'module'],
+      ['js/waybill-exception.grid.js?v=340', 'script'],
     ],
   };
 

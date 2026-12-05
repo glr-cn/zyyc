@@ -1,7 +1,7 @@
-﻿// ============================================================================
+// ============================================================================
 //  盘点归档独立列表页 · v200
 //  ----------------------------------------------------------------------------
-//  四个新需求：① 数据来源列 + 筛选；② 盘点方式列；③ 起止日期（默认本月）；
+//  四个新需求：① 数据来源列 + 筛选；② 盘点方式列；③ 日期范围（默认最近7天，有数据日期标绿）；
 //  ④ 分页（20/30/50/100/200/500，默认20）。
 // ============================================================================
 
@@ -16,18 +16,15 @@
   let page = 0;         // 当前页（从 0 起）
   let pageSize = 20;
   let returnFocus = null; // ★ 2026-11-28：从详情「返回录入」携带的上下文（本次访问内用于定位/高亮）
+  let drp = null;         // 日期范围选择器（按日；有数据日期标绿）
 
-  // 默认本月起止（YYYY-MM-DD）
-  function defaultMonthRange() {
-    const n = new Date();
-    const y = n.getFullYear(), m = n.getMonth();
-    const first = new Date(y, m, 1);
-    const last = new Date(y, m + 1, 0);
+  // ★ 2026-12-02：默认最近 7 天（含今天），与工时汇总「最近7天」口径一致
+  function defaultRange() {
+    // 无本地时间工具时自算，避开 util.iso() 的 UTC 偏移（toISOString 会把本地日期错后一天）
     const pad = (x) => String(x).padStart(2, '0');
-    return {
-      startDate: y + '-' + pad(m + 1) + '-' + pad(first.getDate()),
-      endDate:   y + '-' + pad(m + 1) + '-' + pad(last.getDate()),
-    };
+    const fmt = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+    const t = new Date();
+    return { startDate: fmt(new Date(t.getFullYear(), t.getMonth(), t.getDate() - 6)), endDate: fmt(t) };
   }
 
   function esc(s) {
@@ -50,13 +47,38 @@
       '<option value="bests"' + (filter.source === 'bests' ? ' selected' : '') + '>百世WMS</option>' +
       '<option value="wdt"' + (filter.source === 'wdt' ? ' selected' : '') + '>旺店通WMS</option>';
     return '<div class="st-arch-filter">' +
-      '<label>日期起：<input type="date" id="stArchStart" value="' + esc(filter.startDate) + '"></label>' +
-      '<label>日期止：<input type="date" id="stArchEnd" value="' + esc(filter.endDate) + '"></label>' +
+      '<label>日期范围：<span id="stArchDrpSlot"></span></label>' +
       '<label>客户名称：<input type="text" id="stArchOwner" value="' + esc(filter.owner) + '" placeholder="按货主/客户名称筛选" style="width:160px;"></label>' +
       '<label>来源：<select id="stArchSource">' + opts + '</select></label>' +
       '<button id="stArchFilterBtn" class="st-btn small" type="button">🔍 筛选</button>' +
       '<button id="stArchFilterReset" class="st-btn small ghost" type="button">重置</button>' +
     '</div>';
+  }
+
+  // 日期范围选择器：固定按日（只按日查询）；有归档数据的日期在日历里标绿
+  function initDateRange() {
+    const slot = host && host.querySelector('#stArchDrpSlot');
+    if (!slot || !window.DateRangePicker) return;
+    if (drp && drp.destroy) { drp.destroy(); drp = null; }
+    drp = new window.DateRangePicker({
+      mount: slot,
+      mode: 'day',
+      startDate: filter.startDate,
+      endDate: filter.endDate,
+      coverageProvider: (range) => API.get(API_BASE + '/archives/day-coverage', {
+        startDate: range.startDate,
+        endDate: range.endDate,
+      }),
+      onChange: (v) => {
+        filter.startDate = v.startDate;
+        filter.endDate = v.endDate;
+        page = 0;
+        loadArchives();
+      },
+    });
+    // 用户要求「只按日查询」：隐藏维度下拉，禁止切到按周/按月
+    const sel = slot.querySelector('.drp-mode');
+    if (sel) sel.style.display = 'none';
   }
 
   function paginationBar() {
@@ -123,6 +145,7 @@
     await pinReturnFocus();
     if (host) host.innerHTML = '<div class="st-archives">' + archiveTable() + '</div>';
     bind();
+    initDateRange();
     // 滚动到高亮行
     const focusEl = host && host.querySelector('tr[data-focus="1"]');
     if (focusEl && typeof focusEl.scrollIntoView === 'function') {
@@ -148,20 +171,18 @@
 
   function bind() {
     if (!host) return;
-    // 筛选
+    // 筛选（日期由 DateRangePicker 的 onChange 直接生效，这里只处理客户/来源）
     const fbtn = host.querySelector('#stArchFilterBtn');
     if (fbtn) fbtn.onclick = () => {
-      filter.startDate = (host.querySelector('#stArchStart') && host.querySelector('#stArchStart').value) || '';
-      filter.endDate   = (host.querySelector('#stArchEnd')   && host.querySelector('#stArchEnd').value)   || '';
-      filter.owner     = (host.querySelector('#stArchOwner') && host.querySelector('#stArchOwner').value.trim()) || '';
+      filter.owner  = (host.querySelector('#stArchOwner') && host.querySelector('#stArchOwner').value.trim()) || '';
       const srcSel = host.querySelector('#stArchSource');
-      filter.source    = srcSel ? srcSel.value : '';
+      filter.source = srcSel ? srcSel.value : '';
       page = 0;
       loadArchives();
     };
     const rbtn = host.querySelector('#stArchFilterReset');
     if (rbtn) rbtn.onclick = () => {
-      const def = defaultMonthRange();
+      const def = defaultRange();
       filter = { startDate: def.startDate, endDate: def.endDate, owner: '', source: '' };
       page = 0; pageSize = 20;
       loadArchives();
@@ -256,7 +277,7 @@
       page = 0;
     }
     if (!filter.startDate && !filter.endDate) {
-      const def = defaultMonthRange();
+      const def = defaultRange();
       filter.startDate = def.startDate;
       filter.endDate = def.endDate;
     }

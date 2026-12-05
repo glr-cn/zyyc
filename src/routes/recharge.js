@@ -44,6 +44,33 @@ function bizError(res, e) {
   return sendServerError(res, e);
 }
 
+// ========== 充值账号（全局维护卡片） ==========
+router.get('/accounts', (req, res) => {
+  try { res.json(svc.listAccounts(db)); }
+  catch (e) { return sendServerError(res, e); }
+});
+router.post('/accounts', (req, res) => {
+  try {
+    const r = svc.createAccount(db, req.body, req.user);
+    writeLog(req, { table: svc.TABLE_ACCOUNT, module: MODULE, action: 'create', targetId: r.account_id, after: r });
+    res.status(201).json(r);
+  } catch (e) { return bizError(res, e); }
+});
+router.put('/accounts/:id', (req, res) => {
+  try {
+    const r = svc.updateAccount(db, Number(req.params.id), req.body);
+    writeLog(req, { table: svc.TABLE_ACCOUNT, module: MODULE, action: 'update', targetId: r.account_id, after: r });
+    res.json(r);
+  } catch (e) { return bizError(res, e); }
+});
+router.delete('/accounts/:id', (req, res) => {
+  try {
+    const r = svc.deleteAccount(db, Number(req.params.id));
+    writeLog(req, { table: svc.TABLE_ACCOUNT, module: MODULE, action: 'delete', targetId: r.account_id, before: r });
+    res.json({ ok: true });
+  } catch (e) { return bizError(res, e); }
+});
+
 // ========== 快递公司档案 ==========
 router.get('/companies', (req, res) => {
   try { res.json(svc.listCompanies(db, req.query)); }
@@ -205,6 +232,12 @@ router.get('/records', (req, res) => {
   catch (e) { return sendServerError(res, e); }
 });
 
+// 日历「有数据」标注：按 scope 取有充值记录的日期范围（yyyy-MM-dd[]）。
+router.get('/coverage', (req, res) => {
+  try { res.json(svc.recordCoverage(db, req.query)); }
+  catch (e) { return sendServerError(res, e); }
+});
+
 router.get('/image/:id', (req, res) => {
   // ★ 诊断日志（裂图排查）：journalctl -u light-erp@<槽位> | grep '[image][get]'
   console.log('[image][get] 请求 id=' + req.params.id);
@@ -270,8 +303,7 @@ router.get('/records/export', (req, res) => {
 
 router.post('/records', upload.single('image'), (req, res) => {
   try {
-    // ★ 单条录入也包进写事务：客户共享额度池路径会先 ensurePoolLink（INSERT link + 价格历史）
-    //   再 INSERT 记录，中途校验失败必须整段回滚，绝不留孤儿 link/价格历史。
+    // ★ 单条录入也包进写事务，中途校验失败必须整段回滚。
     let r;
     svc.withImmediateTx(db, () => { r = svc.createRecord(db, req.body, req.file, req.user); });
     writeLog(req, { table: svc.TABLE_RECORD, module: MODULE, action: 'create', targetId: r.record_id,
@@ -443,6 +475,16 @@ router.post('/issues', (req, res) => {
     console.error('[issue][create] 失败:', e.message);
     return bizError(res, e);
   }
+});
+
+// ★ 客户维度批量领用：单事务多条，任一条失败整批回滚
+router.post('/issues/batch', (req, res) => {
+  try {
+    const r = svc.createIssuesBatch(db, req.body, req.user);
+    writeLog(req, { table: svc.TABLE_ISSUE, module: MODULE, action: 'create', targetId: 'batch',
+      after: { rows: r.rows, total_quantity: r.total_quantity, issued_by: req.body.issued_by } });
+    res.status(201).json({ ok: true, rows: r.rows, total_quantity: r.total_quantity });
+  } catch (e) { return bizError(res, e); }
 });
 
 router.put('/issues/:id', (req, res) => {

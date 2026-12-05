@@ -13,6 +13,12 @@
 const FINGERPRINT_NAME = 'waybill_exception_module_20261130';
 // 2026-12-01：异常处理工作台 v2 —— 显式动作驱动状态机 + SLA + 留痕
 const V2_FINGERPRINT_NAME = 'waybill_exception_module_20261201_v2';
+// 2026-12-01：v3 —— 删除权限（创建人列），超管可删全部，其他人只能删自己创建的
+const V3_FINGERPRINT_NAME = 'waybill_exception_module_20261201_v3_delete';
+// 2026-12-02：v4 —— 派送状态列（客服导入「物流在途」原始表格）
+const V4_FINGERPRINT_NAME = 'waybill_exception_module_20261202_v4_delivery_status';
+// 2026-12-05：v5 —— 二次复核状态列（跟踪路由：拦截入库 / 换单补发）
+const V5_FINGERPRINT_NAME = 'waybill_exception_module_20261205_v5_secondary_review';
 
 const MAIN_SQL = `
 CREATE TABLE IF NOT EXISTS waybill_exception (
@@ -22,6 +28,7 @@ CREATE TABLE IF NOT EXISTS waybill_exception (
   customer         TEXT NOT NULL DEFAULT '',         -- 客户
   warehouse        TEXT NOT NULL DEFAULT '',         -- 仓库
   carrier          TEXT NOT NULL DEFAULT '',         -- 快递公司
+  delivery_status  TEXT NOT NULL DEFAULT '',         -- 派送状态（客服导入原始表格）
   inbound_no       TEXT NOT NULL DEFAULT '',         -- ASN 入库单号（仓库录入）
   status           TEXT NOT NULL DEFAULT '仓内拦截', -- 当前状态（calcStatus 计算 + 人工覆盖）
   sign_time        TEXT NOT NULL DEFAULT '',         -- 客户正常签收时间（客服跟进）
@@ -102,6 +109,33 @@ function isV2Applied(db) {
   ensureFingerprint(db);
   return !!db.prepare('SELECT 1 FROM _erp_migrations WHERE name=?').get(V2_FINGERPRINT_NAME);
 }
+function isV3Applied(db) {
+  ensureFingerprint(db);
+  return !!db.prepare('SELECT 1 FROM _erp_migrations WHERE name=?').get(V3_FINGERPRINT_NAME);
+}
+function markAppliedV3(db) {
+  ensureFingerprint(db);
+  db.prepare("INSERT OR IGNORE INTO _erp_migrations (name, applied_at) VALUES (?, datetime('now','localtime'))")
+    .run(V3_FINGERPRINT_NAME);
+}
+function isV4Applied(db) {
+  ensureFingerprint(db);
+  return !!db.prepare('SELECT 1 FROM _erp_migrations WHERE name=?').get(V4_FINGERPRINT_NAME);
+}
+function markAppliedV4(db) {
+  ensureFingerprint(db);
+  db.prepare("INSERT OR IGNORE INTO _erp_migrations (name, applied_at) VALUES (?, datetime('now','localtime'))")
+    .run(V4_FINGERPRINT_NAME);
+}
+function isV5Applied(db) {
+  ensureFingerprint(db);
+  return !!db.prepare('SELECT 1 FROM _erp_migrations WHERE name=?').get(V5_FINGERPRINT_NAME);
+}
+function markAppliedV5(db) {
+  ensureFingerprint(db);
+  db.prepare("INSERT OR IGNORE INTO _erp_migrations (name, applied_at) VALUES (?, datetime('now','localtime'))")
+    .run(V5_FINGERPRINT_NAME);
+}
 
 // v2 新增字段（全部幂等 ALTER TABLE，不重建表、不丢数据）
 const V2_COLUMNS = [
@@ -159,6 +193,86 @@ function runV2Migration(db, log) {
   } catch (e) {
     console.warn('[waybill-exception] v2 迁移异常（已容错跳过）：', e.message);
     log('v2 迁移异常，已跳过：' + e.message);
+  }
+}
+
+/**
+ * v3 迁移：给主表加创建人列，用于「超管可删全部、其他人只能删自己创建的」权限校验。
+ * 幂等 ALTER + 旧数据按 operator 姓名回填 users.user_id（找不到则不填，保持 0）。
+ * 全程容错，失败不阻断迁移链。
+ */
+function runV3Migration(db, log) {
+  if (isV3Applied(db)) { log('v3 迁移已应用过，跳过'); return; }
+  try {
+    const defs = [
+      'created_by_id INTEGER NOT NULL DEFAULT 0',       // 创建人 user_id（删除权限判定）
+      "created_by    TEXT NOT NULL DEFAULT ''",        // 创建人显示名（展示/审计）
+    ];
+    for (const def of defs) {
+      const col = def.split(/\s+/)[0];
+      if (!columnExists(db, 'waybill_exception', col)) {
+        db.exec(`ALTER TABLE waybill_exception ADD COLUMN ${def}`);
+        log('v3 新列已追加：' + col);
+      }
+    }
+    // 旧数据回填：按最后操作人姓名关联 users 表的 user_id（历史数据近似归属）
+    if (tableExists(db, 'users')) {
+      const cols = db.prepare('PRAGMA table_info(users)').all().map(c => c.name);
+      const idCol = cols.includes('user_id') ? 'user_id' : (cols.includes('id') ? 'id' : null);
+      if (idCol) {
+        const nameCol = cols.includes('display_name') ? 'display_name' : (cols.includes('username') ? 'username' : null);
+        if (nameCol) {
+          const r = db.prepare(
+            `UPDATE waybill_exception SET created_by_id=(SELECT ${idCol} FROM users WHERE ${nameCol}=waybill_exception.operator LIMIT 1),
+             created_by=operator
+             WHERE created_by_id=0 AND operator<>''`
+          ).run();
+          log('v3 旧数据创建人回填：' + r.changes + ' 行');
+        }
+      }
+    }
+    try { db.exec('CREATE INDEX IF NOT EXISTS idx_we_created_by ON waybill_exception(created_by_id)'); }
+    catch (e) { log('v3 索引跳过：' + e.message); }
+    markAppliedV3(db);
+  } catch (e) {
+    console.warn('[waybill-exception] v3 迁移异常（已容错跳过）：', e.message);
+    log('v3 迁移异常，已跳过：' + e.message);
+  }
+}
+
+/**
+ * v4 迁移：给主表加派送状态列（客服导入「物流在途」原始表格）。
+ * 幂等 ALTER + 指纹标记；全程容错，失败不阻断迁移链。
+ */
+function runV4Migration(db, log) {
+  if (isV4Applied(db)) { log('v4 迁移已应用过，跳过'); return; }
+  try {
+    if (!columnExists(db, 'waybill_exception', 'delivery_status')) {
+      db.exec("ALTER TABLE waybill_exception ADD COLUMN delivery_status TEXT NOT NULL DEFAULT ''");
+      log('v4 新列已追加：delivery_status');
+    }
+    markAppliedV4(db);
+  } catch (e) {
+    console.warn('[waybill-exception] v4 迁移异常（已容错跳过）：', e.message);
+    log('v4 迁移异常，已跳过：' + e.message);
+  }
+}
+
+/**
+ * v5 迁移：给主表加二次复核状态列（跟踪路由卡专用）。
+ * 幂等 ALTER + 指纹标记；全程容错，失败不阻断迁移链。
+ */
+function runV5Migration(db, log) {
+  if (isV5Applied(db)) { log('v5 迁移已应用过，跳过'); return; }
+  try {
+    if (!columnExists(db, 'waybill_exception', 'secondary_review_status')) {
+      db.exec("ALTER TABLE waybill_exception ADD COLUMN secondary_review_status TEXT NOT NULL DEFAULT ''");
+      log('v5 新列已追加：secondary_review_status');
+    }
+    markAppliedV5(db);
+  } catch (e) {
+    console.warn('[waybill-exception] v5 迁移异常（已容错跳过）：', e.message);
+    log('v5 迁移异常，已跳过：' + e.message);
   }
 }
 
@@ -228,6 +342,15 @@ function run(db, { verbose = false } = {}) {
 
   // 3. v2 字段 + 旧数据映射（在菜单步骤之后，独立于旧指纹；失败不阻断迁移链）
   runV2Migration(db, log);
+
+  // 4. v3 创建人列（删除权限判定），独立于 v2 指纹；失败不阻断迁移链
+  runV3Migration(db, log);
+
+  // 5. v4 派送状态列（客服导入「物流在途」原始表格），失败不阻断迁移链
+  runV4Migration(db, log);
+
+  // 6. v5 二次复核状态列（跟踪路由），失败不阻断迁移链
+  runV5Migration(db, log);
 
   if (!changed) log('所有表已存在，无变更');
   return { changed };

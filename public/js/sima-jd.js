@@ -532,7 +532,7 @@
             '<button class="st-btn sm" data-act="view" data-id="' + a.archive_id + '">👁 查看</button> ' +
             '<button class="st-btn sm" data-act="print" data-id="' + a.archive_id + '">🖨 打印</button> ' +
             '<button class="st-btn sm" data-act="dl" data-id="' + a.archive_id + '">⬇ 导出</button> ' +
-            '<button class="st-btn sm" data-act="del" data-id="' + a.archive_id + '">🗑 删除</button>' +
+            (a.can_delete !== false ? '<button class="st-btn sm" data-act="del" data-id="' + a.archive_id + '">🗑 删除</button>' : '') +
           '</td>' +
           '</tr>').join('') +
         '</tbody></table>' : '<div style="text-align:center;color:#999;padding:32px;">暂无归档记录</div>') +
@@ -919,6 +919,41 @@
     document.getElementById('simaArchive').onclick = doArchiveMain;
     document.getElementById('simaArchiveBtn').onclick = showArchives;
     document.getElementById('simaGoodsBtn').onclick = openGoodsDialog;
+    bindTableSelection();
+  }
+
+  // 数据预览表：点单元格整行选中、点表头整列选中（再次点击同一行/列取消）
+  function bindTableSelection() {
+    const table = document.getElementById('simaTable');
+    if (!table) return;
+    const clearSel = () => table.querySelectorAll('.st-sel, .st-row-sel').forEach((el) => el.classList.remove('st-sel', 'st-row-sel'));
+    table.addEventListener('click', (ev) => {
+      const th = ev.target.closest('thead th');
+      if (th && table.contains(th)) {
+        const idx = Array.prototype.indexOf.call(th.parentNode.children, th);
+        const already = th.classList.contains('st-sel');
+        clearSel();
+        if (!already) {
+          th.classList.add('st-sel');
+          table.querySelectorAll('tbody tr').forEach((tr) => {
+            const td = tr.children[idx];
+            if (td) td.classList.add('st-sel');
+          });
+        }
+        return;
+      }
+      const td = ev.target.closest('tbody td');
+      if (td && table.contains(td)) {
+        const tr = td.parentNode;
+        const already = tr.classList.contains('st-row-sel');
+        clearSel();
+        table.querySelectorAll('tbody tr').forEach((x) => x.classList.remove('st-row-sel'));
+        if (!already) {
+          tr.classList.add('st-row-sel');
+          Array.prototype.forEach.call(tr.children, (c) => c.classList.add('st-sel'));
+        }
+      }
+    });
   }
 
   function doPrintMain() {

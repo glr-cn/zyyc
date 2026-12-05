@@ -354,6 +354,20 @@ test('归档列表新列：时间(YYYY-MM-DD HH:MM:SS)/货主/库存数量/可�
   assert.ok(route.includes('stocktotal:') && route.includes('avail_total:'), 'DTO 带库存/可用合计');
 });
 
+test('盘点结果录入：日期改为按日范围组件 + 最近7天默认 + 有数据日期标绿', () => {
+  const arc = fs.readFileSync(path.join(root, 'public/js/stocktake-archive.js'), 'utf8');
+  // 旧的两个 input[type=date] 已移除，改用全局 DateRangePicker（固定按日，只按日查询）
+  assert.ok(!arc.includes('id="stArchStart"') && !arc.includes('id="stArchEnd"'), '不再用起止两个日期输入');
+  assert.ok(arc.includes("new window.DateRangePicker"), '使用范围选择组件');
+  assert.ok(arc.includes("mode: 'day'"), '固定按日维度');
+  assert.ok(arc.includes("slot.querySelector('.drp-mode')") && arc.includes("sel.style.display = 'none'"), '隐藏维度下拉，禁止切到按周/按月');
+  assert.ok(arc.includes('t.getDate() - 6') && arc.includes('getFullYear()'), '默认最近7天（含今天，按本地日期算避免UTC偏移）');
+  assert.ok(arc.includes('coverageProvider') && arc.includes('/archives/day-coverage'), '有数据日期标绿');
+  assert.ok(arc.includes('onChange: (v) =>'), '选完日期即按日范围刷新');
+  const route = fs.readFileSync(path.join(root, 'src/routes/stocktakes.js'), 'utf8');
+  assert.ok(route.includes("router.get('/archives/day-coverage'"), '后端提供归档日期覆盖接口');
+});
+
 test('归档列表页导出：先用 archive_id 取报告列表再按 report_id 导出（修复 404）', () => {
   const arc = fs.readFileSync(path.join(root, 'public/js/stocktake-archive.js'), 'utf8');
   // 旧 bug：拼成 /<archiveId>/report/export，段顺序反了且传错 ID → 404

@@ -1,10 +1,14 @@
 /* ============================================================
-   面单异常 — 三角色协作实时表格（客服/仓库/退货）
-   Excel/金山文档式交互：单击选中、双击编辑、Delete 清空、
-   同列 Shift+点击 / 拖拽多选（只选本列）、空白草稿行批量粘贴自动展开、回车/失焦自动保存
+   面单异常 — 三角色协作实时工作台（客服/仓库/退货）
+   Excel 能力由开源组件 RevoGrid（@revolist/revogrid v4.32.4, MIT）提供：
+   虚拟滚动 2000+ 空白行、Excel 式复制粘贴/区域选择/双击编辑/Delete 清空。
+   本文件负责：看板卡片、报表 Tab、角色视图、查询/导入/导出、批量编辑、
+   8 秒轮询与 SLA 倒计时，并把网格的编辑/粘贴结果落库。
    ============================================================ */
 (function () {
   const PAGE = 'waybill_exception';
+  // 父级菜单直达，只有客服视图一个工作台；不再按子视图预设筛选。
+  // 数据范围统一由「当前状态标卡 + SLA 卡片 + 表头筛选」控制（见后端口径）。
 
   function esc(s) {
     if (window.ERP && window.ERP.escapeHtml) return window.ERP.escapeHtml(s);
@@ -17,268 +21,312 @@
     else alert(msg);
   }
 
-  // ---------- 角色字段权限矩阵（单元格可编辑字段） ----------
-  // 快递单号在三个视图都可编辑：新行必填 / 退货关联用
-  const EDITABLE = {
-    客服: ['waybill_no', 'ship_time', 'customer', 'warehouse', 'carrier', 'exception_type', 'inbound_no', 'reship_no', 'sign_time', 'sign_status', 'remark'],
-    仓库: ['waybill_no', 'customer', 'warehouse', 'carrier', 'exception_reason', 'remark'],
-    退货: ['waybill_no', 'return_reg_no', 'return_sign_status', 'sign_status', 'sign_time', 'remark'],
-  };
-  // 批量下拉字段（不含主键 waybill_no）
-  const BATCH_FIELDS = {
-    客服: ['ship_time', 'customer', 'warehouse', 'carrier', 'exception_type', 'inbound_no', 'reship_no', 'sign_time', 'sign_status', 'remark'],
-    仓库: ['customer', 'warehouse', 'carrier', 'exception_reason', 'remark'],
-    退货: ['return_reg_no', 'return_sign_status', 'sign_status', 'sign_time', 'remark'],
-  };
-  // 各角色推荐录入列（草稿行高亮提示）
+  // ---------- 系统计算列（不可手工编辑，与后端白名单/适配层一致） ----------
+  // 取消三视图后所有业务字段对所有角色放开；状态/倒计时/登记时间/更新时间/操作人由后端计算。
+  const SYSTEM_COLS = ['status', 'remaining_text', 'registered_at', 'updated_at', 'operator'];
   const COLS = [
-    { key: 'waybill_no', label: '快递单号 *', w: 180 },
-    { key: 'ship_time', label: '发货时间', w: 150 },
+    { key: 'waybill_no', label: '快递单号 *', w: 170 },
+    { key: 'ship_time', label: '发货时间', w: 145 },
     { key: 'customer', label: '客户', w: 130 },
     { key: 'warehouse', label: '仓库', w: 110 },
     { key: 'carrier', label: '快递公司', w: 110 },
-    { key: 'exception_type', label: '异常类型', w: 100 },
-    { key: 'exception_reason', label: '异常原因', w: 110 },
-    { key: 'registered_at', label: '登记时间', w: 150 },
+    { key: 'delivery_status', label: '派送状态', w: 110 },
+    { key: 'exception_reason', label: '初步核实状态', w: 130 },
+    { key: 'registered_at', label: '登记时间', w: 145 },
+    { key: 'finished_at', label: '完结时间', w: 145 },
     { key: 'status', label: '当前状态', w: 130 },
     { key: 'remaining_text', label: 'SLA 倒计时', w: 150 },
-    { key: 'inbound_no', label: '入库单号', w: 150 },
-    { key: 'reship_no', label: '补发单号', w: 150 },
-    { key: 'return_reg_no', label: '退件登记号', w: 150 },
-    { key: 'sign_status', label: '签收状态', w: 120 },
+    { key: 'inbound_no', label: '入库单号', w: 145 },
+    { key: 'reship_no', label: '补发单号', w: 145 },
+    { key: 'secondary_review_status', label: '二次复核状态', w: 150 },
+    { key: 'return_reg_no', label: '退件登记号', w: 145 },
+    { key: 'sign_status', label: '签收状态', w: 110 },
     { key: 'return_sign_status', label: '退件签收状态', w: 130 },
-    { key: 'sign_time', label: '签收时间', w: 150 },
-    { key: 'remark', label: '备注', w: 200 },
-    { key: 'updated_at', label: '更新时间', w: 150 },
-    { key: 'operator', label: '操作人', w: 100 },
+    { key: 'sign_time', label: '签收时间', w: 145 },
+    { key: 'remark', label: '备注', w: 190 },
+    { key: 'updated_at', label: '最后更新时间', w: 145 },
+    { key: 'operator', label: '最后更新人', w: 100 },
   ];
-  const STATUS_OPTIONS = ['待仓库核实', '仓内拦截处理中', '仓外拦截处理中', '虚假路由处理中', '已入库', '退件入库', '已补发',
-    '客户正常签收', '拦截失败'];
-  const EXCEPTION_TYPE_OPTIONS = ['未揽收', '未中转'];
-  const EXCEPTION_REASON_OPTIONS = ['仓内拦截', '仓外拦截', '虚假路由'];
-  const SIGN_OPTIONS = ['待签收', '已签收', '拒收'];
+  // 当前状态标卡：六选一，点卡过滤表格 + 动态改变列；角标数量由 /summary 下发。
+  // 自提按初步核实状态=自提识别，放在已完结前；自提与已完结淡灰背景（无需再查看）。
+  const STATUS_CARDS = [
+    ['all', '全部'], ['pending', '待仓库核实'], ['inbound', '拦截件'],
+    ['tracking', '跟踪路由'], ['ziti', '自提'], ['done', '已完结'],
+  ];
+  const QUIET_CARDS = ['ziti', 'done']; // 淡灰背景：无需再查看
+  // 动态列：基础列在所有标卡下都显示；各卡追加本环节相关列（无关字段隐藏）。
+  const BASE_PROPS = ['waybill_no', 'ship_time', 'customer', 'warehouse', 'carrier', 'delivery_status',
+    'exception_reason', 'registered_at', 'status', 'remaining_text', 'updated_at', 'operator'];
+  const EXTRA_BY_CARD = {
+    all: null, // null = 全部列
+    pending: [],
+    inbound: ['inbound_no'],
+    tracking: ['sign_time'],
+    ziti: ['inbound_no', 'sign_time', 'finished_at'], // 自提按已完结口径展示
+    done: ['inbound_no', 'sign_time', 'finished_at'],
+  };
+  // 仓内拦截卡：入库单号紧挨异常原因前面。setColumns 按此顺序重排列。
+  const INBOUND_CARD_PROPS = ['waybill_no', 'ship_time', 'customer', 'warehouse', 'carrier', 'delivery_status',
+    'inbound_no', 'exception_reason', 'registered_at', 'status', 'remaining_text', 'updated_at', 'operator'];
+  // 跟踪路由卡：签收时间挪到登记时间前面；不显示入库单号（仅此卡，其余卡列序不变）。
+  // 2026-12-05：加二次复核状态列（拦截入库 / 换单补发）。
+  const TRACKING_CARD_PROPS = ['waybill_no', 'ship_time', 'customer', 'warehouse', 'carrier', 'delivery_status',
+    'exception_reason', 'sign_time', 'registered_at', 'secondary_review_status', 'status', 'remaining_text',
+    'updated_at', 'operator'];
+  const SECONDARY_REVIEW_OPTIONS = ['', '拦截入库', '换单补发'];
   const LS_KEY = 'waybill_exception_colwidths';
-  // Excel 式空白网格：表格底部始终保留的空白行数（光标往下走可一直填，粘贴超出自动追加）
-  const BLANK_ROWS = 15;
 
   // ---------- 全局状态 ----------
-  let role = '客服';
   let rows = [];
   let selected = new Set();
-  let selCell = null;             // { id, key } —— id 可为 'draft:N' 表示第 N 行空白网格（当前活动单元格）
-  // Excel/金山文档式同列多选：{ key, from, to }，from/to 为「行序号」＝正式行下标 0..rows.length-1，
-  // 空白网格行接续为 rows.length..rows.length+drafts.length-1。只选本列，不跨列。
-  let selRange = null;
-  let dragSelecting = false;      // 同列拖拽框选进行中
-  let keyHandlerBound = false;    // 全局 Delete 键监听只绑定一次
-  let keyword = '', statusFilter = '';
-  let reportTab = 'all';          // all | tracking | done
-  let slaFilter = '';             // '' | warning | overdue（看板卡片联动）
-  let doneTodayOnly = false;
-  let summary = { warning: 0, overdue: 0, tracking: 0, doneToday: 0 };
-  let sortCol = 'updated_at', sortOrder = 'DESC';
+  // 批量勾选草稿：编辑/粘贴先进本地草稿，点「保存」才提交勾选的脏行。
+  // drafts: Map<draftId, {waybill_no,id,payload,ops}>；draftId 用稳定键，改单号/重拉都不丢草稿。
+  const drafts = new Map();
+  // 服务端原值快照：按稳定键保留每次 /list 拉取的原值，用于「非空值被改动」验证码判定。
+  const rowSnapshots = new Map();
+  let checkedRows = new Set();
+  let _draftSeq = 0;
+  function draftIdOf(r) {
+    if (!r) return '';
+    if (r._draftId) return r._draftId;
+    if (r.id != null) return 'id:' + r.id;                 // 数据库 id：改单号也不漂移
+    if (r.waybill_no && String(r.waybill_no).trim()) return 'no:' + String(r.waybill_no).trim();
+    return 'new:' + (++_draftSeq);
+  }
+
+  // 表头筛选条件（RevoGrid MultiFilterItem：{[prop]:FilterData[]}），交给服务端执行
+  let filterItems = {};
+  // 未筛选时缓存各列完整取值：筛选后弹窗仍列出全部可选值（Excel 行为），不会越筛越少
+  let columnValues = {};
+  let keyword = '';
+  let statusCard = 'all';         // all | pending | inbound | tracking | ziti | done（当前状态标卡）
+  let slaFilter = '';             // '' | warning | overdue（KPI 卡片独立筛选，与标卡 AND 叠加）
+  let doneTodayOnly = false;      // 今日已完结 KPI 独立筛选
+  let summary = { warning: 0, overdue: 0, tracking: 0, doneToday: 0,
+    cards: { all: 0, pending: 0, inbound: 0, tracking: 0, ziti: 0, done: 0 } };
+  // 默认按创建顺序（id 升序）：新增行往下排；编辑已有行不会因 updated_at 变化跳到顶部
+  let sortCol = 'id', sortOrder = 'ASC';
   let page = 1, pageSize = 5000, total = 0;
-  let colWidths = loadWidths();
   let pollSince = '', pollTimer = null, editing = false;
-  let hostEl = null;
-  let rendering = false;          // 正在整体重建表格；此期间的 blur 是 DOM 被销毁触发的，不能当作用户提交
+  let hostEl = null, gridApi = null;
   let countdownTimer = null;
-  let drafts = [{}];              // 空白网格行（始终至少 BLANK_ROWS 行；索引对应 'draft:N'）
+  // 日期查询（按发货时间）与「初步核实状态」选项字典
+  // 默认最近 7 天（含今天），与工时汇总口径一致；日期组件按日。
+  function defaultRange() {
+    const pad = (x) => String(x).padStart(2, '0');
+    const fmt = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+    const t = new Date();
+    return { startDate: fmt(new Date(t.getFullYear(), t.getMonth(), t.getDate() - 6)), endDate: fmt(t) };
+  }
+  const _defRange = defaultRange();
+  let dateFrom = _defRange.startDate, dateTo = _defRange.endDate;
+  let drp = null; // DateRangePicker 实例
+  let reasonOptions = [], reasonCards = [];
 
-  /** 保证空白网格至少 N 行（粘贴超出时向下追加） */
-  function ensureBlankRows(n) {
-    while (drafts.length < n) drafts.push({});
+  // 核实状态字典维护：仅超级管理员可见/可保存（后端 POST /reason-options 也有硬校验）
+  function isSuperAdmin() {
+    const u = window.ERP_USER || {};
+    return u.role_code === 'super_admin' || u.role === '超级管理员';
   }
-  ensureBlankRows(BLANK_ROWS);
-  /** 解析草稿行 id（'draft:3' → 索引 3；兼容旧 'draft' → 0） */
-  function draftIndex(rawId) {
-    if (rawId === 'draft') return 0;
-    const m = /^draft:(\d+)$/.exec(String(rawId));
-    return m ? Number(m[1]) : 0;
-  }
-  function isDraftId(rawId) { return String(rawId).indexOf('draft') === 0; }
 
-  function loadWidths() {
-    try { return JSON.parse(localStorage.getItem(LS_KEY) || '{}'); } catch (e) { return {}; }
-  }
-  function saveWidths() {
-    try { localStorage.setItem(LS_KEY, JSON.stringify(colWidths)); } catch (e) { /* ignore */ }
-  }
-  function editable(key) { return (EDITABLE[role] || []).includes(key); }
+  function editable(key) { return !SYSTEM_COLS.includes(key); }
 
-  // ---------- Excel/金山文档式选区辅助 ----------
-  /** 行序号：正式行 0..rows.length-1，空白网格行接续 rows.length.. */
-  function rowSeqOfId(rawId) {
-    if (isDraftId(rawId)) return rows.length + draftIndex(rawId);
-    return rows.findIndex(r => r.id === rawId);
-  }
-  /** 行序号 → 单元格 id（正式行 id 为数字，空白网格行为 'draft:N'） */
-  function idFromRowSeq(seq) {
-    if (seq >= rows.length) return 'draft:' + (seq - rows.length);
-    return rows[seq] ? rows[seq].id : null;
-  }
-  function inSelRange(key, seq) {
-    return !!(selRange && selRange.key === key && seq >= selRange.from && seq <= selRange.to);
-  }
-  /** 轻量刷新选中态（不改 DOM 结构，避免整体重建触发 blur 重入） */
-  function refreshSelection(box) {
-    box = box || (hostEl && hostEl.querySelector('#weTableBox'));
-    if (!box) return;
-    box.querySelectorAll('.we-cell').forEach(c => {
-      const key = c.dataset.key;
-      const seq = Number(c.dataset.seq);
-      const isActive = !!selCell && String(selCell.id) === String(c.dataset.id) && selCell.key === key;
-      const inRange = inSelRange(key, seq);
-      c.classList.toggle('we-selected', isActive);
-      c.classList.toggle('we-range-selected', inRange && !isActive);
-      c.style.outline = isActive ? '2px solid #409eff' : '';
-      c.style.outlineOffset = isActive ? '-2px' : '';
-      c.style.background = inRange ? '#dbeafe' : (editable(key) ? '' : '#f5f5f5');
-      c.style.color = editable(key) ? '' : '#b0b0b0';
-    });
-  }
-  /** 全局监听只绑定一次：拖拽结束 + Delete/Backspace 清空 */
-  function bindGlobalSelectionHandlers() {
-    if (keyHandlerBound) return;
-    keyHandlerBound = true;
-    document.addEventListener('mouseup', () => { dragSelecting = false; });
-    document.addEventListener('keydown', (e) => {
-      if (editing || rendering) return;
-      const t = e.target;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (!selRange && !selCell) return;
-        e.preventDefault();
-        clearSelectedCells();
-      } else if (e.key === 'Escape') {
-        selCell = null; selRange = null;
-        refreshSelection();
-      }
-    });
-  }
-  /** 清空当前选区（仅本角色可编辑字段）：草稿行直接改 drafts，正式行按行合并 PUT */
-  async function clearSelectedCells() {
-    const refs = [];
-    if (selRange) {
-      for (let seq = selRange.from; seq <= selRange.to; seq++) {
-        const id = idFromRowSeq(seq);
-        if (id != null) refs.push({ id, key: selRange.key });
-      }
-    } else if (selCell) refs.push(selCell);
-    const draftUpdates = new Map(), rowUpdates = new Map();
-    refs.forEach(({ id, key }) => {
-      if (!editable(key)) return;
-      if (isDraftId(id)) {
-        const i = draftIndex(id);
-        if (!draftUpdates.has(i)) draftUpdates.set(i, []);
-        draftUpdates.get(i).push(key);
-      } else {
-        if (!rowUpdates.has(id)) rowUpdates.set(id, []);
-        rowUpdates.get(id).push(key);
-      }
-    });
-    if (!draftUpdates.size && !rowUpdates.size) return;
-    editing = true;
-    let failed = 0;
-    try {
-      draftUpdates.forEach((keys, i) => {
-        keys.forEach(k => { (drafts[i] || (drafts[i] = {}))[k] = ''; });
-      });
-      for (const [id, keys] of rowUpdates) {
-        try {
-          const payload = { _role: role };
-          keys.forEach(k => { payload[k] = ''; });
-          await window.API.put('/waybill-exception/' + id, payload);
-        } catch (err) { failed++; }
-      }
-      await loadData();
-      toast(failed ? '已清空，' + failed + ' 行保存失败' : '已清空所选单元格', failed ? 'warning' : 'success');
-    } finally { editing = false; }
-  }
+  // 取消三视图后，状态机动作按动作本身自动推断角色（不再依赖视图角色）
+  const ACTION_ROLE = {
+    register: '客服', set_reason: '仓库', fill_inbound: '客服',
+    fill_reship: '客服', fill_sign: '客服',
+    secondary_inbound: '客服', secondary_reship: '客服', return_register: '退货',
+  };
+  function roleForAction(action) { return ACTION_ROLE[action] || '客服'; }
 
   // ============================================================================
   // 挂载入口
   // ============================================================================
   window.ERP_PAGES = window.ERP_PAGES || {};
-  window.ERP_PAGES[PAGE] = function mount(host) {
+  function mount(host) {
     hostEl = host;
     host.innerHTML = renderShell();
     bindShell(host);
-    bindGlobalSelectionHandlers();
+    initDateRange(host);
+    mountGrid(host);
+    loadReasonOptions();
     loadData();
     loadSummary();
     startPolling();
     startCountdown();
-  };
+  }
+  window.ERP_PAGES[PAGE] = mount;
+  function onUnmount() { stopPolling(); stopCountdown(); if (drp) { drp.destroy(); drp = null; } if (gridApi) { gridApi.destroy(); gridApi = null; } }
+  window.addEventListener('beforeunload', onUnmount);
+
+  function mountGrid(host) {
+    const box = host.querySelector('#weTableBox');
+    gridApi = window.WaybillExceptionGrid.mountGrid(box, {
+      onCellSave: (model, key, val) => queueCellDraft(model, key, val),
+      onRowSave: (model) => queueNewRowDraft(model),
+      onRangeSave: (edits) => queueRangeDraft(edits),
+      onClearCells: (edits) => queueRangeDraft(edits),
+      onPaste: (text) => queuePasteDraft(text),
+      onRowCheckToggle: (key, isChecked) => { if (isChecked) checkedRows.add(key); else checkedRows.delete(key); updateBatchBar(); },
+      onCheckAll: (isChecked) => { checkedRows = new Set(isChecked ? rows.map(draftIdOf).filter(Boolean) : []); updateBatchBar(); },
+      onSelectionChange: (ids) => {
+        selected = new Set(ids);
+        updateBatchBar();
+      },
+      onDeleteRows: (ids) => deleteRowsByIds(ids),
+      onFiltersChange: (items) => {
+        filterItems = items || {}; page = 1; selected.clear();
+        loadData(); loadSummary(); updateBatchBar();
+      },
+      // 弹窗列出「未筛选时完整列值」：在 loadData 无筛选时缓存，筛选后仍返回全量
+      getColumnValues: (prop) => columnValues[prop] || [],
+      // Excel 式值勾选：把勾选值转成服务端 IN 条件（空数组=清除该列筛选）
+      getFilterValues: (prop) => {
+        const arr = filterItems[prop];
+        return arr && arr[0] && arr[0].type === 'in' ? (arr[0].value || []) : [];
+      },
+      onFilterValues: (prop, values) => {
+        const p = String(prop);
+        if (Array.isArray(values) && values.length) filterItems[p] = [{ type: 'in', value: values }];
+        else delete filterItems[p];
+        page = 1; selected.clear();
+        loadData(); loadSummary(); updateBatchBar();
+      },
+      onProtectedClear: () => toast('快递单号是业务唯一键：单独在单号列按 Del 可删除整行；更换请直接输入新单号', 'warning'),
+      onSignTimeBlocked: () => toast('只有「需跟踪路由」的单据可以填写签收时间', 'warning'),
+    });
+  }
+
+  /** 按当前状态标卡动态设置网格列：基础列 + 该卡相关列（无关字段隐藏）。 */
+  function applyVisibleColumns() {
+    if (!gridApi || typeof gridApi.setColumns !== 'function') return;
+    if (statusCard === 'inbound') { gridApi.setColumns(INBOUND_CARD_PROPS); return; }
+    if (statusCard === 'tracking') { gridApi.setColumns(TRACKING_CARD_PROPS); return; }
+    const extra = EXTRA_BY_CARD[statusCard];
+    const visible = extra === null ? null : BASE_PROPS.concat(extra);
+    gridApi.setColumns(visible);
+  }
 
   function renderShell() {
     return (
       '<div class="st-page" style="padding:12px;">' +
         '<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;">' +
-          '<h2 style="margin:0;font-size:18px;">📋 面单异常 · 异常处理工作台</h2>' +
-          '<span style="color:#909399;font-size:12px;">业务唯一键：快递单号 · 表格内直接编辑 · 8秒自动刷新</span>' +
+          '<h2 style="margin:0;font-size:18px;">📋 面单异常 · 客服视图</h2>' +
+          '<span style="color:#909399;font-size:12px;">业务唯一键：快递单号（在单号列按 Del 删除整行）· Excel 式网格（复制/粘贴/多选）· 8秒自动刷新</span>' +
           '<span style="flex:1;"></span>' +
           '<span id="weLiveDot" title="实时连接" style="width:8px;height:8px;border-radius:50%;background:#67c23a;display:inline-block;"></span>' +
         '</div>' +
-        // ① 预警看板（4 卡片，点击联动过滤）
         '<div id="weCards" style="display:flex;gap:10px;margin-bottom:10px;flex-wrap:wrap;">' +
           cardHtml('warning', '🟡 即将超时', '#e6a23c', '剩余 ≤24h') +
           cardHtml('overdue', '🔴 已超时', '#f56c6c', '超时未完结') +
           cardHtml('tracking', '⏳ 持续跟踪中', '#409eff', '未完结总数') +
           cardHtml('doneToday', '✅ 今日已完结', '#67c23a', '今日完结') +
         '</div>' +
-        // ② 报表 Tab + 角色 Tab
-        '<div style="display:flex;gap:6px;margin-bottom:8px;border-bottom:2px solid #e4e7ed;align-items:center;">' +
-          '<span style="font-size:12px;color:#909399;margin-right:4px;">报表：</span>' +
-          [['all', '全部'], ['tracking', '持续跟踪'], ['done', '已完结']].map(([k, label]) =>
-            '<button class="we-tab st-btn' + (reportTab === k ? ' primary' : ' ghost') + '" data-tab="' + k + '" type="button" ' +
-            'style="border-radius:0;border-bottom:2px solid ' + (reportTab === k ? '#409eff' : 'transparent') + ';">' + label + '</button>'
-          ).join('') +
-          '<span style="flex:1;"></span>' +
-          ['客服', '仓库', '退货'].map(r =>
-            '<button class="we-role-tab st-btn' + (r === role ? ' primary' : ' ghost') + '" data-role="' + r + '" type="button" ' +
-            'style="border-radius:0;border-bottom:2px solid ' + (r === role ? '#409eff' : 'transparent') + ';">' + r + '视图</button>'
-          ).join('') +
+        '<div style="display:flex;gap:8px;margin-bottom:8px;border-bottom:2px solid #e4e7ed;align-items:center;flex-wrap:wrap;">' +
+          '<span style="font-size:12px;color:#909399;margin-right:4px;">当前状态：</span>' +
+          STATUS_CARDS.map(([k, label]) => {
+            const quiet = QUIET_CARDS.includes(k); // 自提/已完结：淡灰背景，无需再查看
+            return '<button class="we-status-card st-btn ' + (statusCard === k ? 'primary' : 'ghost') + '" data-card-status="' + k + '" type="button" ' +
+            'style="border-radius:0;border-bottom:2px solid ' + (statusCard === k ? '#409eff' : 'transparent') + ';font-size:13px;' + (quiet ? 'background:#f5f7fa;color:#909399;' : '') + '">' +
+            label + ' <span class="we-card-badge" data-badge="' + k + '" style="display:inline-block;min-width:18px;padding:0 5px;margin-left:4px;' +
+            'border-radius:9px;background:' + (statusCard === k ? '#409eff' : '#e4e7ed') + ';color:' + (statusCard === k ? '#fff' : '#606266') +
+            ';font-size:11px;line-height:18px;text-align:center;">' + ((summary.cards && summary.cards[k]) || 0) + '</span></button>';
+          }).join('') +
         '</div>' +
-        // 查询/导出工具栏
         '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;">' +
-          '<input type="text" id="weKeyword" class="st-input" placeholder="搜索单号/客户/仓库/入库单号" value="' + esc(keyword) + '" style="width:220px;padding:5px 8px;">' +
-          '<select id="weStatus" class="st-input" style="width:130px;padding:5px;">' +
-            '<option value="">全部状态</option>' +
-            STATUS_OPTIONS.map(s => '<option value="' + s + '"' + (s === statusFilter ? ' selected' : '') + '>' + s + '</option>').join('') +
-          '</select>' +
+          '<input type="text" id="weKeyword" class="st-input" placeholder="搜索单号/客户/仓库/入库单号（多个用逗号/空格分隔）" value="' + esc(keyword) + '" style="width:220px;padding:5px 8px;">' +
+          '<span style="color:#909399;font-size:12px;">发货日期：</span>' +
+          '<span id="weDateSlot" style="display:inline-block;vertical-align:middle;"></span>' +
           '<button id="weSearch" class="st-btn" type="button">🔍 查询</button>' +
+          '<button id="weReset" class="st-btn ghost" type="button">↺ 重置</button>' +
           '<button id="weRefresh" class="st-btn ghost" type="button">🔄 刷新</button>' +
+          (isSuperAdmin() ? '<button id="weReasonCfg" class="st-btn ghost" type="button">⚙ 核实状态维护</button>' : '') +
           '<span style="flex:1;"></span>' +
           '<label class="st-btn ghost st-file-btn" style="cursor:pointer;">⬆ 导入Excel' +
             '<input type="file" id="weImportFile" accept=".xlsx,.xls" style="display:none;"></label>' +
-          '<button id="weTpl" class="st-btn ghost" type="button">📥 模板</button>' +
           '<button id="weExport" class="st-btn ghost" type="button" style="background:#e1f3d8;border-color:#a3d977;color:#529b2e;">⬇ 导出Excel</button>' +
         '</div>' +
-        // 批量编辑工具条
-        '<div id="weBatchBar" style="display:none;gap:8px;align-items:center;margin-bottom:8px;padding:8px 12px;background:#f4f4f5;border-radius:4px;">' +
-          '<span id="weSelCount" style="font-weight:500;color:#409eff;">已选 0 条</span>' +
-          '<span style="color:#606266;font-size:12px;">批量设置：</span>' +
-          '<input type="text" id="weBatchValue" class="st-input" placeholder="输入新值" style="width:180px;padding:5px;">' +
-          '<select id="weBatchField" class="st-input" style="width:150px;padding:5px;">' +
-            (BATCH_FIELDS[role] || []).map(k => {
-              const col = COLS.find(c => c.key === k);
-              return '<option value="' + k + '">' + (col ? col.label : k) + '</option>';
-            }).join('') +
-          '</select>' +
-          '<button id="weBatchApply" class="st-btn primary" type="button">应用</button>' +
-          '<button id="weBatchClear" class="st-btn ghost" type="button">取消选择</button>' +
+        '<div id="weBatchBar" style="display:none;gap:8px;align-items:center;margin-bottom:8px;padding:6px 12px;background:#fef0f0;border-radius:4px;">' +
+          '<span id="weSelCount" style="font-weight:500;color:#f56c6c;">已选 0 条</span>' +
+          '<span id="weDraftCount" style="color:#e6a23c;font-size:12px;"></span>' +
+          '<button id="weSaveDraft" class="st-btn primary" type="button" style="padding:3px 10px;">💾 保存</button>' +
+          '<button id="weBatchDel" class="st-btn ghost" type="button" style="padding:3px 10px;">🗑 删除选中</button>' +
+          '<span style="color:#909399;font-size:12px;">编辑/粘贴先暂存，点保存才流转；Del 整行立即删除</span>' +
         '</div>' +
-        // 表格容器（sticky 冻结表头 + 横向滚动）
-        '<div id="weTableBox" style="overflow:auto;max-height:calc(100vh - 320px);border:1px solid #ebeef5;border-radius:4px;background:#fff;"></div>' +
-        // 底部信息条：显示总条数
-        '<div style="margin-top:8px;color:#909399;font-size:12px;">共 <span id="weTotalCount">0</span> 条（单屏加载，无分页）</div>' +
+        // RevoGrid 承载表格：虚拟滚动 + Excel 式交互
+        '<div id="weTableBox" style="border:1px solid #ebeef5;border-radius:4px;background:#fff;"></div>' +
+        '<div style="margin-top:8px;color:#909399;font-size:12px;">共 <span id="weTotalCount">0</span> 条（单屏加载，无分页）· 网格由 RevoGrid 提供</div>' +
+        '<div id="weReasonModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:2000;align-items:center;justify-content:center;">' +
+          '<div style="background:#fff;border-radius:8px;width:520px;max-width:92vw;padding:18px;box-shadow:0 8px 32px rgba(0,0,0,.2);">' +
+            '<div style="font-size:16px;font-weight:600;margin-bottom:12px;">初步核实状态维护</div>' +
+            '<div style="color:#909399;font-size:12px;margin-bottom:10px;">第 2 列是保存该项后单据进入的标卡；系统自动决定内部状态、SLA 时长与后续可填字段。各项可自由改名、改标卡、删除。</div>' +
+            '<div id="weReasonList" style="max-height:320px;overflow:auto;margin-bottom:12px;"></div>' +
+            '<div style="display:flex;gap:8px;align-items:center;">' +
+              '<button id="weReasonAdd" class="st-btn ghost" type="button">＋ 添加自定义项</button>' +
+              '<span style="flex:1;"></span>' +
+              '<button id="weReasonCancel" class="st-btn ghost" type="button">取消</button>' +
+              '<button id="weReasonSave" class="st-btn primary" type="button">保存</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
       '</div>'
     );
   }
 
-  // ---------- 预警看板卡片 ----------
+  /** 日期范围：按日，默认最近 7 天（与工时汇总/盘点归档一致） */
+  /** 一键恢复初始查询状态：关键字/表头筛选/标卡/KPI/排序/日期，然后立即重查 */
+  function resetFilters() {
+    keyword = '';
+    filterItems = {};
+    statusCard = 'all';
+    slaFilter = '';
+    doneTodayOnly = false;
+    sortCol = 'id'; sortOrder = 'ASC';
+    page = 1;
+    dateFrom = _defRange.startDate; dateTo = _defRange.endDate;
+    const host = hostEl;
+    if (host) {
+      const kw = host.querySelector('#weKeyword'); if (kw) kw.value = '';
+      host.querySelectorAll('.we-status-card').forEach(x => {
+        const active = x.dataset.cardStatus === 'all';
+        x.className = 'we-status-card st-btn ' + (active ? 'primary' : 'ghost');
+        x.style.borderBottom = '2px solid ' + (active ? '#409eff' : 'transparent');
+        const badge = x.querySelector('.we-card-badge');
+        if (badge) {
+          badge.style.background = active ? '#409eff' : '#e4e7ed';
+          badge.style.color = active ? '#fff' : '#606266';
+        }
+      });
+      host.querySelectorAll('.we-card').forEach(x => {
+        const kk = x.dataset.card;
+        const active = kk === 'warning' ? slaFilter === 'warning' : kk === 'overdue' ? slaFilter === 'overdue' : kk === 'doneToday' && doneTodayOnly;
+        x.style.borderColor = active ? x.style.borderLeftColor : '#e4e7ed';
+        x.style.background = active ? '#f5f7fa' : '';
+      });
+    }
+    if (drp && typeof drp.setValue === 'function') drp.setValue({ startDate: _defRange.startDate, endDate: _defRange.endDate });
+    if (gridApi && typeof gridApi.refreshFilterStyles === 'function') gridApi.refreshFilterStyles();
+    loadData(); loadSummary();
+    toast('已恢复初始查询状态', 'info');
+  }
+
+  function initDateRange(host) {
+    const slot = host && host.querySelector('#weDateSlot');
+    if (!slot || !window.DateRangePicker) return;
+    if (drp && drp.destroy) drp.destroy();
+    drp = new window.DateRangePicker({
+      mount: slot,
+      mode: 'day',
+      startDate: dateFrom,
+      endDate: dateTo,
+      onChange: (v) => { dateFrom = v.startDate || ''; dateTo = v.endDate || ''; },
+    });
+    const modeSel = slot.querySelector('.drp-mode');
+    if (modeSel) modeSel.style.display = 'none'; // 只按日查询
+  }
+
   function cardHtml(kind, label, color, sub) {
+    // KPI 卡片是独立快捷筛选，不再与状态标卡互斥；active 仅由本卡自己的筛选项决定。
     const active = (kind === 'warning' || kind === 'overdue') ? slaFilter === kind
       : (kind === 'doneToday' ? doneTodayOnly : false);
     return '<button class="we-card st-btn ghost" data-card="' + kind + '" type="button" ' +
@@ -290,124 +338,131 @@
       '</button>';
   }
 
-  // ---------- 单元格值格式化 ----------
-  function cellValue(r, key) {
-    let v = r[key] == null ? '' : String(r[key]);
-    if (key === 'status') {
-      const color = {
-        '待仓库核实': '#e6a23c', '仓内拦截处理中': '#409eff', '仓外拦截处理中': '#409eff',
-        '虚假路由处理中': '#409eff', '已入库': '#67c23a', '退件入库': '#67c23a',
-        '已补发': '#67c23a', '客户正常签收': '#67c23a', '拦截失败': '#f56c6c',
-        '仓内拦截': '#e6a23c', '已揽收': '#409eff', '出仓拦截中': '#f56c6c', '退件签收': '#909399',
-      }[v] || '#606266';
-      return '<span style="color:' + color + ';font-weight:500;">' + esc(v) + '</span>';
-    }
-    if (key === 'remaining_text') {
-      const color = { done: '#67c23a', normal: '#606266', warning: '#e6a23c', overdue: '#f56c6c' }[r.sla_level] || '#606266';
-      if (!v) return '';
-      return '<span style="color:' + color + ';font-weight:' + (r.sla_level === 'overdue' ? '600' : '400') + ';">' + esc(v) + '</span>';
-    }
-    if ((key === 'sign_status' || key === 'return_sign_status') && v.includes('签收')) {
-      return '<span style="color:#67c23a;">' + esc(v) + '</span>';
-    }
-    return esc(v);
-  }
-
-  // ============================================================================
-  // 表格渲染
-  // ============================================================================
-  function renderTable() {
-    const box = hostEl.querySelector('#weTableBox');
-    if (!box) return;
-    // 防御：整体重建表格会移除正在编辑的输入框并同步触发 blur；若 blur 的 commit
-    // 又调用 renderTable，就会在 outerHTML 赋值未完成前重入修改同一节点，浏览器抛
-    // "The node to be removed is no longer a child of this node"。此守卫阻断重入。
-    if (rendering) return;
-    rendering = true;
-    try {
-    const scrollTop = box.scrollTop, scrollLeft = box.scrollLeft;
-    const head = '<thead><tr>' +
-      '<th style="width:38px;position:sticky;top:0;left:0;z-index:4;background:#f5f7fa;"><input type="checkbox" id="weCheckAll"></th>' +
-      COLS.map(c => {
-        const w = colWidths[c.key] || c.w;
-        const sortIcon = sortCol === c.key ? (sortOrder === 'ASC' ? ' ↑' : ' ↓') : '';
-        const editableMark = editable(c.key) ? '<span style="color:#409eff;font-size:10px;">✏️</span>' : '';
-        return '<th data-key="' + c.key + '" class="we-th" style="width:' + w + 'px;min-width:' + w + 'px;position:sticky;top:0;z-index:3;background:#f5f7fa;cursor:pointer;white-space:nowrap;">' +
-          esc(c.label) + sortIcon + ' ' + editableMark +
-          '<span class="we-resize" data-key="' + c.key + '" style="position:absolute;right:0;top:0;width:5px;height:100%;cursor:col-resize;z-index:5;"></span>' +
-        '</th>';
-      }).join('') + '</tr></thead>';
-
-    // 数据行 + 固定的空白网格行（连续衔接的网格；数量不足时补足）
-    ensureBlankRows(BLANK_ROWS);
-    const bodyRows = rows.map(r => renderRow(r, false)).join('');
-    const blankRows = drafts.map((d, i) => renderRow(d, true, i)).join('');
-    const body = bodyRows + blankRows;
-
-    box.innerHTML = '<table class="st-table" style="border-collapse:collapse;width:max-content;min-width:100%;font-size:12px;">' + head + '<tbody>' + body + '</tbody></table>';
-    box.scrollTop = scrollTop; box.scrollLeft = scrollLeft;
-    const tc = hostEl.querySelector('#weTotalCount');
-    if (tc) tc.textContent = total;
-    bindTable(box);
-    } finally { rendering = false; }
-  }
-
-  function renderRow(r, isDraft, draftIdx) {
-    const id = isDraft ? ('draft:' + draftIdx) : r.id;
-    const sel = !isDraft && selected.has(r.id);
-    // 空白网格行与普通行同色（纯白网格，仅极浅的划线感），不再用蓝色高亮整行
-    const rowBg = sel ? '#ecf5ff' : '';
-    let html = '<tr data-id="' + id + '"' + (isDraft ? ' class="we-blank-row"' : ' class="we-table-row"') + ' style="background:' + rowBg + ';">' +
-      '<td style="position:sticky;left:0;z-index:2;background:' + rowBg + ';">' +
-        (isDraft ? '' : '<input type="checkbox" class="we-check" data-id="' + r.id + '"' + (sel ? ' checked' : '') + '>') +
-      '</td>';
-    const seq = rowSeqOfId(id);
-    COLS.forEach(c => {
-      const key = c.key;
-      const isSel = selCell && String(selCell.id) === String(id) && selCell.key === key;
-      const inRange = inSelRange(key, seq);
-      const ed = editable(key);
-      // 非本角色字段：灰色只读，禁止点击/粘贴落值
-      let cellCls = 'we-cell' + (ed ? ' we-editable' : ' we-readonly') + (isSel ? ' we-selected' : '') +
-        (inRange && !isSel ? ' we-range-selected' : '');
-      const roStyle = ed ? '' : 'background:#f5f5f5;color:#b0b0b0;cursor:not-allowed;';
-      const style = 'max-width:' + (colWidths[key] || c.w) + 'px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' +
-        (inRange ? 'background:#dbeafe;' : roStyle) +
-        (isSel ? 'outline:2px solid #409eff;outline-offset:-2px;' : '');
-      html += '<td class="' + cellCls + '" data-id="' + id + '" data-key="' + key + '" data-seq="' + seq + '" style="' + style + '">' +
-        cellValue(r, key) + '</td>';
-    });
-    return html + '</tr>';
-  }
-
-
   // ============================================================================
   // 数据加载
   // ============================================================================
+  /** 把表头筛选条件挂到查询参数（JSON，服务端白名单解析） */
+  function applyFilters(p) {
+    const keys = Object.keys(filterItems || {}).filter(k => Array.isArray(filterItems[k]) && filterItems[k].length);
+    if (keys.length) p.set('filters', JSON.stringify(filterItems));
+  }
+  /** 从后端字典加载「初步核实状态」选项并注入网格下拉 */
+  async function loadReasonOptions() {
+    try {
+      const r = await window.API.get('/waybill-exception/reason-options');
+      reasonOptions = (r && r.options) || [];
+      reasonCards = (r && r.cards) || [];
+      if (gridApi && typeof gridApi.setReasonOptions === 'function') {
+        gridApi.setReasonOptions(reasonOptions.map(o => o.value));
+      }
+    } catch (e) { /* 静默：字典不可用时沿用网格内置选项 */ }
+  }
+
+  /** 维护弹窗：全部选项可改名、改进入标卡、删除 */
+  function renderReasonList() {
+    const box = hostEl && hostEl.querySelector('#weReasonList');
+    if (!box) return;
+    const cards = (reasonCards && reasonCards.length ? reasonCards :
+      [{ key: 'pending', label: '待仓库核实' }, { key: 'inbound', label: '拦截件' },
+       { key: 'tracking', label: '跟踪路由' }, { key: 'ziti', label: '自提' }, { key: 'done', label: '已完结' }]);
+    box.innerHTML = reasonOptions.map((o, i) =>
+      '<div style="display:flex;gap:8px;align-items:center;padding:6px 4px;border-bottom:1px solid #f0f0f0;">' +
+        '<input class="we-rv" data-i="' + i + '" style="width:44%;padding:4px 6px;" value="' + esc(o.value) + '">' +
+        '<select class="we-rc" data-i="' + i + '" style="width:38%;padding:4px;">' +
+          cards.map(c => '<option value="' + c.key + '"' + (o.card === c.key ? ' selected' : '') + '>' + esc(c.label) + '</option>').join('') +
+        '</select>' +
+        '<button class="we-rdel st-btn ghost" data-i="' + i + '" type="button">删除</button>' +
+      '</div>'
+    ).join('');
+  }
+  function openReasonModal() {
+    const m = hostEl && hostEl.querySelector('#weReasonModal');
+    if (!m) return;
+    renderReasonList();
+    m.style.display = 'flex';
+  }
+  function closeReasonModal() {
+    const m = hostEl && hostEl.querySelector('#weReasonModal');
+    if (m) m.style.display = 'none';
+  }
+  /** 保存维护弹窗：收集全量选项（含原内置项，服务端按提交结果整体覆盖） */
+  async function saveReasonOptions() {
+    const box = hostEl && hostEl.querySelector('#weReasonList');
+    if (!box) return;
+    const all = [];
+    box.querySelectorAll('.we-rv').forEach((inp) => {
+      const i = Number(inp.dataset.i);
+      const value = inp.value.trim();
+      const sel = box.querySelector('.we-rc[data-i="' + i + '"]');
+      if (value && sel) {
+        const old = reasonOptions[i] || {};
+        all.push({ value, card: sel.value, flow: old.card === sel.value ? old.flow : '' });
+      }
+    });
+    try {
+      const r = await window.API.post('/waybill-exception/reason-options', { options: all });
+      reasonOptions = (r && r.options) || reasonOptions;
+      if (gridApi && typeof gridApi.setReasonOptions === 'function') {
+        gridApi.setReasonOptions(reasonOptions.map(o => o.value));
+      }
+      closeReasonModal();
+      toast('✅ 初步核实状态已保存', 'success');
+    } catch (e) { toast('保存失败：' + (e.message || e), 'error'); }
+  }
+
   async function loadData() {
     try {
       const p = new URLSearchParams();
       p.set('page', page); p.set('pageSize', pageSize);
       p.set('sort', sortCol); p.set('order', sortOrder);
       if (keyword) p.set('keyword', keyword);
-      if (statusFilter) p.set('status', statusFilter);
-      if (role === '客服') p.set('role', 'cs');
-      if (reportTab === 'tracking') p.set('tab', 'tracking');
-      else if (reportTab === 'done') { p.set('tab', 'done'); if (doneTodayOnly) p.set('doneToday', '1'); }
+      if (dateFrom) p.set('dateFrom', dateFrom);
+      if (dateTo) p.set('dateTo', dateTo);
+      p.set('card', statusCard);
+      if (doneTodayOnly) p.set('doneToday', '1');
       if (slaFilter) p.set('sla', slaFilter);
+      applyFilters(p);
       const res = await window.API.get('/waybill-exception/list?' + p.toString());
       rows = res.rows || []; total = res.total || 0;
-      rows.forEach(r => { r._slaAt = Date.now(); });
-      renderTable();
-      updateBatchBar();
+      rows.forEach(r => {
+        r._slaAt = Date.now();
+        rowSnapshots.set(draftIdOf(r), Object.assign({}, r)); // 保存服务端原值（验证码判定用）
+      });
+      rebaseDrafts(); // 重拉后把未保存草稿覆盖到新行，避免服务器旧值把草稿冲掉
+      if (gridApi) applyVisibleColumns();
+      // 仅无任何筛选时缓存完整列值：表头筛选/关键字/状态/看板卡片/视图都不应用
+      if (!Object.keys(filterItems).length && !keyword && !slaFilter &&
+          statusCard === 'all' && !doneTodayOnly) {
+        const next = {};
+        COLS.forEach(c => {
+          const vals = [];
+          rows.forEach(r => {
+            const v = r[c.key] == null ? '' : String(r[c.key]);
+            if (vals.indexOf(v) < 0) vals.push(v);
+          });
+          vals.sort((a, b) => a.localeCompare(b, 'zh-CN'));
+          next[c.key] = vals;
+        });
+        columnValues = next;
+      }
+      if (gridApi) gridApi.setRows(rows);
+      const tc = hostEl && hostEl.querySelector('#weTotalCount');
+      if (tc) tc.textContent = total;
     } catch (e) { toast('加载失败：' + (e.message || e), 'error'); }
   }
 
-  /** 刷新 4 张预警卡片数字（与 /list 同一 SLA 口径） */
   async function loadSummary() {
     try {
-      const s = await window.API.get('/waybill-exception/summary');
-      summary = s || { warning: 0, overdue: 0, tracking: 0, doneToday: 0 };
+      const p = new URLSearchParams();
+      p.set('card', statusCard);
+      if (slaFilter) p.set('sla', slaFilter);
+      if (doneTodayOnly) p.set('doneToday', '1');
+      if (dateFrom) p.set('dateFrom', dateFrom);
+      if (dateTo) p.set('dateTo', dateTo);
+      applyFilters(p);
+      const s = await window.API.get('/waybill-exception/summary' + (p.toString() ? '?' + p.toString() : ''));
+      summary = s || { warning: 0, overdue: 0, tracking: 0, doneToday: 0, cards: {} };
+      updateBadges();
       ['warning', 'overdue', 'tracking', 'doneToday'].forEach(k => {
         const el = hostEl && hostEl.querySelector('#weCard-' + k);
         if (el) el.textContent = summary[k] || 0;
@@ -415,30 +470,33 @@
     } catch (e) { /* 静默 */ }
   }
 
-  /** 本地倒计时：每 30 秒递减 remaining_ms 并重绘倒计时列（无整表重拉） */
+  /** 更新 5 张状态标卡右上角数量角标 */
+  function updateBadges() {
+    if (!hostEl) return;
+    STATUS_CARDS.forEach(([k]) => {
+      const el = hostEl.querySelector('[data-badge="' + k + '"]');
+      if (el) el.textContent = (summary.cards && summary.cards[k]) || 0;
+    });
+  }
+
+  /** 本地倒计时：每 30 秒递减 remaining_ms 并更新网格倒计时列（无整表重拉） */
   function startCountdown() {
     stopCountdown();
     countdownTimer = setInterval(() => {
-      if (editing || rendering || !hostEl || !hostEl.isConnected) return;
-      let changed = false;
+      if (editing || !hostEl || !hostEl.isConnected || !gridApi) return;
       const now = Date.now();
-      rows.forEach(r => {
+      const updates = [];
+      rows.forEach((r, i) => {
         if (r.finished_at || !r.sla_start_at || r.remaining_ms == null) return;
         const ms = r.remaining_ms - (now - (r._slaAt || now));
         r._slaAt = now;
         const abs = Math.abs(ms), d = Math.floor(abs / 86400000);
         const h = Math.floor((abs % 86400000) / 3600000), m = Math.floor((abs % 3600000) / 60000);
         const text = (ms < 0 ? '超时 ' : '剩余 ') + (d ? d + ' 天 ' : '') + h + ' 小时 ' + m + ' 分';
-        const level = ms < 0 ? 'overdue' : (ms <= 24 * 3600 * 1000 ? 'warning' : 'normal');
-        if (text !== r.remaining_text || level !== r.sla_level) changed = true;
-        r.remaining_text = text; r.remaining_ms = ms; r.sla_level = level;
+        r.remaining_text = text; r.remaining_ms = ms;
+        updates.push({ row: i, prop: 'remaining_text', val: text });
       });
-      if (changed) {
-        hostEl.querySelectorAll('.we-cell[data-key="remaining_text"]').forEach(td => {
-          const r = rows.find(x => x.id === Number(td.dataset.id));
-          if (r) td.innerHTML = cellValue(r, 'remaining_text');
-        });
-      }
+      if (updates.length) gridApi.updateCells(updates);
     }, 30000);
   }
   function stopCountdown() { if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; } }
@@ -447,33 +505,33 @@
   // 事件绑定
   // ============================================================================
   function bindShell(host) {
-    // 报表 Tab：全部 / 持续跟踪 / 已完结
-    host.querySelectorAll('.we-tab').forEach(b => {
+    // 当前状态标卡：单选，点卡切换过滤 + 动态列；KPI 筛选保留，二者 AND 叠加。
+    host.querySelectorAll('.we-status-card').forEach(b => {
       b.onclick = () => {
-        reportTab = b.dataset.tab; page = 1; selCell = null; selected.clear();
-        host.querySelectorAll('.we-tab').forEach(x => {
-          const active = x.dataset.tab === reportTab;
-          x.className = 'we-tab st-btn ' + (active ? 'primary' : 'ghost');
+        statusCard = b.dataset.cardStatus || 'all';
+        page = 1; selected.clear(); filterItems = {};
+        if (gridApi && typeof gridApi.refreshFilterStyles === 'function') gridApi.refreshFilterStyles();
+        host.querySelectorAll('.we-status-card').forEach(x => {
+          const active = x.dataset.cardStatus === statusCard;
+          x.className = 'we-status-card st-btn ' + (active ? 'primary' : 'ghost');
           x.style.borderBottom = '2px solid ' + (active ? '#409eff' : 'transparent');
+          const badge = x.querySelector('.we-card-badge');
+          if (badge) {
+            badge.style.background = active ? '#409eff' : '#e4e7ed';
+            badge.style.color = active ? '#fff' : '#606266';
+          }
         });
-        loadData();
+        loadData(); loadSummary();
       };
     });
-    // 预警卡片：warning/overdue 切换 SLA 过滤；doneToday 切换"今日完结"；再次点击取消
+    // KPI 卡只是独立快捷筛选：切换只改自己的条件，不再自动切状态标卡。
     host.querySelectorAll('.we-card').forEach(b => {
       b.onclick = () => {
         const k = b.dataset.card;
-        if (k === 'warning' || k === 'overdue') {
-          slaFilter = slaFilter === k ? '' : k;
-          if (slaFilter) reportTab = 'tracking';
-        } else if (k === 'doneToday') {
-          doneTodayOnly = !doneTodayOnly;
-          reportTab = doneTodayOnly ? 'done' : 'all';
-        } else {
-          reportTab = reportTab === 'tracking' ? 'all' : 'tracking';
-        }
-        page = 1; selCell = null; selected.clear();
-        // 重绘卡片选中态与 Tab 选中态
+        if (k === 'warning' || k === 'overdue') slaFilter = slaFilter === k ? '' : k;
+        else if (k === 'doneToday') doneTodayOnly = !doneTodayOnly;
+        else return;
+        page = 1; selected.clear();
         host.querySelectorAll('.we-card').forEach(x => {
           const kk = x.dataset.card;
           const active = (kk === 'warning' || kk === 'overdue') ? slaFilter === kk
@@ -482,434 +540,449 @@
           x.style.borderColor = active ? color : '#e4e7ed';
           x.style.background = active ? '#f5f7fa' : '';
         });
-        host.querySelectorAll('.we-tab').forEach(x => {
-          const active = x.dataset.tab === reportTab;
-          x.className = 'we-tab st-btn ' + (active ? 'primary' : 'ghost');
-          x.style.borderBottom = '2px solid ' + (active ? '#409eff' : 'transparent');
-        });
-        loadData();
+        loadData(); loadSummary();
       };
     });
-    host.querySelectorAll('.we-role-tab').forEach(b => {
-      b.onclick = () => {
-        role = b.dataset.role; page = 1; selCell = null; selected.clear();
-        drafts = [{}]; ensureBlankRows(BLANK_ROWS);
-        host.querySelectorAll('.we-role-tab').forEach(x => {
-          const active = x.dataset.role === role;
-          x.className = 'we-role-tab st-btn ' + (active ? 'primary' : 'ghost');
-          x.style.borderBottom = '2px solid ' + (active ? '#409eff' : 'transparent');
-        });
-        // 重建批量字段下拉
-        const sel = host.querySelector('#weBatchField');
-        if (sel) sel.innerHTML = (BATCH_FIELDS[role] || []).map(k => {
-          const col = COLS.find(c => c.key === k);
-          return '<option value="' + k + '">' + (col ? col.label : k) + '</option>';
-        }).join('');
-        loadData();
-      };
-    });
-    host.querySelector('#weSearch').onclick = () => { keyword = host.querySelector('#weKeyword').value.trim(); statusFilter = host.querySelector('#weStatus').value; page = 1; loadData(); };
+    host.querySelector('#weSearch').onclick = () => {
+      keyword = host.querySelector('#weKeyword').value.trim();
+      if (drp && drp.getValue) {
+        const v = drp.getValue();
+        dateFrom = v.startDate || ''; dateTo = v.endDate || '';
+      }
+      if (dateFrom && dateTo && dateFrom > dateTo) { toast('开始日期不能晚于结束日期', 'warning'); return; }
+      page = 1; loadData(); loadSummary();
+    };
     host.querySelector('#weKeyword').onkeydown = (e) => { if (e.key === 'Enter') host.querySelector('#weSearch').click(); };
-    host.querySelector('#weRefresh').onclick = () => loadData();
+    host.querySelector('#weReset').onclick = resetFilters;
+    host.querySelector('#weRefresh').onclick = () => { loadData(); loadSummary(); };
+    host.querySelector('#weSaveDraft').onclick = saveCheckedDrafts;
+    host.querySelector('#weBatchDel').onclick = () => {
+      const ids = Array.from(checkedRows).map(k => drafts.get(k) || rows.find(r => draftIdOf(r) === k))
+        .filter(Boolean).map(r => r.id || (rows.find(x => x.waybill_no === r.waybill_no) || {}).id).filter(x => x != null);
+      if (!ids.length) { toast('请先勾选要删除的行', 'warning'); return; }
+      deleteRowsByIds(ids);
+    };
+    // 初步核实状态维护弹窗（仅超级管理员）
+    if (isSuperAdmin()) {
+      host.querySelector('#weReasonCfg').onclick = openReasonModal;
+      host.querySelector('#weReasonCancel').onclick = closeReasonModal;
+      host.querySelector('#weReasonSave').onclick = saveReasonOptions;
+      host.querySelector('#weReasonModal').onclick = (e) => { if (e.target.id === 'weReasonModal') closeReasonModal(); };
+      host.querySelector('#weReasonAdd').onclick = () => {
+        let n = reasonOptions.length + 1;
+        while (reasonOptions.some(o => o.value === '自定义状态' + n)) n++;
+        reasonOptions.push({ value: '自定义状态' + n, card: 'inbound', flow: '' });
+        renderReasonList();
+      };
+      host.querySelector('#weReasonList').onclick = (e) => {
+        const btn = e.target.closest('.we-rdel');
+        if (!btn) return;
+        reasonOptions.splice(Number(btn.dataset.i), 1);
+        renderReasonList();
+      };
+    }
     host.querySelector('#weImportFile').onchange = async (e) => {
       const f = e.target.files[0]; if (!f) return;
       const fd = new FormData(); fd.append('file', f);
+      // 全部卡走原 7 列导入；其他 3 卡走全列导入（改哪列生效哪列）
+      if (statusCard !== 'all') fd.append('mode', 'full');
       try {
         toast('⏳ 导入中...', 'info');
         const r = await window.API.upload('/waybill-exception/import', fd);
         toast('✅ 导入完成：新建 ' + r.created + ' 条，更新 ' + r.updated + ' 条，合并 ' + r.merged + ' 条，跳过 ' + r.skipped, 'success');
-        page = 1; loadData();
+        page = 1; loadData(); loadSummary();
       } catch (err) { toast('导入失败：' + (err.message || err), 'error'); }
       e.target.value = '';
-    };
-    host.querySelector('#weTpl').onclick = async () => {
-      try { await window.API.download('/waybill-exception/template'); toast('✅ 模板已下载', 'success'); }
-      catch (e) { toast('模板下载失败：' + (e.message || e), 'error'); }
     };
     host.querySelector('#weExport').onclick = async () => {
       try {
         const p = new URLSearchParams();
         if (keyword) p.set('keyword', keyword);
-        if (statusFilter) p.set('status', statusFilter);
-        if (role === '客服') p.set('role', 'cs');
-        if (reportTab === 'tracking') p.set('tab', 'tracking');
-        else if (reportTab === 'done') { p.set('tab', 'done'); if (doneTodayOnly) p.set('doneToday', '1'); }
+        if (dateFrom) p.set('dateFrom', dateFrom);
+        if (dateTo) p.set('dateTo', dateTo);
+        p.set('card', statusCard);
+        if (doneTodayOnly) p.set('doneToday', '1');
         if (slaFilter) p.set('sla', slaFilter);
+        applyFilters(p);
         toast('⏳ 导出中...', 'info');
-        await window.API.download('/waybill-exception/export' + (p.toString() ? '?' + p.toString() : ''));
+        await window.API.download('/waybill-exception/export' + (p.toString() ? '?' + p.toString() : ''), undefined, true);
         toast('✅ 导出完成', 'success');
       } catch (e) { toast('导出失败：' + (e.message || e), 'error'); }
     };
-    host.querySelector('#weBatchApply').onclick = applyBatch;
-    host.querySelector('#weBatchClear').onclick = () => { selected.clear(); selCell = null; selRange = null; renderTable(); };
   }
 
-  function bindTable(box) {
-    const all = box.querySelector('#weCheckAll');
-    if (all) all.onchange = () => {
-      rows.forEach(r => { if (all.checked) selected.add(r.id); else selected.delete(r.id); });
-      renderTable(); updateBatchBar();
-    };
-    box.querySelectorAll('.we-check').forEach(c => {
-      c.onchange = () => {
-        const id = Number(c.dataset.id);
-        if (c.checked) selected.add(id); else selected.delete(id);
-        renderTable(); updateBatchBar();
-      };
-    });
-    box.querySelectorAll('.we-th').forEach(th => {
-      th.onclick = (e) => {
-        if (e.target.classList.contains('we-resize')) return;
-        const key = th.dataset.key;
-        if (sortCol === key) sortOrder = sortOrder === 'ASC' ? 'DESC' : 'ASC';
-        else { sortCol = key; sortOrder = 'ASC'; }
-        page = 1; loadData();
-      };
-    });
-    box.querySelectorAll('.we-resize').forEach(h => {
-      h.onmousedown = (e) => {
-        e.preventDefault(); e.stopPropagation();
-        const key = h.dataset.key;
-        const startX = e.clientX;
-        const startW = colWidths[key] || (COLS.find(c => c.key === key) || {}).w || 120;
-        const onMove = (ev) => {
-          const w = Math.max(60, startW + ev.clientX - startX);
-          colWidths[key] = w;
-          const th = box.querySelector('.we-th[data-key="' + key + '"]');
-          if (th) { th.style.width = w + 'px'; th.style.minWidth = w + 'px'; }
-        };
-        const onUp = () => {
-          document.removeEventListener('mousemove', onMove);
-          document.removeEventListener('mouseup', onUp);
-          saveWidths();
-        };
-        document.addEventListener('mousemove', onMove);
-        document.addEventListener('mouseup', onUp);
-      };
-    });
-    // Excel/金山文档式单元格交互：单击只选中；双击进入编辑；
-    // Shift+单击 或 同列向下拖拽 → 同列多选（只选本列，不跨列）。
-    box.querySelectorAll('.we-cell').forEach(cell => {
-      cell.onmousedown = (e) => {
-        if (e.button !== 0) return;
-        const id = cell.dataset.id, key = cell.dataset.key, seq = Number(cell.dataset.seq);
-        // 只读列也允许选中/多选（可复制），只是不能编辑、不能粘贴落值
-        if (e.shiftKey && selRange && selRange.key === key) {
-          // Shift+点击：以当前活动格为锚点扩展同列选区
-          const anchor = selRange.anchor != null ? selRange.anchor : selRange.from;
-          selRange = { key, from: Math.min(anchor, seq), to: Math.max(anchor, seq), anchor };
-          selCell = { id: isDraftId(id) ? id : Number(id), key };
-          refreshSelection(box);
-          e.preventDefault(); // 避免双击选中文字
-        } else if (!e.shiftKey) {
-          // 普通单击：重置选区为单格，并启动同列拖拽框选
-          selRange = { key, from: seq, to: seq, anchor: seq };
-          selCell = { id: isDraftId(id) ? id : Number(id), key };
-          dragSelecting = true;
-          refreshSelection(box);
-        }
-        bindGlobalSelectionHandlers();
-      };
-      cell.onmouseenter = () => {
-        if (!dragSelecting || !selRange) return;
-        const key = cell.dataset.key, seq = Number(cell.dataset.seq);
-        if (key !== selRange.key) return; // 只选本列，跨列不扩展
-        const anchor = selRange.anchor != null ? selRange.anchor : selRange.from;
-        selRange.from = Math.min(anchor, seq);
-        selRange.to = Math.max(anchor, seq);
-        refreshSelection(box);
-      };
-      // 单击不再进入编辑，仅确保选中态（主要选中逻辑在 onmousedown）
-      cell.onclick = () => {
-        const id = cell.dataset.id, key = cell.dataset.key;
-        if (!selCell || String(selCell.id) !== String(id) || selCell.key !== key) {
-          selCell = { id: isDraftId(id) ? id : Number(id), key };
-          selRange = { key, from: Number(cell.dataset.seq), to: Number(cell.dataset.seq), anchor: Number(cell.dataset.seq) };
-          refreshSelection(box);
-        }
-      };
-      // 双击才进入编辑
-      cell.ondblclick = () => {
-        if (editable(cell.dataset.key) && !cell.querySelector('input,select')) startEdit(cell);
-      };
-    });
-    // 复制：有同列多选 → 纵向 TSV；否则复制单格值
-    box.oncopy = (e) => {
-      if (!selCell) return;
-      let text;
-      if (selRange && selRange.to > selRange.from) {
-        const lines = [];
-        for (let seq = selRange.from; seq <= selRange.to; seq++) {
-          const id = idFromRowSeq(seq);
-          if (id == null) { lines.push(''); continue; }
-          lines.push(String(getCellValue({ id, key: selRange.key }) || ''));
-        }
-        text = lines.join('\n');
-      } else {
-        text = String(getCellValue(selCell) == null ? '' : getCellValue(selCell));
-      }
-      e.clipboardData.setData('text/plain', text);
-      e.preventDefault();
-    };
-    // 粘贴：含 Tab/换行 → 多行多列批量展开；单值 → 落入当前单元格
-    box.onpaste = async (e) => {
-      if (!selCell) return;
-      if (!editable(selCell.key)) { toast('该字段当前角色只读，无法粘贴', 'warning'); return; }
-      const text = e.clipboardData.getData('text/plain');
-      if (!text) return;
-      e.preventDefault();
-      if (text.indexOf('\t') >= 0 || text.indexOf('\n') >= 0) {
-        await pasteMatrix(text);
-      } else {
-        await setCellValue(selCell, text.trim());
-      }
-    };
-  }
-
-  // ---------- 读取单元格当前值 ----------
-  function getCellValue(cellRef) {
-    if (isDraftId(cellRef.id)) return (drafts[draftIndex(cellRef.id)] || {})[cellRef.key] || '';
-    const r = rows.find(x => x.id === cellRef.id);
-    return r ? (r[cellRef.key] || '') : '';
-  }
-
-  // ---------- 进入编辑模式（输入框/下拉） ----------
-  function startEdit(cell) {
-    const key = cell.dataset.key;
-    const rawId = cell.dataset.id;
-    const isDraft = isDraftId(rawId);
-    const cellId = isDraft ? rawId : Number(rawId);
-    const cur = getCellValue({ id: cellId, key });
-    let input;
-    if (key === 'exception_type') {
-      input = document.createElement('select');
-      EXCEPTION_TYPE_OPTIONS.forEach(o => {
-        const op = document.createElement('option'); op.value = o; op.textContent = o;
-        if (o === String(cur || '')) op.selected = true;
-        input.appendChild(op);
-      });
-    } else if (key === 'exception_reason') {
-      input = document.createElement('select');
-      EXCEPTION_REASON_OPTIONS.forEach(o => {
-        const op = document.createElement('option'); op.value = o; op.textContent = o;
-        if (o === String(cur || '')) op.selected = true;
-        input.appendChild(op);
-      });
-    } else if (key === 'status') {
-      input = document.createElement('select');
-      STATUS_OPTIONS.forEach(o => {
-        const op = document.createElement('option'); op.value = o; op.textContent = o;
-        if (o === String(cur || '')) op.selected = true;
-        input.appendChild(op);
-      });
-    } else if (key === 'sign_status' || key === 'return_sign_status') {
-      input = document.createElement('select');
-      SIGN_OPTIONS.forEach(o => {
-        const op = document.createElement('option'); op.value = o; op.textContent = o;
-        if (o === String(cur || '')) op.selected = true;
-        input.appendChild(op);
-      });
-    } else {
-      input = document.createElement('input');
-      input.type = 'text'; input.value = String(cur == null ? '' : cur);
+  // ============================================================================
+  // 草稿层：编辑/粘贴只记本地，点「保存」才提交勾选的脏行
+  // ============================================================================
+  function getDraft(r) {
+    const id = draftIdOf(r);
+    if (!id) return null;
+    let d = drafts.get(id);
+    if (!d) {
+      // 随机4位验证码判定用：保存草稿时冻结服务端原值。
+      d = { id, waybill_no: r.waybill_no, rowId: r.id, payload: {}, ops: [], originals: Object.assign({}, rowSnapshots.get(id) || {}) };
+      drafts.set(id, d);
     }
-    input.className = 'st-input';
-    input.style.cssText = 'width:100%;padding:2px 4px;box-sizing:border-box;';
-    cell.innerHTML = ''; cell.appendChild(input);
-    input.focus(); if (input.select) input.select();
-
-    let committed = false;
-    let navAfter = null; // 保存完成后要聚焦的单元格 { id, key }
-    const commit = async () => {
-      if (committed || rendering) return; // rendering=true 说明表格正在重建，本次 blur 是 DOM 移除触发，不是用户提交
-      committed = true;
-      await setCellValue({ id: cellId, key }, input.value);
-      // 保存可能重绘表格（草稿行转正），待重绘后再把焦点移到目标格
-      if (navAfter) { focusCell(navAfter.id, navAfter.key); navAfter = null; }
-    };
-    input.onblur = commit;
-    input.onkeydown = (ev) => {
-      if (ev.key === 'Enter') {
-        // Enter → 下一行同列（若当前行快照已填单号则转正后再定位，否则仍是空白网格下一行）
-        ev.preventDefault();
-        navAfter = nextRowSameCol(cellId, key);
-        input.blur();
-      } else if (ev.key === 'Escape') {
-        committed = true; renderTable();
-      } else if (ev.key === 'Tab') {
-        ev.preventDefault();
-        navAfter = nextColSameRow(cellId, key, ev.shiftKey ? -1 : 1);
-        input.blur();
-      }
-    };
+    return d;
   }
-
-  /** 下一行同列：空白网格行 → 下一空白网格行（不足则追加）；正式行 → 下一正式行 */
-  function nextRowSameCol(cellId, key) {
-    if (isDraftId(cellId)) {
-      const i = draftIndex(cellId);
-      const target = i + 1;
-      ensureBlankRows(target + 1);
-      return { id: 'draft:' + target, key };
-    }
-    const idx = rows.findIndex(r => r.id === cellId);
-    if (idx >= 0 && rows[idx + 1]) return { id: rows[idx + 1].id, key };
-    // 已是最后一条正式行 → 落到第 0 个空白网格行
-    return { id: 'draft:0', key };
+  /** 草稿里是否存在「原值非空且新值不同」的改动（空→值/值→空里的值→空也要校验） */
+  function hasNonEmptyEdit(d) {
+    return Object.keys(d.payload || {}).some(k => {
+      const oldVal = (d.originals || {})[k];
+      const newVal = d.payload[k];
+      return String(oldVal || '').trim() !== '' && String(oldVal || '').trim() !== String(newVal || '').trim();
+    });
   }
-
-  /** 右/左相邻可编辑列（同一行） */
-  function nextColSameRow(cellId, key, dir) {
-    const idx = COLS.findIndex(c => c.key === key);
-    for (let i = idx + dir; i >= 0 && i < COLS.length; i += dir) {
-      if (editable(COLS[i].key)) return { id: cellId, key: COLS[i].key };
-    }
-    return null;
-  }
-
-  /** 重绘后聚焦到指定单元格：仅选中、不进入编辑（Excel 中 Enter/Tab 后可直接输入，故保留编辑态） */
-  function focusCell(id, key, enterEdit) {
-    const sel = '[data-id="' + id + '"][data-key="' + key + '"]';
-    const cell = hostEl && hostEl.querySelector('.we-cell' + sel);
-    if (!cell) return;
-    cell.scrollIntoView({ block: 'nearest' });
-    if (enterEdit === false) {
-      selCell = { id: isDraftId(id) ? id : Number(id), key };
-      selRange = { key, from: Number(cell.dataset.seq), to: Number(cell.dataset.seq), anchor: Number(cell.dataset.seq) };
-      refreshSelection();
-    } else {
-      startEdit(cell); // Enter/Tab 连续录入：聚焦后直接进入编辑
-    }
-  }
-
-  // ---------- 设置单元格值（保存） ----------
-  async function setCellValue(cellRef, value) {
-    const key = cellRef.key;
-    const v = String(value == null ? '' : value).trim();
-    if (isDraftId(cellRef.id)) {
-      const idx = draftIndex(cellRef.id);
-      const d = drafts[idx] || (drafts[idx] = {});
-      d[key] = v;
-      // 空白网格行：有快递单号即自动保存（幂等），保存后该行转为正式数据行
-      if (d.waybill_no && d.waybill_no.trim()) await saveDraft(idx);
-      else renderTable();
+  function recordDraft(model, prop, val) {
+    const r = rows.find(x => draftIdOf(x) === draftIdOf(model)) || model;
+    if (!r || !editable(prop)) return;
+    // 签收时间只在「需跟踪路由」行可填：其余状态行挡住写入草稿（保存失败的根因）
+    if (prop === 'sign_time' && String(r.status || '').trim() !== '需跟踪路由') {
+      toast('只有「需跟踪路由」的单据可以填写签收时间', 'warning');
       return;
     }
-    // 已有行：状态机字段走 /action 显式流转，其余走 PUT 普通补丁
+    const d = getDraft(r);
+    if (!d) return;
+    const v = String(val == null ? '' : val).trim();
+    d.payload[prop] = v;
+    d.ops.push({ prop, val: v });
+    checkedRows.add(d.id); // 编辑过的行自动勾选，避免「改了却没勾」点了保存没反应
+    updateBatchBar();
+  }
+  /** 单元格编辑 → 草稿（不落库） */
+  function queueCellDraft(model, key, val) { recordDraft(model, key, val); }
+  /** 区域编辑 / Del 清空 → 草稿（不落库） */
+  function queueRangeDraft(edits) {
+    (edits || []).forEach(e => recordDraft(e.model, e.prop, e.val));
+  }
+  /** 空白行填单号 → 草稿新行 */
+  function queueNewRowDraft(model) {
+    const no = String(model.waybill_no || '').trim();
+    if (!no) return;
+    const id = 'new:' + no;
+    let d = drafts.get(id);
+    if (!d) { d = { id, waybill_no: no, rowId: null, payload: {}, ops: [], originals: {} }; drafts.set(id, d); }
+    COLS.forEach(c => {
+      if (c.key === 'waybill_no' || !editable(c.key)) return;
+      const v = model[c.key] == null ? '' : String(model[c.key]).trim();
+      if (v) { d.payload[c.key] = v; d.ops.push({ prop: c.key, val: v }); }
+    });
+    checkedRows.add(id);
+    updateBatchBar();
+  }
+  /** 粘贴 → 逐行草稿（复用原粘贴解析，只把最终对象记草稿） */
+  async function queuePasteDraft(text) {
+    const lines = String(text).replace(/\r/g, '').split('\n');
+    while (lines.length && lines[lines.length - 1] === '') lines.pop();
+    let startProp = 'waybill_no', startRow = 0;
+    if (gridApi) {
+      const focus = await gridApi.getFocus();
+      if (focus && focus.prop) startProp = focus.prop;
+      if (focus && focus.row != null) startRow = focus.row;
+    }
+    const startColIdx = Math.max(0, COLS.findIndex(c => c.key === startProp));
+    let n = 0;
+    lines.forEach((line, i) => {
+      const cells = line.split('\t');
+      const obj = {};
+      cells.forEach((cell, j) => {
+        const col = COLS[startColIdx + j];
+        if (!col || !editable(col.key)) return;
+        obj[col.key] = cell.trim();
+      });
+      if (!obj.waybill_no) {
+        const target = rows[startRow + i];
+        if (target) obj.waybill_no = target.waybill_no;
+      }
+      if (!obj.waybill_no || !obj.waybill_no.trim()) return;
+      const r = rows.find(x => x.waybill_no === obj.waybill_no) || { waybill_no: obj.waybill_no, id: null };
+      const d = getDraft(r);
+      if (!d) return;
+      Object.keys(obj).forEach(k => {
+        if (k === 'waybill_no') return;
+        d.payload[k] = obj[k]; d.ops.push({ prop: k, val: obj[k] });
+      });
+      checkedRows.add(d.id); // 粘贴行自动勾选
+      n++;
+    });
+    if (n) toast('已暂存 ' + n + ' 行草稿，点「保存」后生效', 'info');
+    else toast('没有可粘贴的数据（快递单号为空的行已忽略）', 'warning');
+    updateBatchBar();
+  }
+  /** 重拉数据后按稳定键把草稿 rebase 到最新行，避免服务器旧值覆盖草稿 */
+  function rebaseDrafts() {
+    drafts.forEach(d => {
+      const r = rows.find(x => draftIdOf(x) === d.id) ||
+        (d.waybill_no ? rows.find(x => x.waybill_no === d.waybill_no) : null);
+      if (r) {
+        d.rowId = r.id;
+        d.waybill_no = r.waybill_no;
+        Object.keys(d.payload).forEach(k => { r[k] = d.payload[k]; }); // 重拉后恢复草稿显示值
+      }
+    });
+  }
+  /** 只提交勾选的脏行：按原写入语义逐行提交（状态机字段走 /action，其余走 PUT/新建） */
+  async function saveCheckedDrafts() {
+    // 勾选 / 草稿键同源：勾选集合存 draftId；没有草稿时也从当前行按 draftId 找。
+    const chosen = Array.from(checkedRows).map(k => drafts.get(k) ||
+      (() => { const r = rows.find(x => draftIdOf(x) === k); return r ? { id: k, waybill_no: r.waybill_no, rowId: r.id, payload: {}, ops: [] } : null; })()).filter(d => d && Object.keys(d.payload || {}).length);
+    if (!chosen.length) { toast('请先编辑要保存的单元格，或勾选有草稿的行（行首复选框）', 'warning'); return; }
+    // 随机4位验证码：只拦「已有非空值被改动」的草稿，空白格首次填写/全新行不拦。
+    // 与蟹卡清空规则一致，体验层防误触；一次弹窗覆盖全部勾选行。
+    if (chosen.some(hasNonEmptyEdit)) {
+      const codeOk = window.ERP && typeof window.ERP.promptNumericCode === 'function'
+        ? await window.ERP.promptNumericCode('修改已有数据 · 随机数字验证', '本次修改包含已录入内容，请输入下方 4 位验证码确认保存。')
+        : window.confirm('本次修改包含已录入内容，确定保存？');
+      if (!codeOk) { toast('已取消保存', 'info'); return; }
+    }
+    editing = true;
+    let ok = 0, failed = 0;
+    try {
+      for (const d of chosen) {
+        try {
+          const actionMap = { exception_reason: 'set_reason', inbound_no: 'fill_inbound',
+            reship_no: 'fill_reship', sign_time: 'fill_sign',
+            secondary_review_status: (v) => v === '拦截入库' ? 'secondary_inbound' : v === '换单补发' ? 'secondary_reship' : null };
+          // 按行聚合：状态机字段各走 /action，普通字段合并走 PUT/batch-upsert
+          let action = null, actionPayload = null;
+          Object.keys(d.payload).forEach(k => {
+            const v = d.payload[k];
+            if (!v) return;
+            const act = typeof actionMap[k] === 'function' ? actionMap[k](v) : actionMap[k];
+            if (!act) return;
+            action = act;
+            actionPayload = { [k]: v };
+          });
+          const plain = {};
+          Object.keys(d.payload).forEach(k => {
+            if (!actionMap[k]) plain[k] = d.payload[k];
+          });
+          if (action === 'secondary_reship') {
+            const newNo = window.prompt('录入新快递单号（换单补发）', '');
+            if (newNo == null || !String(newNo).trim()) throw new Error('已取消：未录入新快递单号');
+            actionPayload.secondary_review_status = '换单补发';
+            actionPayload.reship_no = String(newNo).trim();
+          }
+          if (d.rowId == null && d.waybill_no) {
+            const obj = Object.assign({ waybill_no: d.waybill_no }, plain);
+            if (action) Object.assign(obj, actionPayload);
+            const rr = await window.API.post('/waybill-exception/batch-upsert', { rows: [obj] });
+            if (rr.errors && rr.errors.length) throw new Error(rr.errors.join('；'));
+          } else {
+            if (action) {
+              await window.API.post('/waybill-exception/action', {
+                waybill_no: d.waybill_no, action, payload: actionPayload, _role: roleForAction(action),
+              });
+            }
+            if (Object.keys(plain).length) await window.API.put('/waybill-exception/' + d.rowId, plain);
+          }
+          drafts.delete(d.id); checkedRows.delete(d.id);
+          ok++;
+        } catch (e) { failed++; console.warn('[面单异常] 草稿行保存失败', d.waybill_no, e.message); }
+      }
+      await loadData(); await loadSummary();
+      toast(failed ? `已保存 ${ok} 行，${failed} 行失败` : `✅ 已保存 ${ok} 行`, failed ? 'warning' : 'success');
+    } finally { editing = false; updateBatchBar(); }
+  }
+
+  /** 已有行单格编辑：状态机字段走 /action，其余走 PUT 普通补丁 */
+  async function saveCell(model, key, val) {
+    const v = String(val == null ? '' : val).trim();
+    const r = rows.find(x => x.id === model.id);
+    if (!r) return;
     editing = true;
     try {
-      const r = rows.find(x => x.id === cellRef.id);
       const actionMap = {
         exception_type: 'register', exception_reason: 'set_reason',
         inbound_no: 'fill_inbound', reship_no: 'fill_reship',
-        return_reg_no: 'return_register', return_sign_status: 'return_register',
+        sign_time: 'fill_sign',
+        secondary_review_status: (x) => x === '拦截入库' ? 'secondary_inbound' : x === '换单补发' ? 'secondary_reship' : null,
       };
-      const action = actionMap[key];
-      if (action && r) {
-        const payload = { [key]: v };
+
+      // 签收时间格式校验统一交后端（applyFlowAction/fill_sign）：与发货时间同口径，
+      // 支持中文/短格式等多种日期写法并规范化为 YYYY-MM-DD HH:MM:SS，展示时转斜杠。
+      // 退货字段按现行状态判断是否走状态机动作：
+      // 只有「仓外拦截处理中」且填写退件登记号时才走 return_register；
+      // 其余（如已完结记录改签收状态）走普通 PUT，避免被状态机前置条件拒绝。
+      // 清空（Del）一律走普通 PUT 清字段，不触发状态机动作（否则前置状态校验会拒绝）
+      let action = v ? (typeof actionMap[key] === 'function' ? actionMap[key](v) : actionMap[key]) : null;
+      let actionPayload = { [key]: v };
+      if (action === 'secondary_reship') {
+        const newNo = window.prompt('录入新快递单号（换单补发）', '');
+        if (newNo == null || !String(newNo).trim()) { toast('已取消：未录入新快递单号', 'warning'); return; }
+        actionPayload = { secondary_review_status: '换单补发', reship_no: String(newNo).trim() };
+      }
+      if (!action && v && (key === 'return_reg_no' || key === 'return_sign_status') &&
+          r.status === '仓外拦截处理中' && (r.return_reg_no || v)) {
+        action = 'return_register';
+      }
+      if (action) {
         if (key === 'return_reg_no' || key === 'return_sign_status') {
-          payload.return_reg_no = r.return_reg_no || v;
-          payload.return_sign_status = key === 'return_sign_status' ? v : (r.return_sign_status || '待签收');
+          actionPayload.return_reg_no = r.return_reg_no || v;
+          actionPayload.return_sign_status = key === 'return_sign_status' ? v : (r.return_sign_status || '待签收');
         }
-        await window.API.post('/waybill-exception/action', { waybill_no: r.waybill_no, action, payload, _role: role });
-        await loadData(); await loadSummary();
+        await window.API.post('/waybill-exception/action', { waybill_no: r.waybill_no, action, payload: actionPayload, _role: roleForAction(action) });
       } else {
-        await window.API.put('/waybill-exception/' + cellRef.id, { _role: role, [key]: v });
-        if (r) r[key] = v;
-        renderTable();
+        const payload = { [key]: v };
+        // 状态/操作字段（status、operator、remaining_text 等）是系统计算列，
+        // 用户编辑这些列时后端白名单会拒绝；给出明确提示而不是静默失败。
+        if (!editable(key)) {
+          toast('「' + (COLS.find(c => c.key === key)?.label || key) + '」为系统计算字段，不可手工修改', 'warning');
+          return;
+        }
+        await window.API.put('/waybill-exception/' + r.id, payload);
       }
       toast('已保存', 'success');
-    } catch (e) { toast('保存失败：' + (e.message || e), 'error'); renderTable(); }
-    finally { editing = false; }
+    } catch (e) { toast('保存失败：' + (e.message || e), 'error'); }
+    finally {
+      editing = false;
+      // 无论成功失败都从服务器重拉并重置网格：失败时回滚 RevoGrid 里的本地改动。
+      // 典型场景：改快递单号目标已存在，后端拒绝，本地却已显示新号——必须恢复旧号。
+      try { await loadData(); await loadSummary(); } catch (_) { /* 忽略刷新失败 */ }
+    }
   }
 
-  // ---------- 保存空白网格行（新建/更新，幂等）；保存后该行转为正式数据行 ----------
-  async function saveDraft(idx, keepDraft) {
-    const d = drafts[idx];
-    if (!d || !d.waybill_no || !d.waybill_no.trim()) return false;
+  /** 空白行填了快递单号 → 新建/更新（幂等 batch-upsert） */
+  async function saveNewRow(model) {
+    const obj = {};
+    COLS.forEach(c => { if (model[c.key] != null && model[c.key] !== '') obj[c.key] = model[c.key]; });
+    if (!obj.waybill_no || !String(obj.waybill_no).trim()) return;
     editing = true;
     try {
-      const r = await window.API.post('/waybill-exception/batch-upsert', { rows: [d], role });
-      if (r.errors && r.errors.length) { toast('保存失败：' + r.errors.join('；'), 'warning'); return false; }
-      const done = (r.created || r.updated || 0);
-      if (done > 0) {
-        if (!keepDraft) {
-          // 就地清空该网格槽位（索引保持稳定，Enter 换行可预测）；新行已存入正式数据区
-          drafts[idx] = {};
-          ensureBlankRows(BLANK_ROWS);
-        }
-        // 重绘：新行按当前筛选/排序出现在正式数据区，网格始终承接在下方
-        await loadData();
-        toast(r.created ? '✅ 已新增 1 条' : '✅ 已更新', 'success');
-        return true;
-      }
-      return false;
-    } catch (e) { toast('保存失败：' + (e.message || e), 'error'); return false; }
+      const r = await window.API.post('/waybill-exception/batch-upsert', { rows: [obj] });
+      if (r.errors && r.errors.length) { toast('保存失败：' + r.errors.join('；'), 'warning'); return; }
+      toast(r.created ? '✅ 已新增 1 条' : '✅ 已更新', 'success');
+      await loadData(); await loadSummary();
+    } catch (e) { toast('保存失败：' + (e.message || e), 'error'); }
     finally { editing = false; }
   }
 
-  // ---------- Excel 式多行多列粘贴 ----------
+  /** 区域编辑（Delete 清空/批量改值）→ 逐行合并 PUT */
+  async function saveRange(edits) {
+    editing = true;
+    let failed = 0;
+    try {
+      const byId = new Map();
+      edits.forEach(({ model, prop, val }) => {
+        const r = rows.find(x => x.id === model.id);
+        if (!r) return;
+        if (!byId.has(r.id)) byId.set(r.id, { id: r.id, payload: {} });
+        byId.get(r.id).payload[prop] = String(val == null ? '' : val).trim();
+      });
+      for (const { id, payload } of byId.values()) {
+        try { await window.API.put('/waybill-exception/' + id, payload); } catch (e) { failed++; }
+      }
+      await loadData();
+      toast(failed ? '已保存，' + failed + ' 行失败' : '已保存所选单元格', failed ? 'warning' : 'success');
+    } finally { editing = false; }
+  }
+
+  /** Excel 式多行多列粘贴：按角色白名单过滤 → 批量 upsert（单号为空的行忽略） */
   async function pasteMatrix(text) {
     const lines = String(text).replace(/\r/g, '').split('\n');
     while (lines.length && lines[lines.length - 1] === '') lines.pop();
+    let startProp = 'waybill_no';
+    let startRow = 0;
+    if (gridApi) {
+      const focus = await gridApi.getFocus();
+      if (focus && focus.prop) startProp = focus.prop;
+      if (focus && focus.row != null) startRow = focus.row;
+    }
+    const startColIdx = Math.max(0, COLS.findIndex(c => c.key === startProp));
     const matrix = lines.map(l => l.split('\t'));
-    const startColIdx = COLS.findIndex(c => c.key === selCell.key);
-    const startDraftIdx = isDraftId(selCell.id) ? draftIndex(selCell.id) : -1;
-    const startRowIdx = startDraftIdx >= 0 ? -1 : rows.findIndex(r => r.id === selCell.id);
-    // 粘贴到空白网格且数据超过展示行数 → 自动向下追加空白行承接
-    if (startDraftIdx >= 0) ensureBlankRows(startDraftIdx + matrix.length + 1);
     const toSend = [];
-
     for (let i = 0; i < matrix.length; i++) {
       const obj = {};
       for (let j = 0; j < matrix[i].length; j++) {
         const col = COLS[startColIdx + j];
         if (!col) break;
-        if (!editable(col.key)) continue; // 非本角色字段忽略
+        if (!editable(col.key)) continue; // 系统列跳过
         obj[col.key] = matrix[i][j].trim();
       }
-      // 若粘贴块不含快递单号，沿用目标行现有单号（仅更新已有行）
-      if (!obj.waybill_no && startRowIdx >= 0 && rows[startRowIdx + i]) {
-        obj.waybill_no = rows[startRowIdx + i].waybill_no;
+      // 粘贴块不含单号时，沿用目标行现有单号（仅更新已有行）
+      if (!obj.waybill_no) {
+        const target = rows[startRow + i];
+        if (target) obj.waybill_no = target.waybill_no;
       }
-      if (!obj.waybill_no || !obj.waybill_no.trim()) continue; // 单号为空 → 忽略该行
+      if (!obj.waybill_no || !obj.waybill_no.trim()) continue;
       toSend.push(obj);
     }
-
     if (!toSend.length) { toast('没有可粘贴的数据（快递单号为空的行已忽略）', 'warning'); return; }
     editing = true;
+    let renamed = 0, renameFailed = 0;
     try {
-      const r = await window.API.post('/waybill-exception/batch-upsert', { rows: toSend, role });
-      let msg = `粘贴完成：新建 ${r.created}，更新 ${r.updated}，忽略 ${r.skipped}`;
-      toast(msg, r.skipped ? 'warning' : 'success');
-      if (r.errors && r.errors.length) console.warn('[面单异常] 粘贴跳过：', r.errors);
-      selCell = null;
-      drafts = [{}]; ensureBlankRows(BLANK_ROWS);
-      await loadData();
+      // 场景3：粘贴的新单号与已有行单号不同 → 视为「换单号」而不是新建行。
+      // 快递单号是业务唯一键：必须走 PUT 换键迁移（同步留痕/退货登记），
+      // 否则 batch-upsert 会因为找不到新单号而另建一行，旧行还留在表里。
+      const regular = [];
+      for (const obj of toSend) {
+        // 粘贴块首列不是快递单号时，沿用目标行现有单号（已在上面赋值），不触发换键
+        if (startColIdx === 0 && obj.waybill_no) {
+          const target = rows[startRow + toSend.indexOf(obj)];
+          if (target && target.waybill_no !== obj.waybill_no) {
+            try {
+              await window.API.put('/waybill-exception/' + target.id, { waybill_no: obj.waybill_no });
+              renamed++;
+              // 换键后其余列继续按新单号写（batch-upsert 以新单号定位）
+            } catch (e) {
+              renameFailed++;
+              console.warn('[面单异常] 粘贴换单号失败：', e.message || e);
+              continue; // 目标单号已存在等冲突：该行不写入，避免产生重复行
+            }
+          }
+        }
+        regular.push(obj);
+      }
+      let created = 0, updated = 0, skipped = renameFailed;
+      if (regular.length) {
+        const r = await window.API.post('/waybill-exception/batch-upsert', { rows: regular });
+        created = r.created || 0; updated = r.updated || 0; skipped += r.skipped || 0;
+        if (r.errors && r.errors.length) console.warn('[面单异常] 粘贴跳过：', r.errors);
+      }
+      toast(`粘贴完成：新建 ${created}，更新 ${updated}，换单号 ${renamed}${renameFailed ? '，换号失败 ' + renameFailed : ''}，忽略 ${skipped}`,
+        (skipped || renameFailed) ? 'warning' : 'success');
+      await loadData(); await loadSummary();
     } catch (e) { toast('粘贴失败：' + (e.message || e), 'error'); }
     finally { editing = false; }
   }
 
   // ---------- 批量编辑 ----------
   function updateBatchBar() {
-    const bar = hostEl.querySelector('#weBatchBar');
+    const bar = hostEl && hostEl.querySelector('#weBatchBar');
     if (!bar) return;
-    bar.style.display = selected.size ? 'flex' : 'none';
+    const show = checkedRows.size || drafts.size;
+    bar.style.display = show ? 'flex' : 'none';
     const cnt = hostEl.querySelector('#weSelCount');
-    if (cnt) cnt.textContent = '已选 ' + selected.size + ' 条';
+    if (cnt) cnt.textContent = '已选 ' + checkedRows.size + ' 条';
+    const dc = hostEl.querySelector('#weDraftCount');
+    if (dc) dc.textContent = drafts.size ? '· 暂存 ' + drafts.size + ' 行未保存' : '';
   }
-  async function applyBatch() {
-    if (!selected.size) return;
-    const field = hostEl.querySelector('#weBatchField').value;
-    const value = hostEl.querySelector('#weBatchValue').value.trim();
-    if (!field) return;
+  /** 删除指定 id 列表（Del 键整行删除 / 批量条复用）：本地先按 can_delete 过滤，服务端再校验一次 */
+  async function deleteRowsByIds(ids) {
+    if (!ids || !ids.length) return;
+    const idSet = new Set(ids);
+    const chosen = rows.filter(r => idSet.has(r.id));
+    const allowed = chosen.filter(r => r.can_delete !== false);
+    const denied = chosen.length - allowed.length;
+    if (!allowed.length) { toast('无权删除：只能删除自己创建的记录（超级管理员可删除全部）', 'error'); return; }
+    const names = allowed.slice(0, 3).map(r => r.waybill_no).join('、') + (allowed.length > 3 ? ' 等' : '');
+    if (!window.confirm('确定删除 ' + allowed.length + ' 条记录？\n' + names + (denied ? '\n（' + denied + ' 条非本人创建，已跳过）' : ''))) return;
+    // 随机4位验证码：删除是高危操作，按「海洋演义蟹卡」清空规则做一次防误触确认。
+    const codeOk = window.ERP && typeof window.ERP.promptNumericCode === 'function'
+      ? await window.ERP.promptNumericCode('删除记录 · 随机数字验证', '即将删除 ' + allowed.length + ' 条面单记录，删除后不可恢复。请输入下方 4 位验证码确认。')
+      : window.confirm('请输入验证码确认删除（当前验证组件不可用，使用普通确认）');
+    if (!codeOk) return;
+    editing = true;
+    let ok = 0, failed = 0;
     try {
-      editing = true;
-      const r = await window.API.post('/waybill-exception/batch-update', { ids: Array.from(selected), fields: { [field]: value }, role });
-      toast('✅ 批量更新 ' + r.changed + ' 条', 'success');
-      selected.clear(); loadData();
-    } catch (e) { toast('批量更新失败：' + (e.message || e), 'error'); }
-    finally { editing = false; }
+      for (const r of allowed) {
+        try { await window.API.del('/waybill-exception/' + r.id); ok++; }
+        catch (e) { failed++; console.warn('[面单异常] 删除失败', r.waybill_no, e.message); }
+      }
+      selected.clear();
+      toast(failed ? `已删除 ${ok} 条，${failed} 条失败` : `✅ 已删除 ${ok} 条`, failed ? 'warning' : 'success');
+      await loadData(); await loadSummary();
+    } finally { editing = false; }
   }
 
   // ============================================================================
@@ -918,12 +991,16 @@
   function startPolling() {
     stopPolling();
     pollTimer = setInterval(async () => {
-      if (editing || rendering || !hostEl || !hostEl.isConnected) return;
+      if (editing || !hostEl || !hostEl.isConnected) return;
       try {
-        const res = await window.API.get('/waybill-exception/poll?since=' + encodeURIComponent(pollSince));
+        const p = new URLSearchParams();
+        p.set('since', pollSince);
+          applyFilters(p);
+        const res = await window.API.get('/waybill-exception/poll?' + p.toString());
         pollSince = res.since || '';
         if (res.summary) {
           summary = res.summary;
+          updateBadges();
           ['warning', 'overdue', 'tracking', 'doneToday'].forEach(k => {
             const el = hostEl && hostEl.querySelector('#weCard-' + k);
             if (el) el.textContent = summary[k] || 0;
@@ -933,13 +1010,11 @@
       } catch (e) { /* 静默 */ }
     }, 8000);
   }
-  function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } stopCountdown(); }
+  function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
   function flashDot() {
     const dot = hostEl && hostEl.querySelector('#weLiveDot');
     if (!dot) return;
     dot.style.background = '#f56c6c';
     setTimeout(() => { dot.style.background = '#67c23a'; }, 1200);
   }
-
-  window.addEventListener('beforeunload', stopPolling);
 })();

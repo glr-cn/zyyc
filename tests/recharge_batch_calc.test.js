@@ -71,7 +71,7 @@ ok(/function recalcAll\(\) \{[\s\S]{0,120}querySelectorAll\('\.rc-batch-row'\)[\
 ok(/skipped\+\+; continue;/ .test(src), '批量保存：单号空/0 的行跳过计数（skipped++）而非整批拦截');
 ok(/请至少填写一行有效的充值单号/.test(src), '全部为空/0 时前端提示「请至少填写一行有效的充值单号」');
 ok(/有 ' \+ skipped \+ ' 行未填写或填为 0，将被跳过且不会保存，是否继续？/.test(src), '部分行被跳过时二次确认文案');
-ok(/if \(ok\) collapse\(\);/.test(src), '客户单行：单号空/0 确认跳过后直接收起表单（不发请求）');
+ok(/if \(!ok\) return;/.test(src), '共享单号批量：单号空/0 确认跳过则继续保存，取消则终止');
 // ⑪ 合计位置：紧贴明细行（#b_rows）下方，截图/备注在其后（2026-11-29 升级为 grid 汇总行 Footer）
 //   （注意：b_dropzone 首次出现在模板前的 dropzoneHtml 变量里，比较须用模板内的锚点）
 ok(!src.includes('rc-batch-total'), '旧右对齐文本合计行（rc-batch-total）已移除');

@@ -80,8 +80,9 @@
       this.draft = { start: '', end: '' };
       this.viewMonth = startOfMonth(parse(this.value.startDate || iso(new Date())));
       this.onChange = typeof o.onChange === 'function' ? o.onChange : null;
-      // 数据完整度标注（可选）：o.coverageProvider({startDate,endDate}) → Promise<{days:{'yyyy-MM-dd':{count,full}}}>
-      // 只有看板等页面注册了 provider，日历格才会按 淡绿(部分数据)/深绿(数据齐全) 标注。
+      // 数据完整度标注（可选）：o.coverageProvider({startDate,endDate, mode}) → Promise<{days:{'yyyy-MM-dd':{count,full}}|string[]}>
+      // 注册 provider 的页面按返回标注日历格：淡绿(部分/有数据)/深绿(数据齐全)。
+      // 充值记录等页面注册：按 scope 拉 /recharge/coverage → 日历格淡绿标有数据日期。
       this.coverageProvider = typeof o.coverageProvider === 'function' ? o.coverageProvider : null;
       this.coverage = {};      // 缓存：{ 'yyyy-MM-dd': {count,full} }
       this.coverageKey = '';   // 已拉取的区间，避免重复请求
@@ -296,10 +297,14 @@
       const key = start + '~' + end;
       if (this.coverageKey === key) return; // 同区间已拉过
       this.coverageKey = key;
-      Promise.resolve(this.coverageProvider({ startDate: start, endDate: end }))
+      Promise.resolve(this.coverageProvider({ startDate: start, endDate: end, mode: this.mode }))
         .then((r) => {
           if (r && r.days) {
-            this.coverage = r.days;
+            // 兼容两种返回：string[]（有数据日期）与 {'yyyy-MM-dd':{count,full}}（看板完整度）
+            const days = Array.isArray(r.days) ? r.days : null;
+            this.coverage = days && typeof Object.fromEntries === 'function'
+              ? Object.fromEntries(days.map((d) => [d, { count: 1, full: 0 }]))
+              : (days ? days.reduce((o, d) => (o[d] = { count: 1, full: 0 }, o), {}) : r.days);
             if (this.open && this.mode === 'day') this._renderDay(); // 数据到达后重绘
           }
         })

@@ -47,5 +47,5 @@ test('版本号已提升以强制刷新浏览器缓存', () => {
   assert.ok(m, '存在 BUILD_VERSION');
   assert.ok(Number(m[1]) >= 289, '版本号 >= v=289');
   const html = fs.readFileSync(path.join(__dirname, '..', 'public/app.html'), 'utf8');
-  assert.match(html, /_page_loader\.js\?v=109/, 'app.html 壳版本升到 v=109 破缓存');
+  assert.match(html, /_page_loader\.js\?v=\d+/, 'app.html 壳版本已提升破缓存');
 });

@@ -52,7 +52,7 @@ ERP.PAGE_META = {
   stocktake_detail: { title: '盘点归档详情', icon: '🔍' }, // 内部标签：由盘点单/归档记录「查看/录入」打开，不在菜单显示
   sima_jd: { title: '西玛京东单', icon: '📦' },
   ocean_crab: { title: '海洋演义蟹卡', icon: '🦀' },
-  waybill_exception: { title: '面单异常', icon: '📋' },
+  waybill_exception: { title: '面单异常', icon: '📋' }, // 容器分组（不在菜单直接显示）
   // 快捷工具（parent 为容器，不注册；子页 path 与 menus.path 一致）
   tool_split_no: { title: '分列单号', icon: '✂️' },
   tool_barcode: { title: '条码设计', icon: '🏷️' },
@@ -259,6 +259,7 @@ ERP.tabs = {
     try {
       // ★ 2026-11-26：让被调页面能知道自己是哪个入口（stocktake.js 有两个入口复用同一套逻辑）
       window.__ERP_CURRENT_PAGE__ = page;
+      window.__ERP_PAGE_ID__ = page;
       fn(el);
     } catch (e) {
       console.error('[tabs] 页面渲染失败：' + page, e);

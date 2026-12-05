@@ -49,6 +49,8 @@ const MIGRATION_MODULES = [
   'migrateStocktakes.js',
   'migrateRecharge.js',
   'migrateRechargeSoftDelete.js',
+  'migrateRechargeIssuedBy.js',
+  'migrateRechargeAccounts.js',
   'migrateRolesCleanup.js',
 ];
 

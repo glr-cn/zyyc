@@ -100,7 +100,14 @@ async function main() {
   const r2 = await post('/api/recharge/records', { scope: 'express', ...expressRow, waybill_count: 3, recharge_time: '2026-11-28 10:00' });
   assert.equal(r2.waybill_count, 3);
   assert.equal(r2.amount, 6, '金额 = 3 × 2 反算');
-  // 5. 客户+快递配置
+  // 5. 充值账号 CRUD
+  const acct = await post('/api/recharge/accounts', { account_name: '支付宝', account_no: 'pay@erp.com', bank_name: '支付宝' });
+  assert.equal(acct.account_no, 'pay@erp.com');
+  assert.ok((await get('/api/recharge/accounts')).find((a) => a.account_id === acct.account_id), '账号列表包含新建');
+  await put('/api/recharge/accounts/' + acct.account_id, { account_name: '支付宝2', account_no: 'new@erp.com' });
+  await del('/api/recharge/accounts/' + acct.account_id);
+  console.log('✅ 充值账号 CRUD 通过');
+  // 6. 客户+快递配置
   const l1 = await post('/api/recharge/links', { customer_id: 1, carrier: 'E2E申通', current_price: 1 });
   // 6. 客户充值（录单号 100 × 1 = 100）+ 领用
   await post('/api/recharge/records', { scope: 'customer', link_id: l1.link_id, waybill_count: 100, recharge_time: '2026-11-28 09:00' });

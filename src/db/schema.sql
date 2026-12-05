@@ -622,6 +622,18 @@ CREATE INDEX IF NOT EXISTS idx_rc_issue_time ON rc_label_issues(issue_time);
 CREATE INDEX IF NOT EXISTS idx_rc_rec_link_time ON rc_recharge_records(link_id, recharge_time);
 CREATE INDEX IF NOT EXISTS idx_rc_issue_link_time ON rc_label_issues(link_id, issue_time);
 
+-- 充值账号（全局维护卡片；点击复制账号文本）
+CREATE TABLE IF NOT EXISTS rc_recharge_accounts (
+  account_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_name TEXT NOT NULL DEFAULT '',
+  account_no   TEXT NOT NULL DEFAULT '',
+  bank_name    TEXT NOT NULL DEFAULT '',
+  remark       TEXT NOT NULL DEFAULT '',
+  sort         INTEGER NOT NULL DEFAULT 0,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at   TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
 -- ★ 平台表 / 店铺表（2026-11-29 重构）：充值记录独立账本，与系统客户资料彻底解耦
 CREATE TABLE IF NOT EXISTS rc_platforms (
   platform_id   INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -40,7 +40,7 @@ function authPayload(u) {
     role_id: u.role_id,
     menus: menuService.getMenuTree(role),
     permissions: menuService.permissionsOf(role),
-    menu_version: 19, // ★ v19 = 充值记录顶级直达菜单；v18 = 盘点单管理分组加独立子菜单「归档记录」
+    menu_version: 21, // ★ v21 = 面单异常撤销 3 个子视图，恢复父级直达；v20 = 曾拆 3 预设筛选子菜单；v19 = 充值记录顶级直达菜单
   };
 }
 

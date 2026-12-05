@@ -128,7 +128,7 @@ ERP._MENU_RUNTIME = null; // 登录后由后端权限菜单树驱动（RBAC 动�
 // ---------- 菜单结构版本 / 缓存治理 ----------
 // 每次改菜单种子或渲染结构必须 +1；版本变化会清掉历史菜单缓存 + 强制刷新 /auth/me，
 // 避免「后端已加菜单、前端仍拿旧数据」导致主菜单静默消失。
-ERP.MENU_SCHEMA_VERSION = 19;  // v19 = 充值记录顶级直达菜单；v18 = 盘点单管理分组加独立子菜单「归档记录」
+ERP.MENU_SCHEMA_VERSION = 21;  // v21 = 面单异常撤销 3 个子视图，恢复父级直达；v20 = 曾拆 3 预设筛选子菜单；v19 = 充值记录顶级直达菜单
 ERP.MENU_CACHE_PREFIX = /^erp_menu/i;
 
 ERP.clearMenuCache = function () {

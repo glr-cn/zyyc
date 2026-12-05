@@ -201,6 +201,28 @@ router.get('/', (req, res) => {
   }
 });
 
+// GET /api/stocktakes/archives/day-coverage?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD
+// 有归档数据的日期标绿（供「盘点结果录入」页 DateRangePicker 的 coverageProvider 使用）。
+// ★ created_at 存本地时间字符串，用 substr(created_at,1,10) 直取日期，勿用 date()/localtime（UTC 会偏 8h）。
+router.get('/archives/day-coverage', (req, res) => {
+  const RE = /^\d{4}-\d{2}-\d{2}$/;
+  const startDate = String(req.query.startDate || '').trim();
+  const endDate = String(req.query.endDate || '').trim();
+  if (!RE.test(startDate) || !RE.test(endDate) || startDate > endDate) {
+    return res.status(400).json({ error: '日期格式非法或起止倒置' });
+  }
+  try {
+    const rows = db.prepare(
+      `SELECT substr(created_at,1,10) AS d, COUNT(*) AS c FROM ${TABLE}
+       WHERE substr(created_at,1,10) >= ? AND substr(created_at,1,10) <= ?
+       GROUP BY substr(created_at,1,10)`
+    ).all(startDate, endDate);
+    const days = {};
+    for (const r of rows) days[r.d] = { count: r.c };
+    res.json({ startDate, endDate, days });
+  } catch (e) { sendServerError(res, e); }
+});
+
 
 // ---------- 打印批次 ----------
 // 批次号：PD + YYYYMMDD + 3 位序号（当天从 001 起），每次点击打印生成

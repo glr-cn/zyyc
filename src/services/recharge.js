@@ -85,26 +85,9 @@ function extractImage(file) {
 }
 
 // ---------- 主体解析（单价来源） ----------
-// ★ 常规仓「共享额度」池（2026-11-29 仓库化重构）：
-//   每个常规仓客户自动维护一条 carrier='共享额度' 的虚拟客户-快递关系（懒创建），
-//   充值落库到该 link 上 → 库存/月报/领用/超额拦截/批次合并/回收站全部现有逻辑零改动生效。
-//   必须在写事务内调用（createRecord 的调用方保证）。
+// ★ 客户充值仅共享单号（link_id）。原常规仓共享额度池 pool=1 入口已废弃。
+//   POOL_CARRIER 仅保留用于历史虚拟行查询排除，不再创建新链接。
 const POOL_CARRIER = '共享额度';
-function ensurePoolLink(db, customerId, price) {
-  const cust = db.prepare('SELECT company_name FROM customers WHERE customer_id=? AND is_deleted=0').get(customerId);
-  if (!cust) throw new Error('客户不存在或已删除');
-  let link = db.prepare(`SELECT * FROM ${TABLE_LINK} WHERE customer_id=? AND carrier=?`).get(customerId, POOL_CARRIER);
-  if (!link) {
-    const p = (price != null && price !== '' ? parsePositive(price, '单价') : 0) || 0;
-    const info = db.prepare(`INSERT INTO ${TABLE_LINK} (customer_id,customer_name,carrier,current_price,remark)
-      VALUES (?,?,?,?,?)`).run(customerId, cust.company_name, POOL_CARRIER, round4(p), '系统自动生成（常规仓共享额度池）');
-    const linkId = Number(info.lastInsertRowid);
-    db.prepare(`INSERT INTO ${TABLE_CUST_PH} (link_id,old_price,new_price,operator) VALUES (?,?,?,?)`)
-      .run(linkId, 0, round4(p), '系统');
-    link = db.prepare(`SELECT * FROM ${TABLE_LINK} WHERE link_id=?`).get(linkId);
-  }
-  return link;
-}
 
 function resolveScopeRefs(db, body, scope) {
   if (scope === 'express') {
@@ -135,29 +118,12 @@ function resolveScopeRefs(db, body, scope) {
       price: company.current_price,
     };
   }
-  // ★ pool=1：常规仓共享额度池——不需要 link_id，按 customer_id 找/建「共享额度」虚拟行
-  const customerId = Number(body.customer_id);
-  let link;
-  if (clean(body.pool) === '1') {
-    if (!customerId) throw new Error('共享额度充值必须指定客户');
-    link = ensurePoolLink(db, customerId, body.unit_price);
-  } else {
-    const linkId = Number(body.link_id);
-    if (!linkId) throw new Error('请选择客户');
-    link = db.prepare(`SELECT * FROM ${TABLE_LINK} WHERE link_id=? AND is_deleted=0`).get(linkId);
-    if (!link) throw new Error('客户快递配置不存在或已停用');
-  }
-  // ★ 仅 pool 模式：手填价 ≠ 虚拟行当前价时回写 current_price + 价格历史留痕
-  //   （共享额度池没有独立调价入口，录入即调价；共享单号走「客户快递配置」维护，不在此回写）
-  const manualPrice = clean(body.pool) === '1' && body.unit_price !== '' && body.unit_price != null
-    ? parsePositive(body.unit_price, '单价') : null;
-  if (manualPrice != null && manualPrice !== round4(link.current_price)) {
-    db.prepare(`UPDATE ${TABLE_LINK} SET current_price=?,updated_at=datetime('now','localtime') WHERE link_id=?`)
-      .run(round4(manualPrice), link.link_id);
-    db.prepare(`INSERT INTO ${TABLE_CUST_PH} (link_id,old_price,new_price,operator) VALUES (?,?,?,?)`)
-      .run(link.link_id, round4(link.current_price), round4(manualPrice), '充值录入自动留痕');
-    link = { ...link, current_price: round4(manualPrice) };
-  }
+  // ★ 仅共享单号：必须指定 link_id，pool=1 已废弃
+  if (clean(body.pool) === '1') throw new Error('共享额度充值入口已停用，客户充值仅支持共享单号（按客户快递录入）');
+  const linkId = Number(body.link_id);
+  if (!linkId) throw new Error('请选择客户快递');
+  const link = db.prepare(`SELECT * FROM ${TABLE_LINK} WHERE link_id=? AND is_deleted=0`).get(linkId);
+  if (!link) throw new Error('客户快递配置不存在或已停用');
   return {
     // ★ m06004：必须显式返回 shop_id:null —— 缺此字段会让 INSERT 第4个参数(shop_id)为 undefined，
     //   native node:sqlite 绑定 undefined 直接抛 "Provided value cannot be bound to SQLite parameter 4"。
@@ -448,9 +414,12 @@ function queryRecords(db, query) {
     if (cid) { where.push('customer_id=?'); params.push(cid); }
     const lid = clean(q.link_id);
     if (lid) { where.push('link_id=?'); params.push(lid); }
+    // ★ 客户名称模糊搜索（替代旧下拉的精确 customer_id）
+    const cq = clean(q.customer_q);
+    if (cq) { where.push('customer_name LIKE ? ESCAPE char(92)'); params.push('%' + escLike(cq) + '%'); }
   }
   const carrier = clean(q.carrier);
-  if (carrier) { where.push('carrier LIKE ? ESCAPE char(92)'); params.push('%' + escLike(carrier) + '%'); }
+  if (carrier) { where.push('carrier = ?'); params.push(carrier); }
   const dtFrom = clean(q.dateFrom);
   if (dtFrom) { where.push('recharge_time >= ?'); params.push(dtFrom.length === 10 ? dtFrom + ' 00:00' : dtFrom); }
   const dtTo = clean(q.dateTo);
@@ -493,9 +462,13 @@ function queryRecordsGrouped(db, query) {
     if (cid) { where.push('customer_id=?'); params.push(cid); }
     const lid = clean(q.link_id);
     if (lid) { where.push('link_id=?'); params.push(lid); }
+    // ★ 客户名称模糊搜索（替代旧下拉的精确 customer_id）
+    const cq = clean(q.customer_q);
+    if (cq) { where.push('customer_name LIKE ? ESCAPE char(92)'); params.push('%' + escLike(cq) + '%'); }
   }
+  // ★ 快递筛选精确匹配（选项来自已维护快递名，不再做模糊匹配拼客户名）
   const carrier = clean(q.carrier);
-  if (carrier) { where.push('carrier LIKE ? ESCAPE char(92)'); params.push('%' + escLike(carrier) + '%'); }
+  if (carrier) { where.push('carrier = ?'); params.push(carrier); }
   // ★ 批次号精确筛选（前端明细弹窗按 batch_id 拉批内明细）
   const batchIdQ = clean(q.batch_id);
   if (batchIdQ) { where.push('batch_id=?'); params.push(batchIdQ); }
@@ -647,7 +620,10 @@ function queryIssues(db, query) {
   const cid = clean(q.customer_id);
   if (cid) { where.push('customer_id=?'); params.push(cid); }
   const carrier = clean(q.carrier);
-  if (carrier) { where.push('carrier LIKE ? ESCAPE char(92)'); params.push('%' + escLike(carrier) + '%'); }
+  if (carrier) { where.push('carrier = ?'); params.push(carrier); }
+  // ★ 客户名模糊过滤（客户维度领用历史）
+  const cq = clean(q.customer_q);
+  if (cq) { where.push('customer_name LIKE ? ESCAPE char(92)'); params.push('%' + escLike(cq) + '%'); }
   const dtFrom = clean(q.dateFrom);
   if (dtFrom) { where.push('issue_time >= ?'); params.push(dtFrom.length === 10 ? dtFrom + ' 00:00' : dtFrom); }
   const dtTo = clean(q.dateTo);
@@ -756,6 +732,83 @@ function markIssueDeleted(db, id) {
   return old;
 }
 
+// ---------- 充值账号（全局维护，卡片点击复制账号） ----------
+const TABLE_ACCOUNT = 'rc_recharge_accounts';
+function listAccounts(db) {
+  return db.prepare(`SELECT * FROM ${TABLE_ACCOUNT} ORDER BY sort, account_id`).all();
+}
+function createAccount(db, body, user) {
+  const name = clean(body.account_name);
+  const no = clean(body.account_no);
+  if (!name) throw new Error('账号名称必填');
+  if (!no) throw new Error('账号必填');
+  const info = db.prepare(`INSERT INTO ${TABLE_ACCOUNT}
+    (account_name,account_no,bank_name,remark,sort,created_at,updated_at)
+    VALUES (?,?,?,?,?,datetime('now','localtime'),datetime('now','localtime'))`)
+    .run(name, no, clean(body.bank_name), clean(body.remark), Number(body.sort) || 0);
+  return getAccount(db, Number(info.lastInsertRowid));
+}
+function getAccount(db, id) {
+  return db.prepare(`SELECT * FROM ${TABLE_ACCOUNT} WHERE account_id=?`).get(id);
+}
+function updateAccount(db, id, body) {
+  const old = getAccount(db, id);
+  if (!old) { const e = new Error('充值账号不存在'); e.code = 404; throw e; }
+  const name = clean(body.account_name);
+  const no = clean(body.account_no);
+  if (!name) throw new Error('账号名称必填');
+  if (!no) throw new Error('账号必填');
+  db.prepare(`UPDATE ${TABLE_ACCOUNT} SET account_name=?,account_no=?,bank_name=?,remark=?,sort=?,updated_at=datetime('now','localtime') WHERE account_id=?`)
+    .run(name, no, clean(body.bank_name), clean(body.remark), Number(body.sort) || 0, id);
+  return getAccount(db, id);
+}
+function deleteAccount(db, id) {
+  const old = getAccount(db, id);
+  if (!old) { const e = new Error('充值账号不存在'); e.code = 404; throw e; }
+  db.prepare(`DELETE FROM ${TABLE_ACCOUNT} WHERE account_id=?`).run(id);
+  return old;
+}
+// ★ 客户维度批量领用：单事务逐条校验超额并插入，任一条失败整批回滚
+function createIssuesBatch(db, body, user) {
+  return withImmediateTx(db, () => {
+    const rows = Array.isArray(body.rows) ? body.rows : [];
+    if (!rows.length) throw new Error('请至少填写一行有效的领用数量');
+    const issuedBy = clean(body.issued_by);
+    if (!issuedBy) throw new Error('领用人必填');
+    const t = parseTime(body.issue_time);
+    if (!t) throw new Error('请填写领用时间');
+    const result = [];
+    const seen = new Map();
+    for (const row of rows) {
+      const linkId = Number(row.link_id);
+      const qty = Number(row.quantity);
+      const link = db.prepare(`SELECT * FROM ${TABLE_LINK} WHERE link_id=? AND is_deleted=0`).get(linkId);
+      if (!link) throw new Error('客户快递配置不存在或已停用（link_id=' + linkId + '）');
+      if (!Number.isInteger(qty) || qty <= 0) throw new Error('「' + link.carrier + '」领用数量必须为正整数');
+      // 同一快递多行合并校验，避免单条都小于剩余但合计超额
+      const used = (seen.get(linkId) || 0) + qty;
+      seen.set(linkId, used);
+      const remaining = getRemaining(db, linkId);
+      if (used > remaining) throw new Error('「' + link.carrier + '」领用数量超过剩余库存（剩余 ' + remaining + ' 个）');
+      let info;
+      try {
+        info = db.prepare(`INSERT INTO ${TABLE_ISSUE}
+          (customer_id,link_id,customer_name,carrier,quantity,issue_time,issued_by,remark,created_by,created_by_id)
+          VALUES (?,?,?,?,?,?,?,?,?,?)`)
+          .run(link.customer_id, linkId, link.customer_name, link.carrier, qty, t,
+            issuedBy, clean(body.remark), operatorName({ user }), user.user_id);
+      } catch (e) {
+        if (/no such column.*issued_by/i.test(e.message || '')) {
+          throw new Error('数据库尚未升级（缺少领用人字段 issued_by），请联系管理员重启服务执行迁移');
+        }
+        throw e;
+      }
+      result.push({ issue_id: Number(info.lastInsertRowid), link_id: linkId, carrier: link.carrier, quantity: qty });
+    }
+    return { rows: result, total_quantity: result.reduce((s, x) => s + x.quantity, 0) };
+  });
+}
+
 // ---------- 库存统计（按客户+快递实时聚合，排除软删） ----------
 function stockRows(db, query) {
   const q = query || {};
@@ -763,6 +816,9 @@ function stockRows(db, query) {
   const params = [];
   const cid = clean(q.customer_id);
   if (cid) { where.push('l.customer_id=?'); params.push(cid); }
+  // ★ 客户名称模糊搜索（库存统计）
+  const cq = clean(q.customer_q);
+  if (cq) { where.push('l.customer_name LIKE ? ESCAPE char(92)'); params.push('%' + escLike(cq) + '%'); }
   const carrier = clean(q.carrier);
   if (carrier) { where.push('l.carrier LIKE ? ESCAPE char(92)'); params.push('%' + escLike(carrier) + '%'); }
   const w = 'WHERE ' + where.join(' AND ');
@@ -823,6 +879,8 @@ function monthlyStockRows(db, query) {
   let extra = '';
   const cid = clean(q.customer_id);
   if (cid) { extra = ' AND l.customer_id=?'; params.push(cid); }
+  const cq = clean(q.customer_q);
+  if (cq) { extra += ' AND l.customer_name LIKE ? ESCAPE char(92)'; params.push('%' + escLike(cq) + '%'); }
   const rows = db.prepare(`WITH rec AS (
       SELECT link_id,
         SUM(CASE WHEN recharge_time <  ? THEN waybill_count ELSE 0 END) AS opening_rec,
@@ -992,9 +1050,25 @@ function deleteShop(db, id) {
   return Number(id);
 }
 
+// 日历「有数据」标注：按 scope 取有充值记录的日期集合（yyyy-MM-dd）。
+// 与 queryRecords 共用 scope 口径；仅做日期 DISTINCT，不暴露金额/单号。
+function recordCoverage(db, query) {
+  const q = query || {};
+  const scope = q.scope === 'customer' ? 'customer' : 'express';
+  const from = clean(q.dateFrom);
+  const to = clean(q.dateTo);
+  const where = ["scope=?", "is_deleted=0", "recharge_time IS NOT NULL AND recharge_time<>''"];
+  const params = [scope];
+  if (from) { where.push('recharge_time >= ?'); params.push(from.length === 10 ? from + ' 00:00' : from); }
+  if (to) { where.push('recharge_time <= ?'); params.push(to.length === 10 ? to + ' 23:59' : to); }
+  const rows = db.prepare(`SELECT DISTINCT substr(recharge_time,1,10) day FROM ${TABLE_RECORD}
+    WHERE ${where.join(' AND ')} ORDER BY day`).all(...params);
+  return { days: rows.map((r) => r.day) };
+}
+
 module.exports = {
   TABLE_COMPANY, TABLE_EXP_PH, TABLE_LINK, TABLE_CUST_PH, TABLE_RECORD, TABLE_ISSUE,
-  TABLE_PLATFORMS, TABLE_SHOPS,
+  TABLE_PLATFORMS, TABLE_SHOPS, TABLE_ACCOUNT,
   clean, operatorName, round4, round2, parsePositive, parseAmount, parseTime, floorCount,
   validImage, parsePagination, extractImage, resolveScopeRefs, withImmediateTx,
   listPlatforms, createPlatform, updatePlatform, deletePlatform,
@@ -1002,8 +1076,9 @@ module.exports = {
   listCompanies, createCompany, updateCompany, deleteCompany, companyHistory,
   sanitizeShopIds, replaceCompanyShops, listCompanyShops,
   listCustomers, listLinks, listLinksGrouped, createLink, updateLink, deleteLink, linkHistory,
-  queryRecords, queryRecordsGrouped, getRecord, readImage, createRecord, updateRecord,
+  queryRecords, queryRecordsGrouped, recordCoverage, getRecord, readImage, createRecord, updateRecord,
   markRecordDeleted, markBatchDeleted,
-  queryIssues, getIssue, getRemaining, createIssue, updateIssue, markIssueDeleted,
+  queryIssues, getIssue, getRemaining, createIssue, createIssuesBatch, updateIssue, markIssueDeleted,
+  listAccounts, createAccount, getAccount, updateAccount, deleteAccount,
   stockRows, monthRange, monthlyStockRows, monthlyExpressRows, monthlyShopRows,
 };

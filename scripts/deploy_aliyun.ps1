@@ -95,6 +95,25 @@ if ($bad) {
 $fileCount = (Get-ChildItem -Path $stage -Recurse -Force -File | Measure-Object).Count
 Write-Host "安全校验通过：$fileCount 个文件，无数据库/备份/密钥文件。"
 
+# ★ 关键文件存在性校验（第三道防线）：面单异常页依赖以下文件，缺任何一个
+#   都会导致页面 404 → 空白（2026-12-05 事故：另一 git pull+deploy 流程用旧
+#   git HEAD 部署，untracked 新文件不在 git → 包内缺失 → 线上空白）。
+$required = @(
+  'public/js/waybill-exception.js',
+  'public/js/waybill-exception.grid.js',
+  'public/js/vendor/revogrid-adapter.js',
+  'public/js/vendor/revogrid.standalone.js',
+  'public/js/_page_loader.js',
+  'src/services/waybillException.js',
+  'src/services/waybillExceptionFlow.js',
+  'src/routes/waybill-exception.js'
+)
+$missing = $required | Where-Object { -not (Test-Path (Join-Path $stage $_)) }
+if ($missing) {
+  $list = $missing -join "`n  "
+  Fail "打包缺失关键文件（会导致页面空白，绝不允许上线）：`n  $list`n若这些文件尚未 git add，请先提交——基于 git 的部署流程拿不到 untracked 文件。"
+}
+
 # ★ 在本机（有 .git 的源码目录）取真实 git SHA 写入 version.json 随包上传——
 #   绝不能在服务器上取：包内 /XD .git 已排除 git 元数据，远端 git rev-parse 必然失败回退 unknown。
 $buildSha = (& git -C $ROOT rev-parse --short HEAD 2>$null)
