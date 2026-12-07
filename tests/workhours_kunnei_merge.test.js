@@ -34,6 +34,7 @@ test('UNITS 含「行」且库内合法', () => {
 
 test('项目并轨：上架补货合法，单独上架/补货历史放行，其他旧值拒绝', () => {
   assert.equal(svc.validateByType('库内', baseKuNei({ project: '上架补货' }), db), null, '新值合法');
+  assert.equal(svc.validateByType('库内', baseKuNei({ project: '快递装车' }), db), null, '「快递装车」合法（2026-12-07 新增）');
   assert.equal(svc.validateByType('库内', baseKuNei({ project: '其他' }), db), null, '「其他」合法（2026-11-24 新增）');
   assert.equal(svc.validateByType('库内', baseKuNei({ project: '上架' }), db), null, '历史「上架」放行');
   assert.equal(svc.validateByType('库内', baseKuNei({ project: '补货' }), db), null, '历史「补货」放行');
@@ -44,6 +45,7 @@ test('项目并轨：上架补货合法，单独上架/补货历史放行，其�
 test('新下拉不再含单独「上架」「补货」，含「上架补货」；LEGACY 单列旧值', () => {
   const opts = svc.PROJECT_OPTIONS['库内'];
   assert.ok(opts.includes('上架补货'), '应含并轨值');
+  assert.ok(opts.includes('快递装车'), '应含「快递装车」（2026-12-07 新增）');
   assert.ok(opts.includes('其他'), '应含「其他」（2026-11-24 新增）');
   assert.ok(!opts.includes('上架'), '不应再含单独「上架」');
   assert.ok(!opts.includes('补货'), '不应再含单独「补货」');
